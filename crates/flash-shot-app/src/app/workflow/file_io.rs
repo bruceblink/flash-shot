@@ -358,19 +358,8 @@ pub(super) fn save_annotation_document(
     path: PathBuf,
 ) -> std::io::Result<()> {
     let json = document.to_json().map_err(std::io::Error::other)?;
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension("json.tmp");
-    let mut file = std::fs::File::create(&temporary)?;
     use std::io::Write;
-    file.write_all(json.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    crate::image::replace_file(&temporary, &path)
+    crate::image::write_export_file(&path, |file| file.write_all(json.as_bytes()))
 }
 
 pub(super) fn save_editable_project(

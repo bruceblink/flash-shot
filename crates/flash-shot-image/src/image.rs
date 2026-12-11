@@ -1,7 +1,7 @@
 //! Pixel-correct frame cropping and PNG output independent from the UI viewport.
 
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{self, BufReader, BufWriter, Write},
     path::Path,
     sync::Arc,
@@ -24,7 +24,7 @@ use flash_shot_domain::domain::{
     geometry::{PhysicalPoint, PhysicalRect},
 };
 
-use crate::{CaptureFrame, PixelFormat};
+use crate::{CaptureFrame, PixelFormat, write_export_file};
 
 const MOSAIC_BLOCK_SIZE: u32 = 10;
 const BLUR_RADIUS: i32 = 4;
@@ -728,40 +728,12 @@ impl CaptureFrame {
     /// Streams PNG bytes into the atomic temporary destination before replacing the final path.
     /// This keeps the source frame and only small encoder buffers live during a file save.
     fn save_png_streaming(&self, path: &Path) -> io::Result<()> {
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty());
-        if let Some(parent) = parent {
-            fs::create_dir_all(parent)?;
-        }
-        let temporary = path.with_extension(
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .map_or_else(
-                    || "png.tmp".to_owned(),
-                    |extension| format!("{extension}.tmp"),
-                ),
-        );
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temporary)?;
-        // The PNG crate emits 4 KiB IDAT chunks by default. Buffering the file sink coalesces
-        // those chunks into fewer Windows writes without retaining the full encoded image.
-        let mut file = BufWriter::with_capacity(PNG_FILE_WRITE_BUFFER_SIZE, file);
-        let result = self
-            .write_png(&mut file)
-            .and_then(|()| file.flush())
-            .and_then(|()| file.get_ref().sync_all());
-        // Release the Windows file handle before removing a failed temporary file or replacing
-        // the destination, since either operation can otherwise fail while it remains open.
-        drop(file);
-        if let Err(error) = result {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-        replace_file(&temporary, path)
+        write_export_file(path, |file| {
+            // Keep the PNG encoder's buffered streaming behavior without holding encoded bytes.
+            let mut file = BufWriter::with_capacity(PNG_FILE_WRITE_BUFFER_SIZE, file);
+            self.write_png(&mut file)?;
+            file.flush()
+        })
     }
 
     /// Saves PNG, JPEG, or WebP according to the path extension.
@@ -844,29 +816,7 @@ impl CaptureFrame {
     }
 
     fn save_encoded(&self, path: &Path, encoded: Vec<u8>) -> io::Result<()> {
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty());
-        if let Some(parent) = parent {
-            fs::create_dir_all(parent)?;
-        }
-        let temporary = path.with_extension(
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .map_or_else(
-                    || "png.tmp".to_owned(),
-                    |extension| format!("{extension}.tmp"),
-                ),
-        );
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temporary)?;
-        file.write_all(&encoded)?;
-        file.sync_all()?;
-        drop(file);
-        replace_file(&temporary, path)
+        write_export_file(path, |file| file.write_all(&encoded))
     }
 }
 
@@ -1169,12 +1119,15 @@ mod tests {
         let path = directory.join("capture.png");
         fs::create_dir_all(&directory).unwrap();
         fs::write(&path, b"old capture").unwrap();
+        let legacy = path.with_extension("png.tmp");
+        fs::write(&legacy, b"unrelated temporary").unwrap();
 
         test_frame().save_png(&path).unwrap();
 
         assert!(fs::metadata(&path).unwrap().len() > 0);
         assert_ne!(fs::read(&path).unwrap(), b"old capture");
-        assert!(!path.with_extension("png.tmp").exists());
+        assert_eq!(fs::read(&legacy).unwrap(), b"unrelated temporary");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -1192,7 +1145,7 @@ mod tests {
         frame.save_png(&path).unwrap();
 
         assert_eq!(fs::read(&path).unwrap(), frame.encode_png().unwrap());
-        assert!(!path.with_extension("png.tmp").exists());
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -1206,12 +1159,15 @@ mod tests {
         let path = directory.join("capture.png");
         fs::create_dir_all(&directory).unwrap();
 
+        let legacy = path.with_extension("png.tmp");
+        fs::write(&legacy, b"unrelated temporary").unwrap();
         let mut frame = test_frame();
         frame.stride = 8;
         assert!(frame.save_png(&path).is_err());
 
         assert!(!path.exists());
-        assert!(!path.with_extension("png.tmp").exists());
+        assert_eq!(fs::read(&legacy).unwrap(), b"unrelated temporary");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -1225,6 +1181,14 @@ mod tests {
         let jpeg = directory.join("capture.jpg");
         let webp = directory.join("capture.webp");
 
+        fs::create_dir_all(&directory).unwrap();
+        let jpeg_legacy = jpeg.with_extension("jpg.tmp");
+        let webp_legacy = webp.with_extension("webp.tmp");
+        fs::write(&jpeg_legacy, b"unrelated jpeg temporary").unwrap();
+        fs::write(&webp_legacy, b"unrelated webp temporary").unwrap();
+        fs::write(&jpeg, b"old jpeg").unwrap();
+        fs::write(&webp, b"old webp").unwrap();
+
         test_frame().save_image(&jpeg).unwrap();
         test_frame().save_image(&webp).unwrap();
 
@@ -1233,9 +1197,89 @@ mod tests {
         assert!(jpeg_bytes.starts_with(&[0xFF, 0xD8]));
         assert_eq!(&webp_bytes[..4], b"RIFF");
         assert_eq!(&webp_bytes[8..12], b"WEBP");
-        assert!(!jpeg.with_extension("jpg.tmp").exists());
-        assert!(!webp.with_extension("webp.tmp").exists());
+        assert_eq!(fs::read(&jpeg_legacy).unwrap(), b"unrelated jpeg temporary");
+        assert_eq!(fs::read(&webp_legacy).unwrap(), b"unrelated webp temporary");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 4);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn image_exports_clean_owned_temporary_after_replacement_failure() {
+        let directory = std::env::temp_dir().join(format!(
+            "flash-shot-image-replace-failure-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        for extension in ["png", "jpg", "webp"] {
+            let path = directory.join(format!("capture.{extension}"));
+            let legacy = path.with_extension(format!("{extension}.tmp"));
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("preserve"), b"existing").unwrap();
+            fs::write(&legacy, b"unrelated temporary").unwrap();
+            assert!(test_frame().save_image(&path).is_err());
+            assert_eq!(fs::read(path.join("preserve")).unwrap(), b"existing");
+            assert_eq!(fs::read(&legacy).unwrap(), b"unrelated temporary");
+            assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+            fs::remove_dir_all(&path).unwrap();
+            test_frame().save_image(&path).unwrap();
+            assert!(path.is_file());
+            assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+            fs::remove_file(&path).unwrap();
+            fs::remove_file(&legacy).unwrap();
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_image_exports_preserve_locked_destination_and_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let directory = std::env::temp_dir().join(format!(
+            "flash-shot-image-locked-export-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let frame = test_frame();
+        for extension in ["png", "jpg", "jpeg", "webp"] {
+            let path = directory.join(format!("capture.{extension}"));
+            let legacy = path.with_extension(format!("{extension}.tmp"));
+            fs::write(&path, b"original destination").unwrap();
+            fs::write(&legacy, b"unrelated temporary").unwrap();
+            let locked = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(&path)
+                .unwrap();
+
+            assert!(frame.save_image(&path).is_err(), "{extension}");
+            assert_eq!(fs::read(&path).unwrap(), b"original destination");
+            assert_eq!(fs::read(&legacy).unwrap(), b"unrelated temporary");
+            assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+
+            drop(locked);
+            frame.save_image(&path).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            if extension == "png" {
+                let decoded = CaptureFrame::open_png(&path).unwrap();
+                assert_eq!((decoded.width, decoded.height), (frame.width, frame.height));
+                assert_eq!(bytes, frame.encode_png().unwrap());
+            } else {
+                let decoded = ::image::load_from_memory(&bytes).unwrap();
+                assert_eq!(
+                    (decoded.width(), decoded.height()),
+                    (frame.width, frame.height)
+                );
+            }
+            assert_eq!(fs::read(&legacy).unwrap(), b"unrelated temporary");
+            assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+            fs::remove_file(&path).unwrap();
+            fs::remove_file(&legacy).unwrap();
+        }
+        fs::remove_dir(directory).unwrap();
     }
 
     #[test]
