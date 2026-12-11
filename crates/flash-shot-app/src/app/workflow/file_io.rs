@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod project_save;
+
 /// Prepares a selection Copy and commits it only while cancellation has not won the race.
 ///
 /// Pixel compositing is intentionally done before the final atomic check: Escape can discard the
@@ -367,21 +369,7 @@ pub(super) fn save_editable_project(
     document: &AnnotationDocument,
     image_path: PathBuf,
 ) -> std::io::Result<()> {
-    let local_bounds = PhysicalRect {
-        left: 0,
-        top: 0,
-        right: i32::try_from(frame.width).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, "frame width overflow")
-        })?,
-        bottom: i32::try_from(frame.height).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, "frame height overflow")
-        })?,
-    };
-    let local_document = document
-        .rebased_to(local_bounds)
-        .map_err(std::io::Error::other)?;
-    frame.save_png(&image_path)?;
-    save_annotation_document(&local_document, annotation_sidecar_path(&image_path))
+    project_save::save(frame, document, &image_path)
 }
 
 pub(super) fn load_annotation_document(

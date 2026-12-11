@@ -102,12 +102,13 @@ jobs:
           Invoke-CheckedCargo -Name 'check' -CargoArgs @('check','--workspace','--all-targets','--all-features','--locked','--target','x86_64-pc-windows-msvc')
           Invoke-CheckedCargo -Name 'clippy' -CargoArgs @('clippy','--workspace','--all-targets','--all-features','--locked','--target','x86_64-pc-windows-msvc','--','-D','warnings')
           Invoke-CheckedCargo -Name 'domain-image-tests' -CargoArgs @('test','--locked','-p','flash-shot-domain','-p','flash-shot-image','--all-features','--target','x86_64-pc-windows-msvc')
-          foreach ($filter in @('annotation_document','quick_save','editable_project')) {
+          foreach ($filter in @('annotation_document','quick_save','editable_project','open_image_project','annotation_project')) {
             Invoke-CheckedCargo -Name "app-$filter" -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc',$filter)
           }
           Assert-ExecutedTest -LogName 'domain-image-tests' -TestName 'windows_destination_without_delete_sharing_is_preserved_and_retryable'
           Assert-ExecutedTest -LogName 'domain-image-tests' -TestName 'windows_image_exports_preserve_locked_destination_and_retry'
           Assert-ExecutedTest -LogName 'app-annotation_document' -TestName 'annotation_document_save_preserves_locked_destination_and_retry'
+          Assert-ExecutedTest -LogName 'app-editable_project' -TestName 'editable_project_windows_locked_sidecar_restores_png_and_retries'
           # Retain the existing default-feature workspace test gate on the isolated hosted VM.
           Invoke-CheckedCargo -Name 'workspace-tests' -CargoArgs @('test','--workspace','--locked','--target','x86_64-pc-windows-msvc')
           'PASS' | Set-Content -LiteralPath (Join-Path $evidence 'native-gate.txt')
