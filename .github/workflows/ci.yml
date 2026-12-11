@@ -87,12 +87,16 @@ jobs:
           $cl = (Get-Command cl.exe -ErrorAction Stop).Source
           $cmake = (Get-Command cmake.exe -ErrorAction Stop).Source
           $compiler = & rustc -Vv
-          if ($LASTEXITCODE -ne 0 -or ($compiler -join "\n") -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') {
+          $compilerExit = $LASTEXITCODE
+          $compiler | Tee-Object -FilePath (Join-Path $evidence 'rustc.txt')
+          if ($compilerExit -ne 0 -or -not ($compiler -contains 'host: x86_64-pc-windows-msvc')) {
             throw 'Native x64 Windows MSVC Rust host is required.'
           }
           $head = (& git rev-parse HEAD | Out-String).Trim()
           if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve checked-out SHA.' }
-          @("SHA=$head", "OS=$([Environment]::OSVersion.VersionString)", "CL=$cl", "LINK=$link", "CMAKE=$cmake", "SDK=$env:WindowsSdkDir", "SDK_VERSION=$env:WindowsSDKVersion") + $compiler |
+          $tree = (& git rev-parse 'HEAD^{tree}' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve checked-out tree.' }
+          @("SHA=$head", "TREE=$tree", "OS=$([Environment]::OSVersion.VersionString)", "CL=$cl", "LINK=$link", "CMAKE=$cmake", "SDK=$env:WindowsSdkDir", "SDK_VERSION=$env:WindowsSDKVersion") + $compiler |
             Tee-Object -FilePath (Join-Path $evidence 'environment.txt')
           Invoke-CheckedCargo -Name 'fmt' -CargoArgs @('fmt','--all','--','--check')
           Invoke-CheckedCargo -Name 'check' -CargoArgs @('check','--workspace','--all-targets','--all-features','--locked','--target','x86_64-pc-windows-msvc')
