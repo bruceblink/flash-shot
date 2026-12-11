@@ -1310,18 +1310,105 @@ fn annotation_document_save_writes_valid_versioned_json() {
     })
     .unwrap();
 
+    let legacy = path.with_extension("json.tmp");
+    std::fs::write(&legacy, b"unrelated temporary").unwrap();
+
     save_annotation_document(&document, path.clone()).unwrap();
     assert_eq!(
         AnnotationDocument::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap(),
         document
     );
-    assert!(!path.with_extension("json.tmp").exists());
+    assert_eq!(std::fs::read(&legacy).unwrap(), b"unrelated temporary");
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
     std::fs::write(&path, "stale annotation document").unwrap();
     save_annotation_document(&document, path.clone()).unwrap();
     assert_eq!(
         AnnotationDocument::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap(),
         document
     );
+    assert_eq!(std::fs::read(&legacy).unwrap(), b"unrelated temporary");
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn annotation_document_save_cleans_owned_temporary_after_replacement_failure() {
+    let directory = std::env::temp_dir().join(format!(
+        "flash-shot-annotation-document-replace-failure-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("capture.annotations.json");
+    let legacy = path.with_extension("json.tmp");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("preserve"), b"existing").unwrap();
+    std::fs::write(&legacy, b"unrelated temporary").unwrap();
+    let document = AnnotationDocument::new(PhysicalRect {
+        left: 0,
+        top: 0,
+        right: 10,
+        bottom: 10,
+    })
+    .unwrap();
+
+    assert!(save_annotation_document(&document, path.clone()).is_err());
+    assert_eq!(std::fs::read(path.join("preserve")).unwrap(), b"existing");
+    assert_eq!(std::fs::read(&legacy).unwrap(), b"unrelated temporary");
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+
+    std::fs::remove_dir_all(&path).unwrap();
+    save_annotation_document(&document, path.clone()).unwrap();
+    assert_eq!(
+        AnnotationDocument::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap(),
+        document
+    );
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn annotation_document_save_preserves_locked_destination_and_retry() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let directory = std::env::temp_dir().join(format!(
+        "flash-shot-annotation-locked-export-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    let path = directory.join("capture.annotations.json");
+    let legacy = path.with_extension("json.tmp");
+    let document = AnnotationDocument::new(PhysicalRect {
+        left: 0,
+        top: 0,
+        right: 10,
+        bottom: 10,
+    })
+    .unwrap();
+    std::fs::write(&path, b"original destination").unwrap();
+    std::fs::write(&legacy, b"unrelated temporary").unwrap();
+    let locked = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&path)
+        .unwrap();
+
+    assert!(save_annotation_document(&document, path.clone()).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"original destination");
+    assert_eq!(std::fs::read(&legacy).unwrap(), b"unrelated temporary");
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+
+    drop(locked);
+    save_annotation_document(&document, path.clone()).unwrap();
+    assert_eq!(
+        AnnotationDocument::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap(),
+        document
+    );
+    assert_eq!(std::fs::read(&legacy).unwrap(), b"unrelated temporary");
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
     std::fs::remove_dir_all(directory).unwrap();
 }
 
@@ -2384,7 +2471,7 @@ fn failed_full_screen_quick_save_cleans_the_reservation_before_retry() {
         .is_err()
     );
     assert!(!expected_path.exists());
-    assert!(!expected_path.with_extension("png.tmp").exists());
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
 
     let retried = quick_save_full_screen_frame_in_with_prefix(
         &frame,
@@ -2396,7 +2483,7 @@ fn failed_full_screen_quick_save_cleans_the_reservation_before_retry() {
     .unwrap();
     assert_eq!(retried, expected_path);
     assert!(retried.is_file());
-    assert!(!retried.with_extension("png.tmp").exists());
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
 
     std::fs::remove_dir_all(directory).unwrap();
 }

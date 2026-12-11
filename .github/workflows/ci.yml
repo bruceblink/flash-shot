@@ -33,19 +33,88 @@ on:
       - '.github/PULL_REQUEST_TEMPLATE*'
       - '.github/dependabot.yml'
 
+permissions:
+  contents: read
+
 jobs:
   rust:
     runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
-      - run: cargo check --workspace --all-targets
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - name: Validate native Windows MSVC and export regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $evidence = Join-Path $env:RUNNER_TEMP 'flash-shot-native-validation'
+          New-Item -ItemType Directory -Force -Path $evidence | Out-Null
+          function Invoke-CheckedCargo {
+            param([string]$Name, [string[]]$CargoArgs)
+            $log = Join-Path $evidence "$Name.log"
+            & cargo @CargoArgs 2>&1 | Tee-Object -FilePath $log
+            $code = $LASTEXITCODE
+            "EXIT=$code" | Add-Content -LiteralPath $log
+            if ($code -ne 0) { throw "$Name failed: $code" }
+          }
+          function Assert-ExecutedTest {
+            param([string]$LogName, [string]$TestName)
+            $log = Get-Content -Raw -LiteralPath (Join-Path $evidence "$LogName.log")
+            $pattern = '(?m)^test .*' + [regex]::Escape($TestName) + ' \.\.\. ok\s*$'
+            if ($log -notmatch $pattern) {
+              throw "Required native regression was not executed successfully: $TestName"
+            }
+          }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vs) { throw 'No Visual Studio x64 C++ toolchain found.' }
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or -not $env:VCToolsInstallDir -or -not $env:WindowsSdkDir) {
+            throw 'MSVC x64 or Windows SDK initialization failed.'
+          }
+          $link = (Get-Command link.exe -ErrorAction Stop).Source
+          $vc = [IO.Path]::GetFullPath($env:VCToolsInstallDir).TrimEnd('\') + '\'
+          if (-not $link.StartsWith($vc, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Unexpected linker: $link"
+          }
+          $cl = (Get-Command cl.exe -ErrorAction Stop).Source
+          $cmake = (Get-Command cmake.exe -ErrorAction Stop).Source
+          $compiler = & rustc -Vv
+          if ($LASTEXITCODE -ne 0 -or ($compiler -join "\n") -notmatch '(?m)^host: x86_64-pc-windows-msvc\s*$') {
+            throw 'Native x64 Windows MSVC Rust host is required.'
+          }
+          $head = (& git rev-parse HEAD | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve checked-out SHA.' }
+          @("SHA=$head", "OS=$([Environment]::OSVersion.VersionString)", "CL=$cl", "LINK=$link", "CMAKE=$cmake", "SDK=$env:WindowsSdkDir", "SDK_VERSION=$env:WindowsSDKVersion") + $compiler |
+            Tee-Object -FilePath (Join-Path $evidence 'environment.txt')
+          Invoke-CheckedCargo -Name 'fmt' -CargoArgs @('fmt','--all','--','--check')
+          Invoke-CheckedCargo -Name 'check' -CargoArgs @('check','--workspace','--all-targets','--all-features','--locked','--target','x86_64-pc-windows-msvc')
+          Invoke-CheckedCargo -Name 'clippy' -CargoArgs @('clippy','--workspace','--all-targets','--all-features','--locked','--target','x86_64-pc-windows-msvc','--','-D','warnings')
+          Invoke-CheckedCargo -Name 'domain-image-tests' -CargoArgs @('test','--locked','-p','flash-shot-domain','-p','flash-shot-image','--all-features','--target','x86_64-pc-windows-msvc')
+          foreach ($filter in @('annotation_document','quick_save','editable_project')) {
+            Invoke-CheckedCargo -Name "app-$filter" -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc',$filter)
+          }
+          Assert-ExecutedTest -LogName 'domain-image-tests' -TestName 'windows_destination_without_delete_sharing_is_preserved_and_retryable'
+          Assert-ExecutedTest -LogName 'domain-image-tests' -TestName 'windows_image_exports_preserve_locked_destination_and_retry'
+          Assert-ExecutedTest -LogName 'app-annotation_document' -TestName 'annotation_document_save_preserves_locked_destination_and_retry'
+          # Retain the existing default-feature workspace test gate on the isolated hosted VM.
+          Invoke-CheckedCargo -Name 'workspace-tests' -CargoArgs @('test','--workspace','--locked','--target','x86_64-pc-windows-msvc')
+          'PASS' | Set-Content -LiteralPath (Join-Path $evidence 'native-gate.txt')
+      - name: Upload native validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-validation
+          path: ${{ runner.temp }}/flash-shot-native-validation/
+          if-no-files-found: warn
+          retention-days: 7
       - run: .\scripts\package-installer.ps1 -ValidateOnly
       - run: .\scripts\test-fetch-inno-language.ps1
       - run: .\scripts\test-package-installer.ps1
