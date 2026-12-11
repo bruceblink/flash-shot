@@ -50,6 +50,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Validate native Windows MSVC and export regressions
         shell: pwsh
+        env:
+          FLASH_SHOT_B3_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/b3-') }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -111,6 +113,24 @@ jobs:
           Assert-ExecutedTest -LogName 'app-editable_project' -TestName 'editable_project_windows_locked_sidecar_restores_png_and_retries'
           # Retain the existing default-feature workspace test gate on the isolated hosted VM.
           Invoke-CheckedCargo -Name 'workspace-tests' -CargoArgs @('test','--workspace','--locked','--target','x86_64-pc-windows-msvc')
+          if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true') {
+            $uiEvidence = Join-Path $evidence 'b3-native-ui'
+            New-Item -ItemType Directory -Path $uiEvidence -Force | Out-Null
+            $sessionId = (Get-Process -Id $PID).SessionId
+            @("RUNNER_ENVIRONMENT=$env:RUNNER_ENVIRONMENT", "SESSION_ID=$sessionId", "USER_INTERACTIVE=$([Environment]::UserInteractive)") |
+              Set-Content -LiteralPath (Join-Path $uiEvidence 'desktop-preflight.txt')
+            if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $sessionId -eq 0 -or -not [Environment]::UserInteractive) {
+              'FAILED: no isolated interactive desktop; no input injected.' |
+                Set-Content -LiteralPath (Join-Path $uiEvidence 'ui-status.txt')
+              throw 'B3 desktop gate requires an isolated interactive GitHub-hosted Windows runner.'
+            }
+            Invoke-CheckedCargo -Name 'b3-release-build' -CargoArgs @('build','--release','-p','flash-shot','--features','dev-tools','--locked','--target','x86_64-pc-windows-msvc')
+            $metadata = & cargo metadata --format-version 1 --no-deps --locked
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot determine the Release target directory.' }
+            $targetDirectory = ($metadata | ConvertFrom-Json).target_directory
+            $exe = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\flash-shot.exe'
+            & .\scripts\test-b3-native-ui.ps1 -EvidenceRoot $uiEvidence -Executable $exe
+          }
           'PASS' | Set-Content -LiteralPath (Join-Path $evidence 'native-gate.txt')
       - name: Upload native validation evidence
         if: always()

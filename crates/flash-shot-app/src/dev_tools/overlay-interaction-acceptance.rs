@@ -50,6 +50,9 @@ mod copy_ui;
 #[path = "overlay-interaction-acceptance/pin_ui.rs"]
 mod pin_ui;
 #[cfg(windows)]
+#[path = "overlay-interaction-acceptance/project_save_ui.rs"]
+mod project_save_ui;
+#[cfg(windows)]
 #[path = "overlay-interaction-acceptance/recognition_ui.rs"]
 mod recognition_ui;
 #[cfg(windows)]
@@ -259,6 +262,7 @@ enum CaptureScenarioOption {
     SaveFailureRetry,
     SavePermissionRetry,
     SaveDialogPermissionRetry,
+    EditableProjectSave,
     SmartTarget,
     ShortcutActions,
 }
@@ -283,6 +287,7 @@ impl CaptureScenarioOption {
             Self::SaveFailureRetry => "capture_save_failure_retry",
             Self::SavePermissionRetry => "capture_save_permission_retry",
             Self::SaveDialogPermissionRetry => "capture_save_dialog_permission_retry",
+            Self::EditableProjectSave => "capture_editable_project_save",
             Self::SmartTarget => "capture_smart_target",
             Self::ShortcutActions => "capture_shortcut_actions",
         }
@@ -305,6 +310,7 @@ impl CaptureScenarioOption {
                 | Self::SaveFailureRetry
                 | Self::SavePermissionRetry
                 | Self::SaveDialogPermissionRetry
+                | Self::EditableProjectSave
                 | Self::SmartTarget
                 | Self::ShortcutActions
         )
@@ -571,11 +577,12 @@ impl Options {
                         "save-dialog-permission-retry" => {
                             CaptureScenarioOption::SaveDialogPermissionRetry
                         }
+                        "editable-project-save" => CaptureScenarioOption::EditableProjectSave,
                         "smart-target" => CaptureScenarioOption::SmartTarget,
                         "shortcut-actions" => CaptureScenarioOption::ShortcutActions,
                         _ => {
                             return Err(
-                                "capture scenario must be 'copy-only', 'copy-cancellation-race', 'clipboard-contention-retry', 'recording-failure-retry', 'narrow-edge', 'selection-boundary-matrix', 'pins-coexist', 'selection-transform', 'scroll-roundtrip', 'recognition', 'annotation-regression', 'tool-group', 'toolbar-drag', 'save-failure-retry', 'save-permission-retry', 'save-dialog-permission-retry', 'smart-target', or 'shortcut-actions'"
+                                "capture scenario must be 'copy-only', 'copy-cancellation-race', 'clipboard-contention-retry', 'recording-failure-retry', 'narrow-edge', 'selection-boundary-matrix', 'pins-coexist', 'selection-transform', 'scroll-roundtrip', 'recognition', 'annotation-regression', 'tool-group', 'toolbar-drag', 'save-failure-retry', 'save-permission-retry', 'save-dialog-permission-retry', 'editable-project-save', 'smart-target', or 'shortcut-actions'"
                     .to_owned(),
                             );
                         }
@@ -757,7 +764,7 @@ fn parse_theme(value: Option<OsString>) -> Result<ThemeMode, String> {
 }
 
 fn usage() -> String {
-    "usage: overlay-interaction-acceptance --allow-input [--allow-system-clipboard] [--copy-trigger <toolbar|enter>] [--capture-scenario <copy-only|copy-cancellation-race|clipboard-contention-retry|recording-failure-retry|narrow-edge|selection-boundary-matrix|pins-coexist|selection-transform|scroll-roundtrip|recognition|annotation-regression|tool-group|toolbar-drag|save-failure-retry|save-permission-retry|save-dialog-permission-retry|smart-target|shortcut-actions> [--scroll-export <cancel|copy|save> [--allow-system-clipboard]] | --record-target <area|window>] [--output-dir <path>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
+    "usage: overlay-interaction-acceptance --allow-input [--allow-system-clipboard] [--copy-trigger <toolbar|enter>] [--capture-scenario <copy-only|copy-cancellation-race|clipboard-contention-retry|recording-failure-retry|narrow-edge|selection-boundary-matrix|pins-coexist|selection-transform|scroll-roundtrip|recognition|annotation-regression|tool-group|toolbar-drag|save-failure-retry|save-permission-retry|save-dialog-permission-retry|editable-project-save|smart-target|shortcut-actions> [--scroll-export <cancel|copy|save> [--allow-system-clipboard]] | --record-target <area|window>] [--output-dir <path>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
 }
 
 /// Refuses before GPUI starts unless the caller explicitly authorizes global input injection.
@@ -2387,6 +2394,8 @@ struct AcceptanceReport {
     save_failure_retry: Option<SaveFailureRetryReport>,
     save_permission_retry: Option<SavePermissionRetryReport>,
     save_dialog_permission_retry: Option<SaveDialogPermissionRetryReport>,
+    #[cfg(windows)]
+    project_save: Option<project_save_ui::ProjectSaveReport>,
     recording_failure_retry: Option<RecordingFailureRetryReport>,
     #[cfg(windows)]
     smart_target: Option<smart_target_ui::SmartTargetReport>,
@@ -3498,6 +3507,7 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             | CaptureScenarioOption::SaveFailureRetry
             | CaptureScenarioOption::SavePermissionRetry
             | CaptureScenarioOption::SaveDialogPermissionRetry
+            | CaptureScenarioOption::EditableProjectSave
             | CaptureScenarioOption::SmartTarget
             | CaptureScenarioOption::ShortcutActions,
         ) => (520.0, 640.0),
@@ -3579,9 +3589,8 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 /// Creates the persisted report before the worker can inject input or panic.
 fn initial_report(context: &WorkerContext) -> AcceptanceReport {
     AcceptanceReport {
-        // Increment when the machine-readable report shape changes. Schema 34 adds explicit
-        // global shortcut action results alongside smart-target and existing fixture fields.
-        schema_version: 34,
+        // Schema 35 adds editable-project native Save dialog and rollback evidence.
+        schema_version: 35,
         test: "overlay_interaction_acceptance",
         workflow: context.record_target.map_or_else(
             || context.capture_scenario.workflow(),
@@ -3619,6 +3628,8 @@ fn initial_report(context: &WorkerContext) -> AcceptanceReport {
         save_failure_retry: None,
         save_permission_retry: None,
         save_dialog_permission_retry: None,
+        #[cfg(windows)]
+        project_save: None,
         recording_failure_retry: None,
         #[cfg(windows)]
         smart_target: None,
@@ -5729,6 +5740,9 @@ fn run_interaction_sequence(
         }
         (None, CaptureScenarioOption::SaveDialogPermissionRetry) => {
             execute_save_dialog_permission_retry_interactions(context, report)
+        }
+        (None, CaptureScenarioOption::EditableProjectSave) => {
+            project_save_ui::execute(context, report)
         }
         (None, CaptureScenarioOption::CopyOnly) => copy_ui::execute_only(context, report),
         (None, CaptureScenarioOption::CopyCancellationRace) => {
@@ -15403,6 +15417,40 @@ mod tests {
                 "--allow-input",
                 "--capture-scenario",
                 "save-permission-retry",
+                "--allow-system-clipboard",
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parser_accepts_editable_project_save_without_clipboard_access() {
+        let options = Options::parse_from(arguments(&[
+            "--allow-input",
+            "--capture-scenario",
+            "editable-project-save",
+        ]))
+        .unwrap();
+        assert_eq!(
+            options.capture_scenario,
+            CaptureScenarioOption::EditableProjectSave
+        );
+        assert_eq!(
+            options.capture_scenario.workflow(),
+            "capture_editable_project_save"
+        );
+        assert!(options.capture_scenario.requires_100_percent_display());
+        assert!(!options.allow_system_clipboard);
+        assert!(ensure_input_authorized(&options).is_ok());
+        let denied =
+            Options::parse_from(arguments(&["--capture-scenario", "editable-project-save"]))
+                .unwrap();
+        assert!(ensure_input_authorized(&denied).is_err());
+        assert!(
+            Options::parse_from(arguments(&[
+                "--allow-input",
+                "--capture-scenario",
+                "editable-project-save",
                 "--allow-system-clipboard",
             ]))
             .is_err()

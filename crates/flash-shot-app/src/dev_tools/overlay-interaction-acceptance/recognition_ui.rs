@@ -290,7 +290,7 @@ fn save_fixture(
     Ok(path)
 }
 
-fn request_history_open(context: &WorkerContext, path: PathBuf) -> io::Result<()> {
+pub(super) fn request_history_open(context: &WorkerContext, path: PathBuf) -> io::Result<()> {
     let path = path.canonicalize()?;
     let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
     context
@@ -320,7 +320,7 @@ fn request_history_open(context: &WorkerContext, path: PathBuf) -> io::Result<()
         .map_err(io::Error::other)
 }
 
-fn wait_for_editor_state(
+pub(super) fn wait_for_editor_state(
     context: &WorkerContext,
     stage: &str,
 ) -> io::Result<OverlayInteractionCaptureState> {
@@ -403,7 +403,7 @@ fn capture_step(
     )
 }
 
-fn cancel_editor(
+pub(super) fn cancel_editor(
     context: &WorkerContext,
     report: &mut AcceptanceReport,
     editor: NativeWindow,

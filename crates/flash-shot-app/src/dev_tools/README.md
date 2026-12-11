@@ -45,3 +45,28 @@ stores a native screenshot plus `report.json`; input is disabled unless `--allow
 
 Run it only in a disposable Windows desktop session. The report proves settings-section state and
 input cleanup; it does not cover the screenshot overlay's Copy/Save/Pin workflow.
+
+## Editable project save and rollback acceptance (B3)
+
+Run this scenario only on a disposable interactive Windows desktop with a single 100%-scaled
+display and an English-language Windows common file dialog:
+
+```powershell
+.\scripts\run-dev-tool.ps1 -Release overlay-interaction-acceptance `
+  --allow-input --capture-scenario editable-project-save `
+  --locale en --theme dark --output-dir target\b3-native-ui
+```
+
+The runner opens two isolated, valid PNG/annotation projects with different contents. Through the
+production editor and native Save dialog it checks cancellation, explicit refusal of overwrite,
+confirmed overwrite with a real sidecar handle lacking delete sharing, retry in the same editor
+after releasing the handle, and reopening through the production image reader. It checks old file
+bytes, absence of staging residue, exact saved and reopened pixels, annotation identity, and input
+and window cleanup. It does not use the system clipboard or user screenshot directories.
+The report and 13 native screenshots are stored under its unique session directory.
+
+The acceptance branch prefix `acceptance/b3-` opts a same-repository pull request into this extra
+GitHub-hosted desktop gate. The gate rejects noninteractive or non-hosted sessions before injecting
+input, records the tested Git tree and Release executable SHA-256, and fails rather than substituting
+a mock or skipping missing desktop evidence. Ordinary CI retains its existing native filesystem
+checks. This is not a high-DPI, multilingual shell, or multi-display acceptance.
