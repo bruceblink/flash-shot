@@ -50,6 +50,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Validate native Windows MSVC and export regressions
         shell: pwsh
+        env:
+          FLASH_SHOT_B3_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/b3-') }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -102,14 +104,33 @@ jobs:
           Invoke-CheckedCargo -Name 'check' -CargoArgs @('check','--workspace','--all-targets','--all-features','--locked','--target','x86_64-pc-windows-msvc')
           Invoke-CheckedCargo -Name 'clippy' -CargoArgs @('clippy','--workspace','--all-targets','--all-features','--locked','--target','x86_64-pc-windows-msvc','--','-D','warnings')
           Invoke-CheckedCargo -Name 'domain-image-tests' -CargoArgs @('test','--locked','-p','flash-shot-domain','-p','flash-shot-image','--all-features','--target','x86_64-pc-windows-msvc')
-          foreach ($filter in @('annotation_document','quick_save','editable_project')) {
+          foreach ($filter in @('annotation_document','quick_save','editable_project','open_image_project','annotation_project')) {
             Invoke-CheckedCargo -Name "app-$filter" -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc',$filter)
           }
           Assert-ExecutedTest -LogName 'domain-image-tests' -TestName 'windows_destination_without_delete_sharing_is_preserved_and_retryable'
           Assert-ExecutedTest -LogName 'domain-image-tests' -TestName 'windows_image_exports_preserve_locked_destination_and_retry'
           Assert-ExecutedTest -LogName 'app-annotation_document' -TestName 'annotation_document_save_preserves_locked_destination_and_retry'
+          Assert-ExecutedTest -LogName 'app-editable_project' -TestName 'editable_project_windows_locked_sidecar_restores_png_and_retries'
           # Retain the existing default-feature workspace test gate on the isolated hosted VM.
           Invoke-CheckedCargo -Name 'workspace-tests' -CargoArgs @('test','--workspace','--locked','--target','x86_64-pc-windows-msvc')
+          if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true') {
+            $uiEvidence = Join-Path $evidence 'b3-native-ui'
+            New-Item -ItemType Directory -Path $uiEvidence -Force | Out-Null
+            $sessionId = (Get-Process -Id $PID).SessionId
+            @("RUNNER_ENVIRONMENT=$env:RUNNER_ENVIRONMENT", "SESSION_ID=$sessionId", "USER_INTERACTIVE=$([Environment]::UserInteractive)") |
+              Set-Content -LiteralPath (Join-Path $uiEvidence 'desktop-preflight.txt')
+            if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $sessionId -eq 0 -or -not [Environment]::UserInteractive) {
+              'FAILED: no isolated interactive desktop; no input injected.' |
+                Set-Content -LiteralPath (Join-Path $uiEvidence 'ui-status.txt')
+              throw 'B3 desktop gate requires an isolated interactive GitHub-hosted Windows runner.'
+            }
+            Invoke-CheckedCargo -Name 'b3-release-build' -CargoArgs @('build','--release','-p','flash-shot','--features','dev-tools','--locked','--target','x86_64-pc-windows-msvc')
+            $metadata = & cargo metadata --format-version 1 --no-deps --locked
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot determine the Release target directory.' }
+            $targetDirectory = ($metadata | ConvertFrom-Json).target_directory
+            $exe = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\flash-shot.exe'
+            & .\scripts\test-b3-native-ui.ps1 -EvidenceRoot $uiEvidence -Executable $exe
+          }
           'PASS' | Set-Content -LiteralPath (Join-Path $evidence 'native-gate.txt')
       - name: Upload native validation evidence
         if: always()
