@@ -9,7 +9,10 @@ use flash_shot::domain::annotation::{
 use std::os::windows::fs::OpenOptionsExt;
 use windows_sys::Win32::{
     Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE},
-    UI::{Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::GetDlgCtrlID},
+    UI::{
+        Input::KeyboardAndMouse::IsWindowEnabled,
+        WindowsAndMessaging::{GetDlgCtrlID, GetParent},
+    },
 };
 
 #[derive(serde::Serialize)]
@@ -81,6 +84,153 @@ fn evidence_step(
     )
 }
 
+// Conventional Win32 common-dialog identifiers: edt1 and cmb13. Modern shell dialogs
+// may nest the filename Edit under the filename combo rather than assign edt1 to the Edit.
+const FILE_NAME_EDIT_ID: i32 = 0x0480;
+const FILE_NAME_COMBO_ID: i32 = 0x047c;
+
+fn generated_project_name(name: &str) -> bool {
+    (name.ends_with(".png") && is_default_image_filename(name))
+        || is_default_image_filename(&format!("{name}.png"))
+}
+
+fn dialog_children(dialog: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn collect(child: HWND, parameter: LPARAM) -> BOOL {
+        // SAFETY: EnumChildWindows synchronously borrows this vector.
+        unsafe { &mut *(parameter as *mut Vec<HWND>) }.push(child);
+        1
+    }
+    let mut children: Vec<HWND> = Vec::new();
+    // SAFETY: callback only accesses this live vector during synchronous enumeration.
+    unsafe {
+        EnumChildWindows(
+            dialog,
+            Some(collect),
+            &mut children as *mut Vec<HWND> as LPARAM,
+        )
+    };
+    children
+}
+
+fn has_filename_combo_ancestor(dialog: HWND, edit: HWND) -> bool {
+    let mut parent = edit;
+    for _ in 0..16 {
+        // SAFETY: GetParent only queries a borrowed HWND.
+        parent = unsafe { GetParent(parent) };
+        if parent.is_null() || parent == dialog {
+            return false;
+        }
+        if unsafe { IsChild(dialog, parent) } == 0 {
+            return false;
+        }
+        if unsafe { GetDlgCtrlID(parent) } == FILE_NAME_COMBO_ID
+            && window_class_name(parent)
+                .is_ok_and(|class| matches!(class.as_str(), "ComboBox" | "ComboBoxEx32"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Keep a bounded inventory even when the shell exposes no matching default filename.
+/// Only dialog-owned controls are queried, and the caller has already checked the app action.
+fn filename_edit_candidates(dialog: HWND) -> io::Result<(Vec<NativeWindow>, String)> {
+    guard_foreground(dialog)?;
+    let (title, text) = dialog_text(dialog)?;
+    let mut inventory = format!("title={title:?}\ntext={text:?}\n");
+    let mut candidates = Vec::new();
+    for child in dialog_children(dialog) {
+        if unsafe { IsChild(dialog, child) } == 0
+            || unsafe { IsWindowVisible(child) } == 0
+            || unsafe { IsWindowEnabled(child) } == 0
+        {
+            continue;
+        }
+        let class = window_class_name(child)?;
+        if !matches!(class.as_str(), "Edit" | "ComboBox" | "ComboBoxEx32") {
+            continue;
+        }
+        let id = unsafe { GetDlgCtrlID(child) };
+        let value = window_text(child)?;
+        let structural = class == "Edit"
+            && (id == FILE_NAME_EDIT_ID || has_filename_combo_ancestor(dialog, child));
+        let generated = class == "Edit" && generated_project_name(&value);
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            inventory,
+            "class={class:?} id={id} text={value:?} filename_structure={structural} generated_name={generated}"
+        );
+        // Never fall back to an arbitrary blank Edit or a search field. Only accept a
+        // generated project name or an identified native filename control.
+        if structural || generated {
+            candidates.push(owned_window(child)?);
+        }
+    }
+    Ok((candidates, inventory))
+}
+
+fn set_project_save_dialog_path(
+    context: &WorkerContext,
+    dialog: NativeWindow,
+    target: &Path,
+    diagnostic: &Path,
+) -> io::Result<()> {
+    let deadline = Instant::now() + context.timeout;
+    let edit = loop {
+        let (mut candidates, inventory) = filename_edit_candidates(dialog.handle)?;
+        fs::write(diagnostic, &inventory)?;
+        if candidates.len() == 1 {
+            break candidates.remove(0);
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "expected exactly one project filename control, found {}; no filename input injected; inventory: {}",
+                    candidates.len(),
+                    diagnostic.display()
+                ),
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    if edit.bounds.width() == 0 || edit.bounds.height() == 0 {
+        return Err(io::Error::other("project filename edit has empty bounds"));
+    }
+    let center = PhysicalPoint {
+        x: edit.bounds.left + edit.bounds.width() as i32 / 2,
+        y: edit.bounds.top + edit.bounds.height() as i32 / 2,
+    };
+    inject_mouse_click(dialog.handle, center)?;
+    wait_for_window_focus(dialog.handle, edit.handle, context.timeout)?;
+    inject_select_all(dialog.handle)?;
+    let target_text = target.to_string_lossy().into_owned();
+    inject_unicode_text(dialog.handle, &target_text)?;
+    wait_for_window_text(edit.handle, &target_text, context.timeout)?;
+    // The native control must still belong to this dialog when the caller submits it.
+    guard_foreground(dialog.handle)?;
+    wait_for_window_focus(dialog.handle, edit.handle, context.timeout)
+}
+
+#[cfg(test)]
+#[test]
+fn editable_project_generated_name_accepts_png_or_hidden_extension_only() {
+    let stem = "FlashShot-20261212083500-018f2b50-7b2d-7cc0-8000-000000000000";
+    assert!(generated_project_name(stem));
+    assert!(generated_project_name(&format!("{stem}.png")));
+    for invalid in [
+        format!("{stem}.jpg"),
+        format!("{stem}.png.tmp"),
+        format!("other-{stem}"),
+        "flash-shot.annotations.json".to_owned(),
+        "FlashShot-20261212-018f2b50-7b2d-7cc0-8000-000000000000.png".to_owned(),
+        String::new(),
+    ] {
+        assert!(!generated_project_name(&invalid), "{invalid}");
+    }
+}
+
 fn open_save_dialog(
     context: &WorkerContext,
     report: &mut AcceptanceReport,
@@ -91,7 +241,7 @@ fn open_save_dialog(
     screenshot: &str,
 ) -> io::Result<NativeWindow> {
     focus_owned_window(editor, context.timeout)?;
-    let mut state = query_capture_state(context, context.timeout)?;
+    let state = query_capture_state(context, context.timeout)?;
     if !state.more_actions_visible {
         let selection = state
             .selection
@@ -103,9 +253,28 @@ fn open_save_dialog(
             state.annotation_controls_visible,
         )?;
         inject_settled_mouse_click(editor.handle, point, Duration::from_millis(75))?;
-        state = wait_for_capture_state(context, "project More menu", |state| {
-            state.more_actions_visible && state.overlay_count == 1
-        })?;
+    }
+    wait_for_capture_state(context, "project More menu", |state| {
+        state.more_actions_visible
+            && state.overlay_count == 1
+            && state.secondary_menu_bounds.is_some()
+    })?;
+    let stem = screenshot
+        .strip_suffix(".png")
+        .ok_or_else(|| io::Error::other("invalid evidence name"))?;
+    evidence_step(
+        context,
+        report,
+        editor,
+        "project_save_menu_before_input",
+        &format!("{stem}-menu.png"),
+    )?;
+    // Re-read the rendered layout after settling rather than using pre-paint menu bounds.
+    let state = query_capture_state(context, context.timeout)?;
+    if !state.more_actions_visible || state.overlay_count != 1 {
+        return Err(io::Error::other(
+            "project More menu closed before selecting Save Editable",
+        ));
     }
     let menu = state
         .secondary_menu_bounds
@@ -119,30 +288,49 @@ fn open_save_dialog(
         state.recognition_result_length.is_some(),
         state.recognition_retry.is_some(),
     )?;
+    fs::write(
+        context.session_root.join(format!("{stem}-menu-layout.txt")),
+        format!("client={client:?}\nmenu={menu:?}\npoint={point:?}\n"),
+    )?;
     let known = visible_common_dialogs()?;
     inject_settled_mouse_click(editor.handle, point, Duration::from_millis(75))?;
     let dialog = wait_for_save_dialog(editor.handle, controller.handle, &known, context.timeout)?;
-    thread::sleep(context.settle_delay);
-    set_save_dialog_path(&dialog, target, context.timeout)?;
+    evidence_step(
+        context,
+        report,
+        dialog,
+        "project_save_dialog_before_input",
+        &format!("{stem}-before-input.png"),
+    )?;
+    // A common dialog alone does not prove that the Save Editable action was selected.
+    // GPUI runs the native dialog on a separate thread, so the editor status remains queryable.
+    let choosing = context.locale.text(UiText::EditableProjectSaveChoosing);
+    let state = query_capture_state(context, context.timeout)?;
+    let diagnostic = context.session_root.join(format!("{stem}-controls.txt"));
+    let (_, inventory) = filename_edit_candidates(dialog.handle)?;
+    fs::write(
+        context
+            .session_root
+            .join(format!("{stem}-action-state.txt")),
+        format!(
+            "editor_status={:?}\nexpected_status={choosing:?}\n",
+            state.status
+        ),
+    )?;
+    fs::write(&diagnostic, &inventory)?;
+    if state.status != choosing {
+        return Err(io::Error::other(format!(
+            "Save Editable action not confirmed; expected {choosing:?}, observed {:?}; no filename input injected",
+            state.status
+        )));
+    }
+    set_project_save_dialog_path(context, dialog, target, &diagnostic)?;
     evidence_step(context, report, dialog, step, screenshot)?;
     Ok(dialog)
 }
 
 fn confirmation_button(dialog: HWND, yes: bool) -> io::Result<PhysicalPoint> {
-    unsafe extern "system" fn collect(child: HWND, parameter: LPARAM) -> BOOL {
-        // SAFETY: EnumChildWindows synchronously borrows the supplied vector.
-        unsafe { &mut *(parameter as *mut Vec<HWND>) }.push(child);
-        1
-    }
-    let mut children: Vec<HWND> = Vec::new();
-    // SAFETY: callback only accesses this live vector during the synchronous enumeration.
-    unsafe {
-        EnumChildWindows(
-            dialog,
-            Some(collect),
-            &mut children as *mut Vec<HWND> as LPARAM,
-        )
-    };
+    let children = dialog_children(dialog);
     let mut choices = [Vec::new(), Vec::new()];
     for child in children {
         if unsafe { IsWindowVisible(child) == 0 || IsWindowEnabled(child) == 0 } {
@@ -194,6 +382,7 @@ fn confirm_overwrite(
             "overwrite prompt is not owned by the expected Save dialog",
         ));
     }
+    evidence_step(context, report, prompt, step, screenshot)?;
     let (title, text) = dialog_text(prompt.handle)?;
     let message = format!("{title} {text}").to_ascii_lowercase();
     if !message.contains("replace") && !message.contains("already exists") {
@@ -202,7 +391,6 @@ fn confirm_overwrite(
         )));
     }
     let point = confirmation_button(prompt.handle, yes)?;
-    evidence_step(context, report, prompt, step, screenshot)?;
     inject_mouse_click(prompt.handle, point)?;
     wait_for_window_gone(
         prompt.handle,

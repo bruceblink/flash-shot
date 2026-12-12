@@ -115,6 +115,27 @@ try {
         Set-Content -LiteralPath $statusPath
     Write-Host (Get-Content -Raw -LiteralPath $statusPath)
 } catch {
-    ("FAILED: " + $_.Exception.Message) | Set-Content -LiteralPath $statusPath
-    throw
+    $failure = $_
+    ("FAILED: " + $failure.Exception.Message) | Set-Content -LiteralPath $statusPath
+    # Surface the actual runner error instead of only the process exit code. Keep the
+    # full screenshots, report and control inventories in the evidence artifact.
+    try {
+        $stderrPath = Join-Path $EvidenceRoot 'stderr.log'
+        if (Test-Path -LiteralPath $stderrPath -PathType Leaf) {
+            Get-Content -LiteralPath $stderrPath -Tail 20 | ForEach-Object { Write-Host "Native stderr: $_" }
+        }
+        $sessions = Join-Path $EvidenceRoot 'sessions'
+        if (Test-Path -LiteralPath $sessions -PathType Container) {
+            Get-ChildItem -LiteralPath $sessions -Filter report.json -Recurse -File |
+                ForEach-Object {
+                    $failedReport = Get-Content -Raw -LiteralPath $_.FullName | ConvertFrom-Json
+                    Write-Host "Native report status=$($failedReport.status); error=$($failedReport.error)"
+                    $lastStep = @($failedReport.steps) | Select-Object -Last 1
+                    if ($null -ne $lastStep) { Write-Host "Last native step: $($lastStep.action)" }
+                }
+        }
+    } catch {
+        Write-Warning "Could not print native failure details: $($_.Exception.Message)"
+    }
+    throw $failure
 }
