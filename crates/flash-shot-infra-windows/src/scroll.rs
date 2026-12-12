@@ -6,49 +6,54 @@ use flash_shot_domain::domain::geometry::PhysicalPoint;
 
 pub const DEFAULT_SCROLL_NOTCHES: i32 = -3;
 
-/// Queues a temporary move to `target`, bounded vertical wheel input, and a move back to
-/// the original cursor position in one ordered native input batch.
-///
-/// This is intentionally invoked only by an explicit control in the manual scroll workflow.
-pub fn scroll_notches_at(target: PhysicalPoint, notches: i32) -> io::Result<()> {
+pub use platform::ScrollCursorRestore;
+
+/// Moves the cursor to the viewport, submits one wheel event, and returns the
+/// cursor restoration lease. Retain the lease until the existing scroll settle
+/// interval ends; dropping it also performs conditional restoration on cancel.
+/// Never submit a second wheel event to recover a partial input failure.
+pub fn scroll_notches_at(target: PhysicalPoint, notches: i32) -> io::Result<ScrollCursorRestore> {
+    let delta = wheel_delta(notches)?;
+    platform::scroll_notches_at(target, delta)
+}
+
+fn wheel_delta(notches: i32) -> io::Result<i32> {
     if notches == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "scroll notch count must not be zero",
         ));
     }
-    platform::scroll_notches_at(target, notches)
+    notches
+        .checked_mul(120)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "scroll amount overflow"))
 }
 
 #[cfg(any(windows, test))]
-/// Pick a normalized coordinate inside the physical pixel's interval, including on
-/// displays with negative origins. Reject coordinates that cannot be represented exactly.
-fn normalized_axis(value: i32, origin: i32, extent: i32) -> io::Result<i32> {
-    let offset = i64::from(value) - i64::from(origin);
-    if !(1..=65_536).contains(&extent) || offset < 0 || offset >= i64::from(extent) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "scroll cursor coordinate outside representable virtual desktop",
-        ));
-    }
-    let extent = extent as u64;
-    let offset = offset as u64;
-    let first = (offset * 65_536).div_ceil(extent);
-    let last = ((offset + 1) * 65_536).div_ceil(extent) - 1;
-    Ok(((first + last) / 2) as i32)
+fn cursor_restore_allowed(
+    original: PhysicalPoint,
+    target: PhysicalPoint,
+    current: PhysicalPoint,
+    buttons_down: bool,
+) -> bool {
+    original != target && current == target && !buttons_down
+}
+
+#[cfg(any(windows, test))]
+fn point_in_rect(point: PhysicalPoint, left: i32, top: i32, right: i32, bottom: i32) -> bool {
+    point.x >= left && point.x < right && point.y >= top && point.y < bottom
 }
 
 #[cfg(windows)]
 mod platform {
-    use super::{PhysicalPoint, normalized_axis};
+    use super::{PhysicalPoint, cursor_restore_allowed, point_in_rect};
     use std::{io, mem::size_of};
     use windows_sys::Win32::{
         Foundation::{POINT, RECT},
         UI::{
             Input::KeyboardAndMouse::{
-                INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE,
-                MOUSEEVENTF_MOVE_NOCOALESCE, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-                MOUSEINPUT, SendInput,
+                GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+                SendInput, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
             },
             WindowsAndMessaging::{
                 GetClipCursor, GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN,
@@ -57,161 +62,171 @@ mod platform {
         },
     };
 
-    const WHEEL_DELTA: i32 = 120;
-
-    #[derive(Clone, Copy)]
-    struct Desktop {
-        left: i32,
-        top: i32,
-        width: i32,
-        height: i32,
-    }
-
-    fn absolute_move(point: PhysicalPoint, desktop: Desktop) -> io::Result<INPUT> {
-        Ok(INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dx: normalized_axis(point.x, desktop.left, desktop.width)?,
-                    dy: normalized_axis(point.y, desktop.top, desktop.height)?,
-                    dwFlags: MOUSEEVENTF_MOVE
-                        | MOUSEEVENTF_ABSOLUTE
-                        | MOUSEEVENTF_VIRTUALDESK
-                        | MOUSEEVENTF_MOVE_NOCOALESCE,
-                    ..Default::default()
-                },
-            },
+    fn cursor_position() -> io::Result<PhysicalPoint> {
+        let mut point = POINT::default();
+        // SAFETY: point is valid writable storage for this synchronous query.
+        if unsafe { GetCursorPos(&mut point) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(PhysicalPoint {
+            x: point.x,
+            y: point.y,
         })
     }
 
-    fn ordered_inputs(
-        target: PhysicalPoint,
-        original: PhysicalPoint,
-        desktop: Desktop,
-        notches: i32,
-    ) -> io::Result<[INPUT; 3]> {
-        let mouse_data = notches
-            .checked_mul(WHEEL_DELTA)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "scroll amount overflow"))?
-            as u32;
-        Ok([
-            absolute_move(target, desktop)?,
-            INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        mouseData: mouse_data,
-                        dwFlags: MOUSEEVENTF_WHEEL,
-                        ..Default::default()
-                    },
-                },
-            },
-            absolute_move(original, desktop)?,
-        ])
+    fn mouse_buttons_down() -> bool {
+        [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+            .into_iter()
+            // SAFETY: GetAsyncKeyState is a read-only query of the current input state.
+            .any(|key| unsafe { GetAsyncKeyState(i32::from(key)) } < 0)
     }
 
-    pub fn scroll_notches_at(target: PhysicalPoint, notches: i32) -> io::Result<()> {
-        let mut original = POINT::default();
-        // SAFETY: these synchronous native queries use writable local storage.
-        if unsafe { GetCursorPos(&mut original) } == 0 {
-            return Err(io::Error::last_os_error());
+    #[must_use = "retain the cursor lease through the scroll settle interval"]
+    #[derive(Debug)]
+    pub struct ScrollCursorRestore {
+        original: PhysicalPoint,
+        target: PhysicalPoint,
+        armed: bool,
+    }
+
+    impl ScrollCursorRestore {
+        /// Restores only a cursor still at our temporary target. Preserve a
+        /// user's subsequent movement or mouse press instead of forcing a move.
+        pub fn restore(mut self) -> io::Result<()> {
+            self.restore_if_owned()
         }
+
+        fn restore_if_owned(&mut self) -> io::Result<()> {
+            if !self.armed {
+                return Ok(());
+            }
+            self.armed = false;
+            if cursor_restore_allowed(
+                self.original,
+                self.target,
+                cursor_position()?,
+                mouse_buttons_down(),
+            ) {
+                // SAFETY: original was obtained from GetCursorPos before the wheel request.
+                if unsafe { SetCursorPos(self.original.x, self.original.y) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if cursor_position()? != self.original {
+                    return Err(io::Error::other(
+                        "scroll cursor restoration was clipped or interrupted",
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for ScrollCursorRestore {
+        fn drop(&mut self) {
+            if let Err(error) = self.restore_if_owned() {
+                log::warn!(target: "flash_shot::scroll", "scroll_cursor_restore_failed error={error}");
+            }
+        }
+    }
+
+    fn wheel_input(delta: i32) -> INPUT {
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    mouseData: delta as u32,
+                    dwFlags: MOUSEEVENTF_WHEEL,
+                    ..Default::default()
+                },
+            },
+        }
+    }
+
+    pub fn scroll_notches_at(target: PhysicalPoint, delta: i32) -> io::Result<ScrollCursorRestore> {
+        let original = cursor_position()?;
         let mut clip = RECT::default();
+        // SAFETY: clip is valid writable storage for the current cursor restriction.
         if unsafe { GetClipCursor(&mut clip) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        if target.x < clip.left
-            || target.x >= clip.right
-            || target.y < clip.top
-            || target.y >= clip.bottom
+        // SAFETY: GetSystemMetrics only reads the virtual desktop geometry.
+        let (left, top, width, height) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        let right = left.checked_add(width);
+        let bottom = top.checked_add(height);
+        if width <= 0
+            || height <= 0
+            || !right
+                .zip(bottom)
+                .is_some_and(|(right, bottom)| point_in_rect(target, left, top, right, bottom))
+            || !point_in_rect(target, clip.left, clip.top, clip.right, clip.bottom)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "scroll target is outside cursor clip",
+                "scroll target is outside the virtual desktop or cursor clip",
             ));
         }
-        // SAFETY: GetSystemMetrics only reads the virtual desktop geometry.
-        let desktop = unsafe {
-            Desktop {
-                left: GetSystemMetrics(SM_XVIRTUALSCREEN),
-                top: GetSystemMetrics(SM_YVIRTUALSCREEN),
-                width: GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                height: GetSystemMetrics(SM_CYVIRTUALSCREEN),
-            }
-        };
-        let inputs = ordered_inputs(
+        if mouse_buttons_down() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "release the mouse buttons before assisted scrolling",
+            ));
+        }
+
+        let cursor = ScrollCursorRestore {
+            original,
             target,
-            PhysicalPoint {
-                x: original.x,
-                y: original.y,
-            },
-            desktop,
-            notches,
-        )?;
-        // SendInput inserts a batch serially. A synchronous SetCursorPos immediately after
-        // a queued wheel can restore the pointer before the wheel is routed. Put both
-        // pointer movements in the same input stream as the wheel instead.
-        // SAFETY: all three INPUTs are initialized MOUSEINPUT records, live for this call.
-        let accepted = unsafe {
-            SendInput(
-                inputs.len() as u32,
-                inputs.as_ptr(),
-                size_of::<INPUT>() as i32,
-            )
+            armed: true,
         };
-        if accepted == inputs.len() as u32 {
-            return Ok(());
+        // Position synchronously and verify the actual point before injecting the wheel.
+        // SAFETY: target was checked against the desktop and cursor clip above.
+        if unsafe { SetCursorPos(target.x, target.y) } == 0 {
+            return Err(io::Error::last_os_error());
         }
-        let error = io::Error::last_os_error();
-        // Never retry a partial wheel batch: it could scroll twice. If any input was
-        // accepted, queue only the original-position move to unwind the partial batch.
-        // SAFETY: the last initialized record is the original-position move.
-        if accepted > 0 && unsafe { SendInput(1, &inputs[2], size_of::<INPUT>() as i32) } != 1 {
-            let restore = io::Error::last_os_error();
-            // Best-effort emergency restoration on the error path only.
-            // SAFETY: original was read from the current desktop before input.
-            let restored = unsafe { SetCursorPos(original.x, original.y) } != 0;
-            return Err(io::Error::other(format!(
-                "scroll input accepted {accepted}/3 events ({error}); queued cursor restore failed ({restore}); direct restore succeeded={restored}"
-            )));
+        let actual = cursor_position()?;
+        if actual != target {
+            // The readback may reflect clipping or a user's subsequent move.
+            // Refuse the wheel and do not claim an unverified cursor position.
+            return Err(io::Error::other(
+                "scroll cursor did not reach the requested target",
+            ));
         }
-        Err(io::Error::other(format!(
-            "scroll input accepted {accepted}/3 events: {error}"
-        )))
+        if mouse_buttons_down() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "mouse button pressed before assisted scroll input",
+            ));
+        }
+        let input = wheel_input(delta);
+        // SAFETY: input is an initialized single MOUSEINPUT record, live for this call.
+        if unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) } != 1 {
+            return Err(io::Error::last_os_error());
+        }
+
+        // SendInput acceptance is not proof of routing. Keeping the cursor at
+        // the target until the caller's settle timer expires gives the target
+        // window time to consume the wheel message. The prior move/wheel/restore
+        // batch failed this exact native acceptance oracle (fixture offset 0).
+        Ok(cursor)
     }
 
     #[cfg(test)]
     #[test]
-    fn ordered_wheel_batch_moves_scrolls_and_restores_without_duplicate_wheel() {
-        let desktop = Desktop {
-            left: -1024,
-            top: -200,
-            width: 2048,
-            height: 1000,
-        };
-        let target = PhysicalPoint { x: -512, y: 100 };
-        let original = PhysicalPoint { x: 600, y: 650 };
-        let inputs = ordered_inputs(target, original, desktop, -3).unwrap();
-        assert!(inputs.iter().all(|input| input.r#type == INPUT_MOUSE));
-        // SAFETY: ordered_inputs constructs all union members as MOUSEINPUT.
-        let [first, wheel, last] = inputs.map(|input| unsafe { input.Anonymous.mi });
-        let move_flags = MOUSEEVENTF_MOVE
-            | MOUSEEVENTF_ABSOLUTE
-            | MOUSEEVENTF_VIRTUALDESK
-            | MOUSEEVENTF_MOVE_NOCOALESCE;
-        assert_eq!(first.dwFlags, move_flags);
-        assert_eq!(wheel.dwFlags, MOUSEEVENTF_WHEEL);
-        assert_eq!(wheel.mouseData as i32, -360);
-        assert_eq!(last.dwFlags, move_flags);
-        assert_eq!(
-            first.dx,
-            normalized_axis(target.x, desktop.left, desktop.width).unwrap()
-        );
-        assert_eq!(
-            last.dy,
-            normalized_axis(original.y, desktop.top, desktop.height).unwrap()
-        );
-        assert!(ordered_inputs(target, original, desktop, i32::MAX).is_err());
+    fn native_scroll_wheel_event_preserves_signed_notches_without_restore() {
+        let input = wheel_input(super::wheel_delta(-3).unwrap());
+        assert_eq!(input.r#type, INPUT_MOUSE);
+        // SAFETY: wheel_input initialized the MOUSEINPUT member.
+        let mouse = unsafe { input.Anonymous.mi };
+        assert_eq!(mouse.dwFlags, MOUSEEVENTF_WHEEL);
+        assert_eq!(mouse.mouseData as i32, -360);
+        assert_eq!(mouse.dx, 0);
+        assert_eq!(mouse.dy, 0);
     }
 }
 
@@ -220,7 +235,20 @@ mod platform {
     use super::PhysicalPoint;
     use std::io;
 
-    pub fn scroll_notches_at(_target: PhysicalPoint, _notches: i32) -> io::Result<()> {
+    #[must_use = "retain the cursor lease through the scroll settle interval"]
+    #[derive(Debug)]
+    pub struct ScrollCursorRestore;
+
+    impl ScrollCursorRestore {
+        pub fn restore(self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub fn scroll_notches_at(
+        _target: PhysicalPoint,
+        _delta: i32,
+    ) -> io::Result<ScrollCursorRestore> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "assisted scrolling is currently Windows-only",
@@ -230,31 +258,53 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
-    use super::{PhysicalPoint, normalized_axis, scroll_notches_at};
+    use super::{
+        PhysicalPoint, cursor_restore_allowed, point_in_rect, scroll_notches_at, wheel_delta,
+    };
 
     #[test]
-    fn scroll_absolute_coordinates_cover_each_pixel_and_reject_invalid_targets() {
-        for extent in [1, 768, 1024, 1920, 3840, 65535, 65536] {
-            let origin = -4096;
-            for offset in 0..extent {
-                let normalized = normalized_axis(origin + offset, origin, extent).unwrap();
-                assert!((0..=65535).contains(&normalized));
-                assert_eq!(
-                    i64::from(normalized) * i64::from(extent) / 65_536,
-                    i64::from(offset)
-                );
-            }
-            assert!(normalized_axis(origin - 1, origin, extent).is_err());
-            assert!(normalized_axis(origin + extent, origin, extent).is_err());
-        }
-        assert!(normalized_axis(0, 0, 0).is_err());
-        assert!(normalized_axis(0, 0, 65537).is_err());
-        assert!(normalized_axis(i32::MAX, i32::MIN, 1024).is_err());
+    fn scroll_cursor_restore_does_not_override_user_input() {
+        let original = PhysicalPoint { x: 600, y: 650 };
+        let target = PhysicalPoint { x: -512, y: 100 };
+        assert!(cursor_restore_allowed(original, target, target, false));
+        assert!(!cursor_restore_allowed(original, target, original, false));
+        assert!(!cursor_restore_allowed(original, target, target, true));
+        assert!(!cursor_restore_allowed(target, target, target, false));
+    }
+
+    #[test]
+    fn scroll_target_within_virtual_desktop_and_clip() {
+        let inside = PhysicalPoint { x: -1024, y: -200 };
+        assert!(point_in_rect(inside, -1024, -200, 1024, 800));
+        assert!(!point_in_rect(inside, -1023, -200, 1024, 800));
+        assert!(!point_in_rect(
+            PhysicalPoint { x: 1024, y: 0 },
+            -1024,
+            -200,
+            1024,
+            800
+        ));
+        assert!(!point_in_rect(
+            PhysicalPoint { x: 0, y: 800 },
+            -1024,
+            -200,
+            1024,
+            800
+        ));
+        assert!(!point_in_rect(inside, -1024, -200, -1024, 800));
     }
 
     #[test]
     fn zero_notches_are_rejected_without_injecting_input() {
         let error = scroll_notches_at(PhysicalPoint { x: 0, y: 0 }, 0).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn scroll_wheel_delta_rejects_overflow_and_preserves_direction() {
+        assert_eq!(wheel_delta(-3).unwrap(), -360);
+        assert_eq!(wheel_delta(3).unwrap(), 360);
+        assert!(wheel_delta(i32::MAX).is_err());
+        assert!(wheel_delta(i32::MIN).is_err());
     }
 }

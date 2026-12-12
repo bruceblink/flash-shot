@@ -260,9 +260,22 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     // Observe whether the asynchronous auto-capture state was ever visible, but do not
     // require a polling sample to catch its short lifetime if the offset proves input.
     let saw_auto_pending = std::cell::Cell::new(false);
+    let saw_target_cursor = std::cell::Cell::new(false);
+    let target = PhysicalPoint {
+        x: initial_selection.left + initial_selection.width() as i32 / 2,
+        y: initial_selection.top + initial_selection.height() as i32 / 2,
+    };
     let auto_result = wait_for_capture_state(context, "scroll roundtrip auto capture", |state| {
         if state.manual_scroll_auto_capture_pending {
             saw_auto_pending.set(true);
+            let mut point = POINT::default();
+            // SAFETY: point is writable storage for a read-only cursor query.
+            if unsafe { GetCursorPos(&mut point) } != 0
+                && point.x == target.x
+                && point.y == target.y
+            {
+                saw_target_cursor.set(true);
+            }
         }
         state.overlay_count == 0
             && state.manual_scroll_state == "collecting"
@@ -285,8 +298,9 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     fs::write(
         context.session_root.join("scroll-auto-after.txt"),
         format!(
-            "fixture_offset={offset_after}\nexpected_offset={expected_offset}\ncursor_before={cursor_before:?}\ncursor_after={cursor_after:?}\nauto_pending_observed={}\nresult={auto_result:?}\n",
-            saw_auto_pending.get()
+            "fixture_offset={offset_after}\nexpected_offset={expected_offset}\ncursor_before={cursor_before:?}\ncursor_after={cursor_after:?}\nauto_pending_observed={}\ntarget_cursor_observed_while_pending={}\nresult={auto_result:?}\n",
+            saw_auto_pending.get(),
+            saw_target_cursor.get()
         ),
     )?;
     if !auto_result.as_ref().is_ok_and(|state| {

@@ -1,6 +1,7 @@
 //! Scrolling-screenshot workflow with assisted and manual frame capture.
 
 use super::*;
+use crate::app::PendingAutoScroll;
 
 const AUTO_SCROLL_SETTLE_DELAY: Duration = Duration::from_millis(400);
 
@@ -92,7 +93,10 @@ impl FlashShotApp {
             cx.notify();
             return;
         }
-        if self.manual_scroll_capture_in_flight || self.manual_scroll_finish_in_flight {
+        if self.manual_scroll_capture_in_flight
+            || self.manual_scroll_finish_in_flight
+            || self.manual_scroll_auto_capture.is_some()
+        {
             self.status = locale
                 .text(crate::i18n::UiText::ScrollingFrameCaptureBusy)
                 .to_owned();
@@ -143,9 +147,7 @@ impl FlashShotApp {
             cx.notify();
             return;
         }
-        if self.manual_scroll_capture_in_flight
-            || self.manual_scroll_auto_capture_generation.is_some()
-        {
+        if self.manual_scroll_capture_in_flight || self.manual_scroll_auto_capture.is_some() {
             self.status = locale
                 .text(crate::i18n::UiText::ScrollingFrameCaptureBusy)
                 .to_owned();
@@ -153,22 +155,28 @@ impl FlashShotApp {
             return;
         }
         let target = scroll_target(selection);
-        if let Err(error) = crate::platform::scroll::scroll_notches_at(
+        // Remove the focused controller before injecting the wheel. Retain the
+        // cursor lease while the target consumes the queued input and repaints.
+        self.set_scroll_control_visibility(false, cx);
+        let cursor = match crate::platform::scroll::scroll_notches_at(
             target,
             crate::platform::scroll::DEFAULT_SCROLL_NOTCHES,
         ) {
-            let error_detail = error.to_string();
-            self.status = locale.format_template(
-                crate::i18n::UiText::ScrollingAssistFailed,
-                &[("error", &error_detail)],
-            );
-            cx.notify();
-            return;
-        }
+            Ok(cursor) => cursor,
+            Err(error) => {
+                self.set_scroll_control_visibility(true, cx);
+                let error_detail = error.to_string();
+                self.status = locale.format_template(
+                    crate::i18n::UiText::ScrollingAssistFailed,
+                    &[("error", &error_detail)],
+                );
+                cx.notify();
+                return;
+            }
+        };
 
         let generation = self.operation_generation;
-        self.manual_scroll_auto_capture_generation = Some(generation);
-        self.set_scroll_control_visibility(false, cx);
+        self.manual_scroll_auto_capture = Some(PendingAutoScroll { generation, cursor });
         self.status = locale
             .text(crate::i18n::UiText::ScrollingSettling)
             .to_owned();
@@ -191,11 +199,27 @@ impl FlashShotApp {
 
     /// Claims only the matching delayed request before beginning the normal capture pipeline.
     fn finish_auto_scroll_capture(&mut self, generation: u64, cx: &mut Context<Self>) {
-        if self.manual_scroll_auto_capture_generation != Some(generation) {
+        if self
+            .manual_scroll_auto_capture
+            .as_ref()
+            .is_none_or(|pending| pending.generation != generation)
+        {
             return;
         }
-        self.manual_scroll_auto_capture_generation = None;
+        let Some(pending) = self.manual_scroll_auto_capture.take() else {
+            return;
+        };
+        let restore = pending.cursor.restore();
         if !is_current_operation(self.operation_generation, generation) {
+            return;
+        }
+        if let Err(error) = restore {
+            self.set_scroll_control_visibility(true, cx);
+            self.status = self.settings.locale.format_template(
+                crate::i18n::UiText::ScrollingAssistFailed,
+                &[("error", &error.to_string())],
+            );
+            cx.notify();
             return;
         }
         self.capture_manual_scroll_frame(cx);
@@ -242,7 +266,10 @@ impl FlashShotApp {
 
     pub(in crate::app) fn finish_manual_scroll(&mut self, cx: &mut Context<Self>) {
         let locale = self.settings.locale;
-        if self.manual_scroll_capture_in_flight || self.manual_scroll_finish_in_flight {
+        if self.manual_scroll_capture_in_flight
+            || self.manual_scroll_finish_in_flight
+            || self.manual_scroll_auto_capture.is_some()
+        {
             self.status = locale
                 .text(crate::i18n::UiText::ScrollingWaitForFrame)
                 .to_owned();
@@ -348,7 +375,7 @@ impl FlashShotApp {
             self.selection_drag.select(bounds);
             self.manual_scroll_selection = None;
             self.manual_scroll_capture_in_flight = false;
-            self.manual_scroll_auto_capture_generation = None;
+            self.manual_scroll_auto_capture = None;
             self.manual_scroll.finish_succeeded()?;
             let frames = (stitched.overlaps.len() + 1).to_string();
             let joins = stitched.overlaps.len().to_string();
@@ -446,7 +473,7 @@ impl FlashShotApp {
         self.manual_scroll_selection = None;
         self.manual_scroll_capture_in_flight = false;
         self.manual_scroll_finish_in_flight = false;
-        self.manual_scroll_auto_capture_generation = None;
+        self.manual_scroll_auto_capture = None;
     }
 }
 
