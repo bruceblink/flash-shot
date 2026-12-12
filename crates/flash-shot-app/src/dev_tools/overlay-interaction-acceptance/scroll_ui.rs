@@ -433,17 +433,18 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             ),
         ));
     }
-    let export_plan = interaction_plan_for_capture_selection(
-        stitched_overlay.handle,
-        stitched_source.bounds,
-        stitched_selection,
+    // Archive the actual stitched source before the selected exit. The native editor
+    // may be smaller than the generic selection-gesture floor, but Cancel only uses Escape.
+    let stitched_frame = save_scroll_frame_report(
+        context,
+        "04-scroll-stitched-source.png",
+        stitched_source.clone(),
     )?;
     let export = execute_scroll_export(
         context,
         report,
         controller,
         stitched_overlay,
-        export_plan,
         stitched_selection,
         &stitched_source,
     )?;
@@ -478,7 +479,12 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     report.scroll_roundtrip = Some(ScrollRoundtripReport {
         fixture_process_id: fixture.process_id,
         fixture_window,
-        wheel_routing,
+        wheel_target_window: wheel_target as usize,
+        wheel_count,
+        last_wheel_delta,
+        fixture_offset_before: offset_before,
+        fixture_offset_after: offset_after,
+        cursor_restored: cursor_before == cursor_after,
         requested_selection: drag.selection,
         initial_selection,
         scroll_control: scroll_control_report,
@@ -489,6 +495,8 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         finish_status: finished.status,
         stitched_selection,
         stitched_height_increased: stitched_selection.height() > initial_selection.height(),
+        stitched_editor: stitched_overlay.report(),
+        stitched_frame,
         export,
         manual_scroll_cleanup: ManualScrollCleanupReport {
             state: final_state.manual_scroll_state.clone(),

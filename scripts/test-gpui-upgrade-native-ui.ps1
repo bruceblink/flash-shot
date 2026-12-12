@@ -90,6 +90,28 @@ try {
             $report.process_id -ne $nativePid -or $null -eq $result) {
             throw "$($case.Name) report failed: $($report.error)"
         }
+        if ($case.Name -eq 'scroll-roundtrip') {
+            if ($report.schema_version -lt 36 -or
+                $result.wheel_target_window -ne $result.fixture_window.handle -or
+                $result.wheel_target_window -eq 0 -or $result.wheel_count -ne 1 -or
+                $result.last_wheel_delta -ne -360 -or $result.fixture_offset_before -ne 0 -or
+                $result.fixture_offset_after -ne 288 -or $result.cursor_restored -ne $true -or
+                $result.stitched_height_increased -ne $true -or
+                $result.stitched_frame.width -ne $result.initial_frame.width -or
+                $result.stitched_frame.height -le $result.initial_frame.height -or
+                $result.stitched_frame.screenshot -ne 'screenshots/04-scroll-stitched-source.png' -or
+                $result.export.action -ne 'cancel') {
+                throw 'Scroll roundtrip input, stitched-source or Cancel evidence is incomplete.'
+            }
+            foreach ($name in @('00-scroll-selected.png','01-scroll-initial-frame.png','02-scroll-more.png',
+                                '03-scroll-control-ready.png','03-scroll-second-frame.png',
+                                '04-scroll-stitched-overlay.png','04-scroll-stitched-source.png')) {
+                $path = Join-Path $reports[0].DirectoryName "screenshots/$name"
+                if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -le 8) {
+                    throw "Missing scroll roundtrip screenshot or source: $name"
+                }
+            }
+        }
         $cleanup = $result.cleanup
         $allowedStates = @('idle')
         if ($case.Name -eq 'scroll-roundtrip') { $allowedStates += @('completed','cancelled') }

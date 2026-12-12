@@ -3008,7 +3008,12 @@ struct SelectionTransformGestureReport {
 struct ScrollRoundtripReport {
     fixture_process_id: u32,
     fixture_window: WindowReport,
-    wheel_routing: u32,
+    wheel_target_window: usize,
+    wheel_count: i32,
+    last_wheel_delta: i32,
+    fixture_offset_before: i32,
+    fixture_offset_after: i32,
+    cursor_restored: bool,
     requested_selection: PhysicalRect,
     initial_selection: PhysicalRect,
     scroll_control: WindowReport,
@@ -3019,6 +3024,8 @@ struct ScrollRoundtripReport {
     finish_status: String,
     stitched_selection: PhysicalRect,
     stitched_height_increased: bool,
+    stitched_editor: WindowReport,
+    stitched_frame: ScrollFrameReport,
     export: ScrollExportReport,
     manual_scroll_cleanup: ManualScrollCleanupReport,
     cleanup: CleanupReport,
@@ -3705,8 +3712,8 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 /// Creates the persisted report before the worker can inject input or panic.
 fn initial_report(context: &WorkerContext) -> AcceptanceReport {
     AcceptanceReport {
-        // Schema 35 adds editable-project native Save dialog and rollback evidence.
-        schema_version: 35,
+        // Schema 36 adds direct wheel routing and stitched-source evidence; retains B3 fields.
+        schema_version: 36,
         test: "overlay_interaction_acceptance",
         workflow: context.record_target.map_or_else(
             || context.capture_scenario.workflow(),
@@ -8189,11 +8196,12 @@ fn execute_scroll_export(
     report: &mut AcceptanceReport,
     controller: NativeWindow,
     overlay: NativeWindow,
-    plan: InteractionPlan,
     selection: PhysicalRect,
     source: &CaptureFrame,
 ) -> io::Result<ScrollExportReport> {
     match context.scroll_export {
+        // Escape does not need a pointer plan or the 700x500 selection-gesture
+        // floor. The stitched editor may legitimately be narrower (CI 48963922382).
         ScrollExportOption::Cancel => {
             let foreground = inject_key(overlay.handle, VK_ESCAPE)?;
             wait_for_window_gone(overlay.handle, context.timeout, "scroll Finish Cancel")?;
@@ -8207,11 +8215,17 @@ fn execute_scroll_export(
             Ok(ScrollExportReport::Cancel)
         }
         ScrollExportOption::Copy => {
+            let plan =
+                interaction_plan_for_capture_selection(overlay.handle, source.bounds, selection)?;
             execute_scroll_copy_export(context, report, overlay, plan, selection, source)
         }
-        ScrollExportOption::Save => execute_scroll_save_export(
-            context, controller, report, overlay, plan, selection, source,
-        ),
+        ScrollExportOption::Save => {
+            let plan =
+                interaction_plan_for_capture_selection(overlay.handle, source.bounds, selection)?;
+            execute_scroll_save_export(
+                context, controller, report, overlay, plan, selection, source,
+            )
+        }
     }
 }
 

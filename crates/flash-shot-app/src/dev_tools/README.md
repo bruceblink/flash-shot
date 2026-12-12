@@ -95,3 +95,11 @@ active during the settle interval and restores only if the pointer is still at t
 target and no mouse button is held. The isolated native fixture records the received message
 count and signed delta, then requires exactly one -360 message and the expected 288px content
 offset before it accepts the second frame. A blocked cross-integrity post fails closed.
+
+The scroll roundtrip report uses schema 36. It replaces the former machine-wide
+wheel_routing field with the verified target HWND, received message count and delta,
+before/after offsets and cursor restoration result. The stitched native window and
+actual stitched PNG source are retained. Cancel uses Escape directly without the
+generic 700x500 pointer-plan floor; the optional Copy and Save cases still use their
+existing pointer plans. The upgrade gate runs the Cancel case and independently
+checks the structured scroll evidence and all seven PNG artifacts.
