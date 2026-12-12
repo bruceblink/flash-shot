@@ -87,3 +87,11 @@ retaining the original 360px width on wider displays, the three-window count, ma
 checks, and exact source-pixel oracles. The 1024x768 hosted desktop uses a 189px nominal source
 width; actual native outer bounds must still pass the existing non-overlap check. The upgrade
 CI also requires execution of both new toolbar and compact-fixture geometry tests.
+
+Assisted scrolling moves the pointer to the selected viewport, resolves the actual HWND under
+that point, and posts one signed WM_MOUSEWHEEL message with screen coordinates. It does not
+depend on the machine-wide foreground/hover wheel-routing preference. The cursor lease remains
+active during the settle interval and restores only if the pointer is still at the temporary
+target and no mouse button is held. The isolated native fixture records the received message
+count and signed delta, then requires exactly one -360 message and the expected 288px content
+offset before it accepts the second frame. A blocked cross-integrity post fails closed.

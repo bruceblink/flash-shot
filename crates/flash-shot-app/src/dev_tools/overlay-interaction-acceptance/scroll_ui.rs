@@ -286,6 +286,8 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     });
     thread::sleep(context.settle_delay);
     let offset_after = fixture.offset()?;
+    let wheel_count = fixture.wheel_count()?;
+    let last_wheel_delta = fixture.last_wheel_delta()?;
     let mut cursor_after = POINT::default();
     // SAFETY: cursor_after is writable storage for a read-only coordinate query.
     if unsafe { GetCursorPos(&mut cursor_after) } == 0 {
@@ -298,7 +300,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     fs::write(
         context.session_root.join("scroll-auto-after.txt"),
         format!(
-            "fixture_offset={offset_after}\nexpected_offset={expected_offset}\ncursor_before={cursor_before:?}\ncursor_after={cursor_after:?}\nauto_pending_observed={}\ntarget_cursor_observed_while_pending={}\nresult={auto_result:?}\n",
+            "fixture_offset={offset_after}\nexpected_offset={expected_offset}\ncursor_before={cursor_before:?}\ncursor_after={cursor_after:?}\nauto_pending_observed={}\ntarget_cursor_observed_while_pending={}\nwheel_count={wheel_count}\nlast_wheel_delta={last_wheel_delta}\nresult={auto_result:?}\n",
             saw_auto_pending.get(),
             saw_target_cursor.get()
         ),
@@ -308,6 +310,8 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             && state.manual_scroll_frame_count == 2
             && state.manual_scroll_can_finish
     }) || offset_after != expected_offset
+        || wheel_count != 1
+        || last_wheel_delta != -360
         || cursor_after != cursor_before
     {
         let failed_frame = SystemCaptureBackend.capture(initial_selection)?;
@@ -319,7 +323,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         let fixture_validation =
             validate_scroll_fixture_frame(&failed_frame, fixture.target_bounds, offset_after);
         return Err(io::Error::other(format!(
-            "auto-scroll did not meet its input/frame oracle: {auto_result:?}; fixture_offset={offset_after}, expected={expected_offset}; cursor_before={cursor_before:?}, cursor_after={cursor_after:?}; auto_pending_observed={}; diagnostic_frame={}; fixture_validation={fixture_validation:?}",
+            "auto-scroll did not meet its input/frame oracle: {auto_result:?}; fixture_offset={offset_after}, expected={expected_offset}; wheel_count={wheel_count}, last_wheel_delta={last_wheel_delta}; cursor_before={cursor_before:?}, cursor_after={cursor_after:?}; auto_pending_observed={}; diagnostic_frame={}; fixture_validation={fixture_validation:?}",
             saw_auto_pending.get(),
             diagnostic_path.display()
         )));

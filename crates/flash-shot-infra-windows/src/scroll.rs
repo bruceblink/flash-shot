@@ -8,15 +8,13 @@ pub const DEFAULT_SCROLL_NOTCHES: i32 = -3;
 
 pub use platform::ScrollCursorRestore;
 
-/// Moves the cursor to the viewport, submits one wheel event, and returns the
-/// cursor restoration lease. Retain the lease until the existing scroll settle
-/// interval ends; dropping it also performs conditional restoration on cancel.
-/// Never submit a second wheel event to recover a partial input failure.
+/// Moves the pointer to the selected viewport and posts one wheel message to its HWND.
+/// Retain the returned cursor lease through the settle interval.
 pub fn scroll_notches_at(target: PhysicalPoint, notches: i32) -> io::Result<ScrollCursorRestore> {
-    let delta = wheel_delta(notches)?;
-    platform::scroll_notches_at(target, delta)
+    platform::scroll_notches_at(target, wheel_delta(notches)?)
 }
 
+/// Validates a wheel count and converts it to the signed Win32 wheel delta.
 fn wheel_delta(notches: i32) -> io::Result<i32> {
     if notches == 0 {
         return Err(io::Error::new(
@@ -26,7 +24,33 @@ fn wheel_delta(notches: i32) -> io::Result<i32> {
     }
     notches
         .checked_mul(120)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "scroll amount overflow"))
+        .filter(|delta| i16::try_from(*delta).is_ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "scroll amount is out of range"))
+}
+
+/// Packs a WM_MOUSEWHEEL message using signed screen coordinates and a signed high-word delta.
+fn wheel_message_parameters(delta: i32, target: PhysicalPoint) -> io::Result<(usize, isize)> {
+    let delta = i16::try_from(delta).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "wheel delta does not fit WM_MOUSEWHEEL",
+        )
+    })?;
+    let x = i16::try_from(target.x).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "wheel x coordinate is outside WM_MOUSEWHEEL range",
+        )
+    })?;
+    let y = i16::try_from(target.y).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "wheel y coordinate is outside WM_MOUSEWHEEL range",
+        )
+    })?;
+    let wparam = usize::from(delta as u16) << 16;
+    let lparam = ((u32::from(y as u16) << 16) | u32::from(x as u16)) as isize;
+    Ok((wparam, lparam))
 }
 
 #[cfg(any(windows, test))]
@@ -46,18 +70,18 @@ fn point_in_rect(point: PhysicalPoint, left: i32, top: i32, right: i32, bottom: 
 
 #[cfg(windows)]
 mod platform {
-    use super::{PhysicalPoint, cursor_restore_allowed, point_in_rect};
-    use std::{io, mem::size_of};
+    use super::{PhysicalPoint, cursor_restore_allowed, point_in_rect, wheel_message_parameters};
+    use std::io;
     use windows_sys::Win32::{
         Foundation::{POINT, RECT},
         UI::{
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-                SendInput, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+                GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
             },
             WindowsAndMessaging::{
-                GetClipCursor, GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN,
+                GetClipCursor, GetCursorPos, GetSystemMetrics, PostMessageW, SM_CXVIRTUALSCREEN,
                 SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos,
+                WM_MOUSEWHEEL, WindowFromPoint,
             },
         },
     };
@@ -107,7 +131,7 @@ mod platform {
                 cursor_position()?,
                 mouse_buttons_down(),
             ) {
-                // SAFETY: original was obtained from GetCursorPos before the wheel request.
+                // SAFETY: original was obtained from GetCursorPos before the scroll request.
                 if unsafe { SetCursorPos(self.original.x, self.original.y) } == 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -126,19 +150,6 @@ mod platform {
             if let Err(error) = self.restore_if_owned() {
                 log::warn!(target: "flash_shot::scroll", "scroll_cursor_restore_failed error={error}");
             }
-        }
-    }
-
-    fn wheel_input(delta: i32) -> INPUT {
-        INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    mouseData: delta as u32,
-                    dwFlags: MOUSEEVENTF_WHEEL,
-                    ..Default::default()
-                },
-            },
         }
     }
 
@@ -178,21 +189,21 @@ mod platform {
                 "release the mouse buttons before assisted scrolling",
             ));
         }
-
-        let cursor = ScrollCursorRestore {
+        let (wparam, lparam) = wheel_message_parameters(delta, target)?;
+        let mut cursor = ScrollCursorRestore {
             original,
             target,
             armed: true,
         };
-        // Position synchronously and verify the actual point before injecting the wheel.
+        // Position synchronously and verify the actual point before routing the message.
         // SAFETY: target was checked against the desktop and cursor clip above.
         if unsafe { SetCursorPos(target.x, target.y) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let actual = cursor_position()?;
         if actual != target {
-            // The readback may reflect clipping or a user's subsequent move.
-            // Refuse the wheel and do not claim an unverified cursor position.
+            // Do not route wheel input to a clipped or changed pointer location.
+            cursor.target = actual;
             return Err(io::Error::other(
                 "scroll cursor did not reach the requested target",
             ));
@@ -203,30 +214,32 @@ mod platform {
                 "mouse button pressed before assisted scroll input",
             ));
         }
-        let input = wheel_input(delta);
-        // SAFETY: input is an initialized single MOUSEINPUT record, live for this call.
-        if unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) } != 1 {
-            return Err(io::Error::last_os_error());
+        // Use the actual window under the verified pointer. SendInput's synthetic wheel
+        // remained at offset zero in the isolated desktop even with mouse-position routing
+        // enabled. Posting WM_MOUSEWHEEL directly makes the target HWND explicit and avoids
+        // relying on foreground-vs-hover routing policy. The screen coordinates in lParam
+        // preserve the normal WM_MOUSEWHEEL contract; DefWindowProc can forward child messages.
+        let target_window = unsafe {
+            WindowFromPoint(POINT {
+                x: target.x,
+                y: target.y,
+            })
+        };
+        if target_window.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no target window exists under the assisted scroll cursor",
+            ));
         }
-
-        // SendInput acceptance is not proof of routing. Keeping the cursor at
-        // the target until the caller's settle timer expires gives the target
-        // window time to consume the wheel message. The prior move/wheel/restore
-        // batch failed this exact native acceptance oracle (fixture offset 0).
+        // SAFETY: target_window was returned by WindowFromPoint and the message parameters
+        // were range-checked above. PostMessageW copies both scalar parameters into its queue.
+        if unsafe { PostMessageW(target_window, WM_MOUSEWHEEL, wparam, lparam) } == 0 {
+            return Err(io::Error::other(format!(
+                "posting WM_MOUSEWHEEL to {target_window:?} failed: {}",
+                io::Error::last_os_error()
+            )));
+        }
         Ok(cursor)
-    }
-
-    #[cfg(test)]
-    #[test]
-    fn native_scroll_wheel_event_preserves_signed_notches_without_restore() {
-        let input = wheel_input(super::wheel_delta(-3).unwrap());
-        assert_eq!(input.r#type, INPUT_MOUSE);
-        // SAFETY: wheel_input initialized the MOUSEINPUT member.
-        let mouse = unsafe { input.Anonymous.mi };
-        assert_eq!(mouse.dwFlags, MOUSEEVENTF_WHEEL);
-        assert_eq!(mouse.mouseData as i32, -360);
-        assert_eq!(mouse.dx, 0);
-        assert_eq!(mouse.dy, 0);
     }
 }
 
@@ -260,6 +273,7 @@ mod platform {
 mod tests {
     use super::{
         PhysicalPoint, cursor_restore_allowed, point_in_rect, scroll_notches_at, wheel_delta,
+        wheel_message_parameters,
     };
 
     #[test]
@@ -301,10 +315,31 @@ mod tests {
     }
 
     #[test]
+    fn wheel_message_preserves_signed_delta_and_screen_coordinates() {
+        let target = PhysicalPoint { x: -512, y: 100 };
+        let (wparam, lparam) = wheel_message_parameters(-360, target).unwrap();
+        assert_eq!((wparam >> 16) as u16 as i16, -360);
+        assert_eq!((wparam & 0xFFFF) as u16, 0);
+        let packed = lparam as u32;
+        assert_eq!(packed as u16 as i16, -512);
+        assert_eq!((packed >> 16) as u16 as i16, 100);
+        assert!(wheel_message_parameters(-360, PhysicalPoint { x: 32768, y: 0 }).is_err());
+        assert!(wheel_message_parameters(-360, PhysicalPoint { x: 0, y: -32769 }).is_err());
+        assert!(wheel_message_parameters(i32::MAX, target).is_err());
+    }
+
+    #[test]
     fn scroll_wheel_delta_rejects_overflow_and_preserves_direction() {
         assert_eq!(wheel_delta(-3).unwrap(), -360);
         assert_eq!(wheel_delta(3).unwrap(), 360);
         assert!(wheel_delta(i32::MAX).is_err());
         assert!(wheel_delta(i32::MIN).is_err());
+        assert_eq!(
+            wheel_message_parameters(-360, PhysicalPoint { x: -512, y: 100 })
+                .unwrap()
+                .0
+                >> 16,
+            0xFE98
+        );
     }
 }

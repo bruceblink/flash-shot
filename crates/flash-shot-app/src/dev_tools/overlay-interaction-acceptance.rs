@@ -123,8 +123,8 @@ use windows_sys::Win32::{
             GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
             GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
             GetWindowThreadProcessId, HTCAPTION, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsChild,
-            IsIconic, IsWindow, IsWindowVisible, MOUSEWHEEL_ROUTING_MOUSE_POS, MSG, PostMessageW,
-            PostQuitMessage, RegisterClassW, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+            IsIconic, IsWindow, IsWindowVisible, MSG, PostMessageW, PostQuitMessage,
+            RegisterClassW, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
             SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETMOUSEWHEELROUTING, SW_HIDE, SW_MINIMIZE,
             SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
             SendMessageW, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
@@ -168,6 +168,8 @@ const WINDOW_TARGET_CHILD_MODE: &str = "--window-target-child";
 const SMART_TARGET_CHILD_MODE: &str = "--smart-target-child";
 const SCROLL_TARGET_CHILD_MODE: &str = "--scroll-target-child";
 const SCROLL_FIXTURE_OFFSET_MESSAGE: u32 = 0x0400 + 0x53;
+const SCROLL_FIXTURE_WHEEL_COUNT_MESSAGE: u32 = 0x0400 + 0x54;
+const SCROLL_FIXTURE_LAST_WHEEL_DELTA_MESSAGE: u32 = 0x0400 + 0x55;
 const CLIPBOARD_CONSUMER_CHILD_MODE: &str = "--clipboard-consumer-child";
 const CLIPBOARD_CONTENTION_HOLDER_CHILD_MODE: &str = "--clipboard-contention-holder-child";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -226,6 +228,10 @@ const RECORDING_START_FAILURE_ONCE_ENV: &str = "FLASH_SHOT_RECORDING_START_FAILU
 static LIVE_FIXTURE_WINDOWS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(windows)]
 static SCROLL_FIXTURE_OFFSET: AtomicI32 = AtomicI32::new(0);
+#[cfg(windows)]
+static SCROLL_FIXTURE_WHEEL_COUNT: AtomicI32 = AtomicI32::new(0);
+#[cfg(windows)]
+static SCROLL_FIXTURE_LAST_WHEEL_DELTA: AtomicI32 = AtomicI32::new(0);
 
 #[derive(Debug, Eq, PartialEq)]
 struct Options {
@@ -3999,6 +4005,8 @@ fn run_scroll_fixture_child(arguments: impl IntoIterator<Item = OsString>) -> io
     }
     LIVE_FIXTURE_WINDOWS.store(0, Ordering::Release);
     SCROLL_FIXTURE_OFFSET.store(0, Ordering::Release);
+    SCROLL_FIXTURE_WHEEL_COUNT.store(0, Ordering::Release);
+    SCROLL_FIXTURE_LAST_WHEEL_DELTA.store(0, Ordering::Release);
     let class_name = wide_null(SCROLL_FIXTURE_CLASS);
     let instance = unsafe { GetModuleHandleW(ptr::null()) };
     if instance.is_null() {
@@ -4259,12 +4267,20 @@ unsafe extern "system" fn scroll_fixture_window_proc(
 ) -> LRESULT {
     match message {
         SCROLL_FIXTURE_OFFSET_MESSAGE => SCROLL_FIXTURE_OFFSET.load(Ordering::Acquire) as LRESULT,
+        SCROLL_FIXTURE_WHEEL_COUNT_MESSAGE => {
+            SCROLL_FIXTURE_WHEEL_COUNT.load(Ordering::Acquire) as LRESULT
+        }
+        SCROLL_FIXTURE_LAST_WHEEL_DELTA_MESSAGE => {
+            SCROLL_FIXTURE_LAST_WHEEL_DELTA.load(Ordering::Acquire) as LRESULT
+        }
         WM_PAINT => {
             paint_scroll_fixture_window(window);
             0
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
+            SCROLL_FIXTURE_WHEEL_COUNT.fetch_add(1, Ordering::AcqRel);
+            SCROLL_FIXTURE_LAST_WHEEL_DELTA.store(delta, Ordering::Release);
             let steps = delta / 120;
             if steps != 0 {
                 // Negative wheel notches move the document down so the next viewport overlaps
@@ -5118,6 +5134,29 @@ impl ScrollWindowFixture {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("scroll fixture reported out-of-range offset {offset}"),
+            )
+        })
+    }
+
+    fn wheel_count(&self) -> io::Result<i32> {
+        self.report()?;
+        let count = unsafe { SendMessageW(self.target, SCROLL_FIXTURE_WHEEL_COUNT_MESSAGE, 0, 0) };
+        i32::try_from(count).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("scroll fixture reported out-of-range wheel count {count}"),
+            )
+        })
+    }
+
+    fn last_wheel_delta(&self) -> io::Result<i32> {
+        self.report()?;
+        let delta =
+            unsafe { SendMessageW(self.target, SCROLL_FIXTURE_LAST_WHEEL_DELTA_MESSAGE, 0, 0) };
+        i32::try_from(delta).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("scroll fixture reported out-of-range wheel delta {delta}"),
             )
         })
     }
@@ -11800,14 +11839,8 @@ fn preflight_scroll_input(bounds: PhysicalRect, target: HWND) -> io::Result<u32>
     {
         return Err(io::Error::last_os_error());
     }
-    if routing != MOUSEWHEEL_ROUTING_MOUSE_POS {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "scroll roundtrip requires mouse-position wheel routing; observed mode {routing}"
-            ),
-        ));
-    }
+    // Production posts WM_MOUSEWHEEL to the HWND under the verified pointer.
+    // Record the OS preference for diagnostics, but do not depend on foreground/hover routing.
     let center = POINT {
         x: bounds.left + bounds.width() as i32 / 2,
         y: bounds.top + bounds.height() as i32 / 2,

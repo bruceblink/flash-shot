@@ -122,7 +122,7 @@ jobs:
             Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll_target_within_virtual_desktop_and_clip'
             Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll_cursor_restore_does_not_override_user_input'
             Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll_wheel_delta_rejects_overflow_and_preserves_direction'
-            Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'native_scroll_wheel_event_preserves_signed_notches_without_restore'
+            Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'wheel_message_preserves_signed_delta_and_screen_coordinates'
           }
           if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
             $uiEvidence = Join-Path $evidence 'b3-native-ui'
