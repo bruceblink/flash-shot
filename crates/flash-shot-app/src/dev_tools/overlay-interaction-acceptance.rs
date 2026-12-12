@@ -14812,8 +14812,9 @@ impl Drop for CursorRestore {
 #[cfg(test)]
 mod tests {
     use super::{
-        CaptureScenarioOption, CopyTriggerOption, DEFAULT_OUTPUT_DIR, Options, RecordTargetOption,
-        ScrollExportOption, SelectionBoundaryCase, SelectionTransformKind, WorkspaceMoreAction,
+        CaptureScenarioOption, CopyTriggerOption, DEFAULT_OUTPUT_DIR, Options,
+        PIN_COEXIST_LAYOUT_GAP, PIN_COEXIST_LAYOUT_MARGIN, RecordTargetOption, ScrollExportOption,
+        SelectionBoundaryCase, SelectionTransformKind, WorkspaceMoreAction, WorkspaceResultAction,
         capture_state_reports_annotation_text_prompt, capture_state_reports_save_failure,
         capture_state_reports_selection_copied, capture_state_reports_selection_saved,
         capture_state_reports_tool_selected, copy_trigger_acknowledged, ensure_input_authorized,
@@ -14821,20 +14822,21 @@ mod tests {
         interaction_plan, map_capture_point_to_screen, map_screen_point_to_capture,
         map_screen_selection_to_capture, more_menu_action_screen_point,
         narrow_edge_interaction_plan, normalize_axis, pin_close_button_point,
-        pin_coexist_interaction_plan, recording_control_plan, recording_failed, recording_saved,
-        rect_contains_rect, scroll_finish_button_screen_point, scroll_menu_item_screen_point,
-        scroll_roundtrip_cleanup_complete, scroll_roundtrip_interaction_plan,
-        scroll_secondary_menu_height, scroll_secondary_menu_width, scroll_toolbar_dimensions,
-        selection_aspect_ratio_preserved, selection_center_preserved,
-        selection_copy_completed_in_editor, selection_transform_gesture, translated_rect,
+        pin_coexist_interaction_plan, pin_coexist_selection_width, recording_control_plan,
+        recording_failed, recording_saved, rect_contains_rect, scroll_finish_button_screen_point,
+        scroll_menu_item_screen_point, scroll_roundtrip_cleanup_complete,
+        scroll_roundtrip_interaction_plan, scroll_secondary_menu_height,
+        scroll_secondary_menu_width, scroll_toolbar_dimensions, selection_aspect_ratio_preserved,
+        selection_center_preserved, selection_copy_completed_in_editor,
+        selection_transform_gesture, single_row_result_action_point, translated_rect,
         validate_paused_progress, validate_recorded_media, validate_recording_phase_fingerprints,
         validate_recording_target_bounds, validate_selection_geometry, window_drag_matches,
     };
     #[cfg(windows)]
     use super::{
-        FixturePhaseState, NativeWindow, WorkspaceResultAction, decode_clipboard_dib,
-        foreground_assist_ready, has_safe_titlebar_band, horizontal_pin_layout,
-        is_default_image_filename, is_foreground_change_abort, panic_payload_message,
+        FixturePhaseState, NativeWindow, decode_clipboard_dib, foreground_assist_ready,
+        has_safe_titlebar_band, horizontal_pin_layout, is_default_image_filename,
+        is_foreground_change_abort, panic_payload_message,
         parse_recording_window_fixture_arguments, pin_coexist_fixture_bounds,
         recording_fixture_dynamic_bounds, request_recording_state, titlebar_fallback_ready,
         toolbar_result_action_point_100_percent, validate_fixture_phase_state,
