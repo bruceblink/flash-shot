@@ -80,3 +80,10 @@ scenario. No system clipboard opt-in. Each scenario must exit successfully, have
 report and screenshots, and leave no overlay, Pin, or visible process window. The ordinary CI
 checks and B3 branch gate remain unchanged. This is a single-display native regression, not a
 claim of high-DPI, multi-display or audio-device acceptance.
+
+Copy, Pin, and Scroll More input use the current rendered result toolbar bounds, not a compact
+pre-selection plan. The Pin fixture sizes its three source rectangles for the measured desktop,
+retaining the original 360px width on wider displays, the three-window count, margins, drag/lock
+checks, and exact source-pixel oracles. The 1024x768 hosted desktop uses a 189px nominal source
+width; actual native outer bounds must still pass the existing non-overlap check. The upgrade
+CI also requires execution of both new toolbar and compact-fixture geometry tests.

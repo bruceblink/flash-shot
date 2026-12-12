@@ -114,6 +114,11 @@ jobs:
           Assert-ExecutedTest -LogName 'app-editable_project' -TestName 'editable_project_windows_locked_sidecar_restores_png_and_retries'
           # Retain the existing default-feature workspace test gate on the isolated hosted VM.
           Invoke-CheckedCargo -Name 'workspace-tests' -CargoArgs @('test','--workspace','--locked','--target','x86_64-pc-windows-msvc')
+          if ($env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
+            Invoke-CheckedCargo -Name 'gpui-upgrade-tests' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','gpui_upgrade_')
+            Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_live_result_buttons_follow_expanded_toolbar'
+            Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_pin_fixture_fits_hosted_desktop_without_overlapping'
+          }
           if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
             $uiEvidence = Join-Path $evidence 'b3-native-ui'
             New-Item -ItemType Directory -Path $uiEvidence -Force | Out-Null

@@ -92,14 +92,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     // Recompute the action row from the committed selection. The initial drag plan is only a
     // safe viewport seed; the production toolbar may clamp above/below or against the display
     // edge after GPUI normalizes the final selection geometry.
-    let mut plan =
-        interaction_plan_for_capture_selection(overlay.handle, display, initial_selection)?;
-    plan.more = scroll_toolbar_more_point_for_capture_selection(
-        overlay.handle,
-        display,
-        initial_selection,
-        initial_state.annotation_controls_visible,
-    )?;
+    let plan = interaction_plan_for_capture_selection(overlay.handle, display, initial_selection)?;
 
     let initial_frame = query_capture_content(context, context.timeout)?
         .selection
@@ -112,10 +105,18 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     lower_scroll_fixture(fixture.target)?;
     focus_owned_window(overlay, context.timeout)?;
     raise_owned_window_above_topmost(overlay)?;
+    let more_point = live_full_display_result_point(
+        context,
+        overlay,
+        initial_selection,
+        WorkspaceResultAction::More,
+        plan.more,
+        "scroll-more",
+    )?;
     let more_hit = unsafe {
         WindowFromPoint(POINT {
-            x: plan.more.x,
-            y: plan.more.y,
+            x: more_point.x,
+            y: more_point.y,
         })
     };
     if more_hit != overlay.handle {
@@ -123,14 +124,18 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             io::ErrorKind::InvalidData,
             format!(
                 "scroll roundtrip More point {:?} resolves to {:?}, expected overlay {:?}",
-                plan.more, more_hit, overlay.handle
+                more_point, more_hit, overlay.handle
             ),
         ));
     }
 
-    let foreground = inject_mouse_click(overlay.handle, plan.more)?;
-    let _more_state = wait_for_capture_state(context, "scroll roundtrip More", |state| {
-        state.session_state == "selecting" && state.more_actions_visible && state.overlay_count == 1
+    let foreground =
+        inject_settled_mouse_click(overlay.handle, more_point, Duration::from_millis(75))?;
+    wait_for_capture_state(context, "scroll roundtrip More", |state| {
+        state.session_state == "selecting"
+            && state.more_actions_visible
+            && state.overlay_count == 1
+            && state.secondary_menu_bounds.is_some()
     })?;
     thread::sleep(context.settle_delay);
     let more = capture_evidence(context, "02-scroll-more.png", overlay)?;
@@ -146,7 +151,16 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         foreground,
         Some(&more),
     )?;
-    let menu_client_bounds = _more_state.secondary_menu_bounds.ok_or_else(|| {
+    let more_state = query_capture_state(context, context.timeout)?;
+    if !more_state.more_actions_visible
+        || more_state.selection != Some(initial_selection)
+        || more_state.overlay_count != 1
+    {
+        return Err(io::Error::other(
+            "scroll More state changed before menu input",
+        ));
+    }
+    let menu_client_bounds = more_state.secondary_menu_bounds.ok_or_else(|| {
         io::Error::other("scroll More state did not expose the rendered menu bounds")
     })?;
     let client_bounds = client_bounds_for_window(overlay.handle)?;
@@ -158,7 +172,8 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             format!("computed Scroll shot point {scroll_point:?} escaped overlay"),
         ));
     }
-    let foreground = inject_mouse_click(overlay.handle, scroll_point)?;
+    let foreground =
+        inject_settled_mouse_click(overlay.handle, scroll_point, Duration::from_millis(75))?;
     record_step(
         report,
         &context.report_path,

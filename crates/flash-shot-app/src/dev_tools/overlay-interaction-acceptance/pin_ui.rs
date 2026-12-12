@@ -60,7 +60,17 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             Some(&selected),
         )?;
         lower_scroll_fixture(source_fixture.target)?;
-        let foreground = inject_mouse_click(overlay.handle, plan.pin)?;
+        focus_owned_window(overlay, context.timeout)?;
+        let point = live_full_display_result_point(
+            context,
+            overlay,
+            selection,
+            WorkspaceResultAction::Pin,
+            plan.pin,
+            action,
+        )?;
+        let foreground =
+            inject_settled_mouse_click(overlay.handle, point, Duration::from_millis(75))?;
         let state = wait_for_capture_state(context, action, |state| {
             state.session_state == "idle"
                 && state.overlay_count == 0
@@ -266,7 +276,15 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         Some(&overlay_evidence),
     )?;
 
-    let foreground = inject_mouse_click(overlay.handle, plan.cancel)?;
+    let point = live_full_display_result_point(
+        context,
+        overlay,
+        committed_capture_selection,
+        WorkspaceResultAction::Cancel,
+        plan.cancel,
+        "pins-overlay-cancel",
+    )?;
+    let foreground = inject_settled_mouse_click(overlay.handle, point, Duration::from_millis(75))?;
     wait_for_window_gone(overlay.handle, context.timeout, "Pin coexistence Cancel")?;
     record_step(
         report,

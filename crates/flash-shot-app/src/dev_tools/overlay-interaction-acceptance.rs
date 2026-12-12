@@ -1119,6 +1119,97 @@ fn watermark_style_row_width() -> f32 {
         + ThemeMetrics::WORKSPACE_SEPARATOR_WIDTH * 2.0
 }
 
+/// Locate the result group at the trailing edge of the rendered single-row toolbar.
+/// Do not use the pre-drag compact Mark-only plan: a committed region opens the annotation rail.
+fn single_row_result_action_point(
+    toolbar: PhysicalRect,
+    dpi: u32,
+    action: WorkspaceResultAction,
+) -> io::Result<PhysicalPoint> {
+    let scale = dpi as f32 / WINDOWS_BASE_DPI;
+    if !(1.0..=4.0).contains(&scale) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "unsupported result toolbar DPI",
+        ));
+    }
+    let button = ThemeMetrics::WORKSPACE_ICON_BUTTON_HIT_AREA;
+    let gap = ThemeMetrics::WORKSPACE_TOOLBAR_GAP;
+    let border = ThemeMetrics::WORKSPACE_SEPARATOR_WIDTH;
+    let horizontal = ThemeMetrics::WORKSPACE_TOOLBAR_HORIZONTAL_PADDING;
+    let vertical = ThemeMetrics::WORKSPACE_TOOLBAR_VERTICAL_PADDING;
+    let row_height = (button + 2.0 * (vertical + border)) * scale;
+    let result_width =
+        (WorkspaceResultAction::total_width(gap) + 2.0 * (horizontal + border)) * scale;
+    if (toolbar.height() as f32 - row_height).abs() > 2.0 || (toolbar.width() as f32) < result_width
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("rendered result toolbar is not one complete row: {toolbar:?}, DPI {dpi}"),
+        ));
+    }
+    let after = WorkspaceResultAction::catalog().len() - action.index() - 1;
+    let point = PhysicalPoint {
+        x: (toolbar.right as f32
+            - scale * (border + horizontal + button / 2.0 + after as f32 * (button + gap)))
+            .round() as i32,
+        y: (toolbar.top as f32 + scale * (border + vertical + button / 2.0)).round() as i32,
+    };
+    if !toolbar.contains(point) {
+        return Err(io::Error::other(
+            "result button point escaped its rendered toolbar",
+        ));
+    }
+    Ok(point)
+}
+
+#[cfg(windows)]
+/// Use the current full-display overlay snapshot, not a compact toolbar prediction.
+/// The bridge adds the display origin; translate to the actual HWND client origin once.
+fn live_full_display_result_point(
+    context: &WorkerContext,
+    overlay: NativeWindow,
+    selection: PhysicalRect,
+    action: WorkspaceResultAction,
+    planned: PhysicalPoint,
+    label: &str,
+) -> io::Result<PhysicalPoint> {
+    guard_foreground(overlay.handle)?;
+    let state = query_capture_state(context, context.timeout)?;
+    let reported = state
+        .action_toolbar_bounds
+        .ok_or_else(|| io::Error::other("committed selection has no rendered action toolbar"))?;
+    let client = client_bounds_for_window(overlay.handle)?;
+    let display = context.display.physical_bounds;
+    let toolbar = translated_rect(
+        reported,
+        client.left - display.left,
+        client.top - display.top,
+    )?;
+    let computed = single_row_result_action_point(toolbar, overlay.dpi, action);
+    let diagnostic = context.session_root.join(format!("{label}-toolbar.txt"));
+    fs::write(
+        &diagnostic,
+        format!(
+            "action={action:?}\nselection={selection:?}\nstate={state:?}\nclient={client:?}\nreported_toolbar={reported:?}\nclient_toolbar={toolbar:?}\nold_point={planned:?}\ncomputed_point={computed:?}\n"
+        ),
+    )?;
+    if state.session_state != "selecting"
+        || state.selection != Some(selection)
+        || state.overlay_count != 1
+        || state.more_actions_visible
+        || state.annotation_tool_group_visible
+        || !rect_contains_rect(display, selection)
+        || !rect_contains_rect(client, toolbar)
+    {
+        return Err(io::Error::other(format!(
+            "result toolbar context changed before input; see {}",
+            diagnostic.display()
+        )));
+    }
+    computed
+}
+
 #[cfg(windows)]
 /// Locates a result button from the actual rendered toolbar bounds at 100% DPI.
 fn toolbar_result_action_point_100_percent(
@@ -1957,6 +2048,24 @@ fn narrow_edge_interaction_plan(
     })
 }
 
+/// Reserve the original inter-window gaps, margins and 32 physical pixels of native
+/// frame overhead per Pin. Wide displays retain the original 360px selection.
+fn pin_coexist_selection_width(display_width: f32) -> io::Result<f32> {
+    let capacity = (display_width
+        - 2.0 * PIN_COEXIST_LAYOUT_MARGIN as f32
+        - (PIN_COEXIST_COUNT - 1) as f32 * PIN_COEXIST_LAYOUT_GAP as f32)
+        / PIN_COEXIST_COUNT as f32
+        - 32.0;
+    let width = PIN_COEXIST_SELECTION_WIDTH.min(capacity.floor());
+    if !display_width.is_finite() || width < 160.0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "display cannot contain three Pins and the original drag/layout margins",
+        ));
+    }
+    Ok(width)
+}
+
 /// Places three compact source selections across the upper desktop so their Pins fit side by side.
 fn pin_coexist_interaction_plan(
     bounds: PhysicalRect,
@@ -1976,15 +2085,16 @@ fn pin_coexist_interaction_plan(
         ));
     }
     let (width, height) = overlay_logical_size(bounds, scale)?;
-    let group_width = PIN_COEXIST_SELECTION_WIDTH * PIN_COEXIST_COUNT as f32
+    let selection_width = pin_coexist_selection_width(width)?;
+    let group_width = selection_width * PIN_COEXIST_COUNT as f32
         + PIN_COEXIST_SELECTION_GAP * (PIN_COEXIST_COUNT - 1) as f32;
     let group_left = (width - group_width) / 2.0;
     let start = (
-        group_left + index as f32 * (PIN_COEXIST_SELECTION_WIDTH + PIN_COEXIST_SELECTION_GAP),
+        group_left + index as f32 * (selection_width + PIN_COEXIST_SELECTION_GAP),
         PIN_COEXIST_SELECTION_TOP,
     );
     let end = (
-        start.0 + PIN_COEXIST_SELECTION_WIDTH,
+        start.0 + selection_width,
         start.1 + PIN_COEXIST_SELECTION_HEIGHT,
     );
     if group_left < 18.0 || end.1 + 96.0 > height {
@@ -2004,7 +2114,8 @@ fn pin_coexist_interaction_plan(
 /// the measured display, leaves a margin around the three selections, and is later shut down
 /// before the Pin row is arranged and the follow-up Capture is exercised.
 fn pin_coexist_fixture_bounds(display: PhysicalRect) -> io::Result<PhysicalRect> {
-    let group_width = (PIN_COEXIST_SELECTION_WIDTH * PIN_COEXIST_COUNT as f32
+    let selection_width = pin_coexist_selection_width(display.width() as f32)?;
+    let group_width = (selection_width * PIN_COEXIST_COUNT as f32
         + PIN_COEXIST_SELECTION_GAP * (PIN_COEXIST_COUNT - 1) as f32)
         .round() as i32;
     let selection_height = PIN_COEXIST_SELECTION_HEIGHT.round() as i32;
@@ -10308,10 +10419,23 @@ fn execute_copy_from_selected_overlay(
             ),
         ));
     }
+    let copy_point = if context.copy_trigger == CopyTriggerOption::Toolbar {
+        let label = evidence_prefix.unwrap_or("copy-selection");
+        live_full_display_result_point(
+            context,
+            overlay,
+            selection,
+            WorkspaceResultAction::Copy,
+            plan.copy,
+            label,
+        )?
+    } else {
+        plan.copy
+    };
     let (foreground, copy_started_qpc) = inject_copy_trigger_with_ack(
         context,
         overlay,
-        plan.copy,
+        copy_point,
         selection,
         clipboard_sequence_before,
     )?;
@@ -16150,6 +16274,70 @@ mod tests {
         }
         assert!(pin_coexist_interaction_plan(client, 1.5, 0).is_err());
         assert!(pin_coexist_interaction_plan(client, 1.0, 3).is_err());
+    }
+
+    #[test]
+    fn gpui_upgrade_live_result_buttons_follow_expanded_toolbar() {
+        let toolbar = PhysicalRect {
+            left: 18,
+            top: 389,
+            right: 952,
+            bottom: 431,
+        };
+        assert_eq!(
+            single_row_result_action_point(toolbar, 96, WorkspaceResultAction::Copy).unwrap(),
+            PhysicalPoint { x: 923, y: 410 },
+        );
+        assert_eq!(
+            single_row_result_action_point(toolbar, 96, WorkspaceResultAction::Pin).unwrap(),
+            PhysicalPoint { x: 783, y: 410 },
+        );
+        let scaled = PhysicalRect {
+            left: 100,
+            top: 200,
+            right: 700,
+            bottom: 263,
+        };
+        assert_eq!(
+            single_row_result_action_point(scaled, 144, WorkspaceResultAction::Copy).unwrap(),
+            PhysicalPoint { x: 657, y: 232 },
+        );
+        let wrapped = PhysicalRect {
+            bottom: 466,
+            ..toolbar
+        };
+        assert!(single_row_result_action_point(wrapped, 96, WorkspaceResultAction::Copy).is_err());
+    }
+
+    #[test]
+    fn gpui_upgrade_pin_fixture_fits_hosted_desktop_without_overlapping() {
+        let display = PhysicalRect {
+            left: 0,
+            top: 0,
+            right: 1024,
+            bottom: 768,
+        };
+        let width = pin_coexist_selection_width(1024.0).unwrap();
+        assert_eq!(width, 189.0);
+        assert!(
+            3.0 * (width + 32.0)
+                + 2.0 * (PIN_COEXIST_LAYOUT_GAP + PIN_COEXIST_LAYOUT_MARGIN) as f32
+                <= 1024.0
+        );
+        let plans = (0..3)
+            .map(|i| pin_coexist_interaction_plan(display, 1.0, i).unwrap())
+            .collect::<Vec<_>>();
+        for plan in &plans {
+            assert_eq!(plan.drag_end.x - plan.drag_start.x, width as i32);
+            assert!(display.contains(plan.drag_start) && display.contains(plan.drag_end));
+        }
+        assert!(
+            plans
+                .windows(2)
+                .all(|p| p[0].drag_end.x < p[1].drag_start.x)
+        );
+        assert_eq!(pin_coexist_selection_width(2560.0).unwrap(), 360.0);
+        assert!(pin_coexist_selection_width(800.0).is_err());
     }
 
     #[test]
