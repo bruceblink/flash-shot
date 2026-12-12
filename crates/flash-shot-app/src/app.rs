@@ -58,6 +58,17 @@ use crate::{
     theme::ThemeColors,
 };
 
+/// Keeps the native shortcut mapping of GPUI 0.3.6 for pure keyboard command parsers.
+/// The new GPUI API needs an App to distinguish the runtime platform. Flash Shot's native
+/// executables use the compilation target, preserving Ctrl on Windows/Linux and Cmd on macOS.
+fn native_secondary_modifier(modifiers: &gpui::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.platform
+    } else {
+        modifiers.control
+    }
+}
+
 /// Opens the capture-overlay acceptance surface while keeping the overlay implementation private.
 pub(crate) fn open_overlay_ui_acceptance(
     started_at: Instant,
@@ -98,6 +109,13 @@ pub(crate) fn open_pin_lifecycle_acceptance(
     )
 }
 
+/// One assisted-scroll request owns its cursor until settling or cancellation.
+/// Clearing this field in any existing capture reset also drops the cursor lease.
+struct PendingAutoScroll {
+    generation: u64,
+    cursor: crate::platform::scroll::ScrollCursorRestore,
+}
+
 pub struct FlashShotApp {
     colors: ThemeColors,
     session: CaptureSession,
@@ -128,7 +146,7 @@ pub struct FlashShotApp {
     manual_scroll_selection: Option<crate::domain::geometry::PhysicalRect>,
     manual_scroll_capture_in_flight: bool,
     manual_scroll_finish_in_flight: bool,
-    manual_scroll_auto_capture_generation: Option<u64>,
+    manual_scroll_auto_capture: Option<PendingAutoScroll>,
     recording_control: Option<crate::recording::RecordingControl>,
     // Acceptance-only flag that renders live Record controls without starting an FFmpeg worker.
     recording_acceptance_active: bool,
@@ -188,6 +206,8 @@ pub struct FlashShotApp {
     annotation_tool_group_owner: Option<String>,
     operation_generation: u64,
     overlay_windows: Vec<WindowHandle<overlay::CaptureOverlay>>,
+    // Native opens are asynchronous; keep capture preflight closed until every result is handled.
+    pending_window_opens: usize,
     // Deferred native window removal remains observable until the close callback has run.
     capture_teardown_pending: bool,
     capture_teardown_windows: HashSet<gpui::WindowId>,
@@ -856,7 +876,7 @@ impl FlashShotApp {
             manual_scroll_selection: None,
             manual_scroll_capture_in_flight: false,
             manual_scroll_finish_in_flight: false,
-            manual_scroll_auto_capture_generation: None,
+            manual_scroll_auto_capture: None,
             recording_control: None,
             recording_acceptance_active: false,
             recording_progress: Default::default(),
@@ -906,6 +926,7 @@ impl FlashShotApp {
             annotation_tool_group_owner: None,
             operation_generation: 0,
             overlay_windows: Vec::new(),
+            pending_window_opens: 0,
             capture_teardown_pending: false,
             capture_teardown_windows: HashSet::new(),
             pinned_windows: Vec::new(),
@@ -1184,7 +1205,7 @@ impl FlashShotApp {
                                     .manual_scroll_capture_in_flight,
                                 manual_scroll_finish_in_flight: this.manual_scroll_finish_in_flight,
                                 manual_scroll_auto_capture_pending: this
-                                    .manual_scroll_auto_capture_generation
+                                    .manual_scroll_auto_capture
                                     .is_some(),
                                 manual_scroll_selection: this.manual_scroll_selection,
                                 overlay_count: this.overlay_windows.len(),

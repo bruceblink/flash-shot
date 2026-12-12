@@ -964,6 +964,7 @@ fn run_with_settings_window(
     run_native_application(move |cx| {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(
+                display_id,
                 size(px(window_options.width), px(window_options.height)),
                 cx,
             )),
@@ -997,7 +998,7 @@ fn run_with_settings_window(
         let history_resource_commands = window_options.history_resource_commands;
         let settings_interaction_commands = window_options.settings_interaction_commands;
         let open_acceptance_pins = window_options.open_acceptance_pins;
-        if let Err(error) = cx.open_window(options, move |window, cx| {
+        let task = cx.open_window(options, move |window, cx| {
             let performance = performance.clone();
             let startup_performance = performance.clone();
             let app = if let Some(commands) = history_resource_commands {
@@ -1094,10 +1095,13 @@ fn run_with_settings_window(
                 false
             });
             app
-        }) {
-            log::error!(target: "flash_shot::lifecycle", "main_window_open_failed error={error}");
-            cx.quit();
-        }
+        });
+        cx.spawn(async move |cx| {
+            if let Err(error) = task.await {
+                log::error!(target: "flash_shot::lifecycle", "main_window_open_failed error={error}");
+                cx.update(|cx| cx.quit());
+            }
+        }).detach();
     })
 }
 

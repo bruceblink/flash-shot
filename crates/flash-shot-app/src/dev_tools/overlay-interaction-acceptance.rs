@@ -123,14 +123,13 @@ use windows_sys::Win32::{
             GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
             GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
             GetWindowThreadProcessId, HTCAPTION, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsChild,
-            IsIconic, IsWindow, IsWindowVisible, MOUSEWHEEL_ROUTING_MOUSE_POS, MSG, PostMessageW,
-            PostQuitMessage, RegisterClassW, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETMOUSEWHEELROUTING, SW_HIDE, SW_MINIMIZE,
-            SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-            SendMessageW, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-            ShowWindow, SystemParametersInfoW, TranslateMessage, WM_CLOSE, WM_DESTROY,
-            WM_ERASEBKGND, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WNDCLASSW, WS_CHILD,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+            IsIconic, IsWindow, IsWindowVisible, MSG, PostMessageW, PostQuitMessage,
+            RegisterClassW, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetCursorPos,
+            SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+            WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WNDCLASSW,
+            WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WindowFromPoint,
         },
     },
 };
@@ -168,6 +167,8 @@ const WINDOW_TARGET_CHILD_MODE: &str = "--window-target-child";
 const SMART_TARGET_CHILD_MODE: &str = "--smart-target-child";
 const SCROLL_TARGET_CHILD_MODE: &str = "--scroll-target-child";
 const SCROLL_FIXTURE_OFFSET_MESSAGE: u32 = 0x0400 + 0x53;
+const SCROLL_FIXTURE_WHEEL_COUNT_MESSAGE: u32 = 0x0400 + 0x54;
+const SCROLL_FIXTURE_LAST_WHEEL_DELTA_MESSAGE: u32 = 0x0400 + 0x55;
 const CLIPBOARD_CONSUMER_CHILD_MODE: &str = "--clipboard-consumer-child";
 const CLIPBOARD_CONTENTION_HOLDER_CHILD_MODE: &str = "--clipboard-contention-holder-child";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -226,6 +227,10 @@ const RECORDING_START_FAILURE_ONCE_ENV: &str = "FLASH_SHOT_RECORDING_START_FAILU
 static LIVE_FIXTURE_WINDOWS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(windows)]
 static SCROLL_FIXTURE_OFFSET: AtomicI32 = AtomicI32::new(0);
+#[cfg(windows)]
+static SCROLL_FIXTURE_WHEEL_COUNT: AtomicI32 = AtomicI32::new(0);
+#[cfg(windows)]
+static SCROLL_FIXTURE_LAST_WHEEL_DELTA: AtomicI32 = AtomicI32::new(0);
 
 #[derive(Debug, Eq, PartialEq)]
 struct Options {
@@ -1119,6 +1124,97 @@ fn watermark_style_row_width() -> f32 {
         + ThemeMetrics::WORKSPACE_SEPARATOR_WIDTH * 2.0
 }
 
+/// Locate the result group at the trailing edge of the rendered single-row toolbar.
+/// Do not use the pre-drag compact Mark-only plan: a committed region opens the annotation rail.
+fn single_row_result_action_point(
+    toolbar: PhysicalRect,
+    dpi: u32,
+    action: WorkspaceResultAction,
+) -> io::Result<PhysicalPoint> {
+    let scale = dpi as f32 / WINDOWS_BASE_DPI;
+    if !(1.0..=4.0).contains(&scale) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "unsupported result toolbar DPI",
+        ));
+    }
+    let button = ThemeMetrics::WORKSPACE_ICON_BUTTON_HIT_AREA;
+    let gap = ThemeMetrics::WORKSPACE_TOOLBAR_GAP;
+    let border = ThemeMetrics::WORKSPACE_SEPARATOR_WIDTH;
+    let horizontal = ThemeMetrics::WORKSPACE_TOOLBAR_HORIZONTAL_PADDING;
+    let vertical = ThemeMetrics::WORKSPACE_TOOLBAR_VERTICAL_PADDING;
+    let row_height = (button + 2.0 * (vertical + border)) * scale;
+    let result_width =
+        (WorkspaceResultAction::total_width(gap) + 2.0 * (horizontal + border)) * scale;
+    if (toolbar.height() as f32 - row_height).abs() > 2.0 || (toolbar.width() as f32) < result_width
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("rendered result toolbar is not one complete row: {toolbar:?}, DPI {dpi}"),
+        ));
+    }
+    let after = WorkspaceResultAction::catalog().len() - action.index() - 1;
+    let point = PhysicalPoint {
+        x: (toolbar.right as f32
+            - scale * (border + horizontal + button / 2.0 + after as f32 * (button + gap)))
+            .round() as i32,
+        y: (toolbar.top as f32 + scale * (border + vertical + button / 2.0)).round() as i32,
+    };
+    if !toolbar.contains(point) {
+        return Err(io::Error::other(
+            "result button point escaped its rendered toolbar",
+        ));
+    }
+    Ok(point)
+}
+
+#[cfg(windows)]
+/// Use the current full-display overlay snapshot, not a compact toolbar prediction.
+/// The bridge adds the display origin; translate to the actual HWND client origin once.
+fn live_full_display_result_point(
+    context: &WorkerContext,
+    overlay: NativeWindow,
+    selection: PhysicalRect,
+    action: WorkspaceResultAction,
+    planned: PhysicalPoint,
+    label: &str,
+) -> io::Result<PhysicalPoint> {
+    guard_foreground(overlay.handle)?;
+    let state = query_capture_state(context, context.timeout)?;
+    let reported = state
+        .action_toolbar_bounds
+        .ok_or_else(|| io::Error::other("committed selection has no rendered action toolbar"))?;
+    let client = client_bounds_for_window(overlay.handle)?;
+    let display = context.display.physical_bounds;
+    let toolbar = translated_rect(
+        reported,
+        client.left - display.left,
+        client.top - display.top,
+    )?;
+    let computed = single_row_result_action_point(toolbar, overlay.dpi, action);
+    let diagnostic = context.session_root.join(format!("{label}-toolbar.txt"));
+    fs::write(
+        &diagnostic,
+        format!(
+            "action={action:?}\nselection={selection:?}\nstate={state:?}\nclient={client:?}\nreported_toolbar={reported:?}\nclient_toolbar={toolbar:?}\nold_point={planned:?}\ncomputed_point={computed:?}\n"
+        ),
+    )?;
+    if state.session_state != "selecting"
+        || state.selection != Some(selection)
+        || state.overlay_count != 1
+        || state.more_actions_visible
+        || state.annotation_tool_group_visible
+        || !rect_contains_rect(display, selection)
+        || !rect_contains_rect(client, toolbar)
+    {
+        return Err(io::Error::other(format!(
+            "result toolbar context changed before input; see {}",
+            diagnostic.display()
+        )));
+    }
+    computed
+}
+
 #[cfg(windows)]
 /// Locates a result button from the actual rendered toolbar bounds at 100% DPI.
 fn toolbar_result_action_point_100_percent(
@@ -1957,6 +2053,24 @@ fn narrow_edge_interaction_plan(
     })
 }
 
+/// Reserve the original inter-window gaps, margins and 32 physical pixels of native
+/// frame overhead per Pin. Wide displays retain the original 360px selection.
+fn pin_coexist_selection_width(display_width: f32) -> io::Result<f32> {
+    let capacity = (display_width
+        - 2.0 * PIN_COEXIST_LAYOUT_MARGIN as f32
+        - (PIN_COEXIST_COUNT - 1) as f32 * PIN_COEXIST_LAYOUT_GAP as f32)
+        / PIN_COEXIST_COUNT as f32
+        - 32.0;
+    let width = PIN_COEXIST_SELECTION_WIDTH.min(capacity.floor());
+    if !display_width.is_finite() || width < 160.0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "display cannot contain three Pins and the original drag/layout margins",
+        ));
+    }
+    Ok(width)
+}
+
 /// Places three compact source selections across the upper desktop so their Pins fit side by side.
 fn pin_coexist_interaction_plan(
     bounds: PhysicalRect,
@@ -1976,15 +2090,16 @@ fn pin_coexist_interaction_plan(
         ));
     }
     let (width, height) = overlay_logical_size(bounds, scale)?;
-    let group_width = PIN_COEXIST_SELECTION_WIDTH * PIN_COEXIST_COUNT as f32
+    let selection_width = pin_coexist_selection_width(width)?;
+    let group_width = selection_width * PIN_COEXIST_COUNT as f32
         + PIN_COEXIST_SELECTION_GAP * (PIN_COEXIST_COUNT - 1) as f32;
     let group_left = (width - group_width) / 2.0;
     let start = (
-        group_left + index as f32 * (PIN_COEXIST_SELECTION_WIDTH + PIN_COEXIST_SELECTION_GAP),
+        group_left + index as f32 * (selection_width + PIN_COEXIST_SELECTION_GAP),
         PIN_COEXIST_SELECTION_TOP,
     );
     let end = (
-        start.0 + PIN_COEXIST_SELECTION_WIDTH,
+        start.0 + selection_width,
         start.1 + PIN_COEXIST_SELECTION_HEIGHT,
     );
     if group_left < 18.0 || end.1 + 96.0 > height {
@@ -2004,7 +2119,8 @@ fn pin_coexist_interaction_plan(
 /// the measured display, leaves a margin around the three selections, and is later shut down
 /// before the Pin row is arranged and the follow-up Capture is exercised.
 fn pin_coexist_fixture_bounds(display: PhysicalRect) -> io::Result<PhysicalRect> {
-    let group_width = (PIN_COEXIST_SELECTION_WIDTH * PIN_COEXIST_COUNT as f32
+    let selection_width = pin_coexist_selection_width(display.width() as f32)?;
+    let group_width = (selection_width * PIN_COEXIST_COUNT as f32
         + PIN_COEXIST_SELECTION_GAP * (PIN_COEXIST_COUNT - 1) as f32)
         .round() as i32;
     let selection_height = PIN_COEXIST_SELECTION_HEIGHT.round() as i32;
@@ -2892,7 +3008,12 @@ struct SelectionTransformGestureReport {
 struct ScrollRoundtripReport {
     fixture_process_id: u32,
     fixture_window: WindowReport,
-    wheel_routing: u32,
+    wheel_target_window: usize,
+    wheel_count: i32,
+    last_wheel_delta: i32,
+    fixture_offset_before: i32,
+    fixture_offset_after: i32,
+    cursor_restored: bool,
     requested_selection: PhysicalRect,
     initial_selection: PhysicalRect,
     scroll_control: WindowReport,
@@ -2903,6 +3024,8 @@ struct ScrollRoundtripReport {
     finish_status: String,
     stitched_selection: PhysicalRect,
     stitched_height_increased: bool,
+    stitched_editor: WindowReport,
+    stitched_frame: ScrollFrameReport,
     export: ScrollExportReport,
     manual_scroll_cleanup: ManualScrollCleanupReport,
     cleanup: CleanupReport,
@@ -3589,8 +3712,8 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 /// Creates the persisted report before the worker can inject input or panic.
 fn initial_report(context: &WorkerContext) -> AcceptanceReport {
     AcceptanceReport {
-        // Schema 35 adds editable-project native Save dialog and rollback evidence.
-        schema_version: 35,
+        // Schema 36 adds direct wheel routing and stitched-source evidence; retains B3 fields.
+        schema_version: 36,
         test: "overlay_interaction_acceptance",
         workflow: context.record_target.map_or_else(
             || context.capture_scenario.workflow(),
@@ -3888,6 +4011,8 @@ fn run_scroll_fixture_child(arguments: impl IntoIterator<Item = OsString>) -> io
     }
     LIVE_FIXTURE_WINDOWS.store(0, Ordering::Release);
     SCROLL_FIXTURE_OFFSET.store(0, Ordering::Release);
+    SCROLL_FIXTURE_WHEEL_COUNT.store(0, Ordering::Release);
+    SCROLL_FIXTURE_LAST_WHEEL_DELTA.store(0, Ordering::Release);
     let class_name = wide_null(SCROLL_FIXTURE_CLASS);
     let instance = unsafe { GetModuleHandleW(ptr::null()) };
     if instance.is_null() {
@@ -4148,12 +4273,20 @@ unsafe extern "system" fn scroll_fixture_window_proc(
 ) -> LRESULT {
     match message {
         SCROLL_FIXTURE_OFFSET_MESSAGE => SCROLL_FIXTURE_OFFSET.load(Ordering::Acquire) as LRESULT,
+        SCROLL_FIXTURE_WHEEL_COUNT_MESSAGE => {
+            SCROLL_FIXTURE_WHEEL_COUNT.load(Ordering::Acquire) as LRESULT
+        }
+        SCROLL_FIXTURE_LAST_WHEEL_DELTA_MESSAGE => {
+            SCROLL_FIXTURE_LAST_WHEEL_DELTA.load(Ordering::Acquire) as LRESULT
+        }
         WM_PAINT => {
             paint_scroll_fixture_window(window);
             0
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
+            SCROLL_FIXTURE_WHEEL_COUNT.fetch_add(1, Ordering::AcqRel);
+            SCROLL_FIXTURE_LAST_WHEEL_DELTA.store(delta, Ordering::Release);
             let steps = delta / 120;
             if steps != 0 {
                 // Negative wheel notches move the document down so the next viewport overlaps
@@ -5007,6 +5140,29 @@ impl ScrollWindowFixture {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("scroll fixture reported out-of-range offset {offset}"),
+            )
+        })
+    }
+
+    fn wheel_count(&self) -> io::Result<i32> {
+        self.report()?;
+        let count = unsafe { SendMessageW(self.target, SCROLL_FIXTURE_WHEEL_COUNT_MESSAGE, 0, 0) };
+        i32::try_from(count).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("scroll fixture reported out-of-range wheel count {count}"),
+            )
+        })
+    }
+
+    fn last_wheel_delta(&self) -> io::Result<i32> {
+        self.report()?;
+        let delta =
+            unsafe { SendMessageW(self.target, SCROLL_FIXTURE_LAST_WHEEL_DELTA_MESSAGE, 0, 0) };
+        i32::try_from(delta).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("scroll fixture reported out-of-range wheel delta {delta}"),
             )
         })
     }
@@ -8040,11 +8196,12 @@ fn execute_scroll_export(
     report: &mut AcceptanceReport,
     controller: NativeWindow,
     overlay: NativeWindow,
-    plan: InteractionPlan,
     selection: PhysicalRect,
     source: &CaptureFrame,
 ) -> io::Result<ScrollExportReport> {
     match context.scroll_export {
+        // Escape does not need a pointer plan or the 700x500 selection-gesture
+        // floor. The stitched editor may legitimately be narrower (CI 48963922382).
         ScrollExportOption::Cancel => {
             let foreground = inject_key(overlay.handle, VK_ESCAPE)?;
             wait_for_window_gone(overlay.handle, context.timeout, "scroll Finish Cancel")?;
@@ -8058,11 +8215,17 @@ fn execute_scroll_export(
             Ok(ScrollExportReport::Cancel)
         }
         ScrollExportOption::Copy => {
+            let plan =
+                interaction_plan_for_capture_selection(overlay.handle, source.bounds, selection)?;
             execute_scroll_copy_export(context, report, overlay, plan, selection, source)
         }
-        ScrollExportOption::Save => execute_scroll_save_export(
-            context, controller, report, overlay, plan, selection, source,
-        ),
+        ScrollExportOption::Save => {
+            let plan =
+                interaction_plan_for_capture_selection(overlay.handle, source.bounds, selection)?;
+            execute_scroll_save_export(
+                context, controller, report, overlay, plan, selection, source,
+            )
+        }
     }
 }
 
@@ -10308,10 +10471,23 @@ fn execute_copy_from_selected_overlay(
             ),
         ));
     }
+    let copy_point = if context.copy_trigger == CopyTriggerOption::Toolbar {
+        let label = evidence_prefix.unwrap_or("copy-selection");
+        live_full_display_result_point(
+            context,
+            overlay,
+            selection,
+            WorkspaceResultAction::Copy,
+            plan.copy,
+            label,
+        )?
+    } else {
+        plan.copy
+    };
     let (foreground, copy_started_qpc) = inject_copy_trigger_with_ack(
         context,
         overlay,
-        plan.copy,
+        copy_point,
         selection,
         clipboard_sequence_before,
     )?;
@@ -11661,29 +11837,10 @@ fn capture_region_evidence(
 }
 
 #[cfg(windows)]
-/// Refuses assisted scrolling unless Windows routes the wheel to the verified hovered fixture.
-fn preflight_scroll_input(bounds: PhysicalRect, target: HWND) -> io::Result<u32> {
-    let mut routing = 0_u32;
-    // SAFETY: `routing` is a writable u32 output for SPI_GETMOUSEWHEELROUTING.
-    if unsafe {
-        SystemParametersInfoW(
-            SPI_GETMOUSEWHEELROUTING,
-            0,
-            (&mut routing as *mut u32).cast::<c_void>(),
-            0,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    if routing != MOUSEWHEEL_ROUTING_MOUSE_POS {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "scroll roundtrip requires mouse-position wheel routing; observed mode {routing}"
-            ),
-        ));
-    }
+/// Verifies the selected point resolves to the disposable target window.
+fn preflight_scroll_input(bounds: PhysicalRect, target: HWND) -> io::Result<HWND> {
+    // Production posts WM_MOUSEWHEEL to the HWND under the verified pointer.
+    // Do not depend on the machine-wide foreground/hover wheel-routing preference.
     let center = POINT {
         x: bounds.left + bounds.width() as i32 / 2,
         y: bounds.top + bounds.height() as i32 / 2,
@@ -11695,7 +11852,7 @@ fn preflight_scroll_input(bounds: PhysicalRect, target: HWND) -> io::Result<u32>
             format!("scroll input point is under HWND {hit:?}, expected fixture target {target:?}"),
         ));
     }
-    Ok(routing)
+    Ok(hit)
 }
 
 #[cfg(windows)]
@@ -14688,8 +14845,9 @@ impl Drop for CursorRestore {
 #[cfg(test)]
 mod tests {
     use super::{
-        CaptureScenarioOption, CopyTriggerOption, DEFAULT_OUTPUT_DIR, Options, RecordTargetOption,
-        ScrollExportOption, SelectionBoundaryCase, SelectionTransformKind, WorkspaceMoreAction,
+        CaptureScenarioOption, CopyTriggerOption, DEFAULT_OUTPUT_DIR, Options,
+        PIN_COEXIST_LAYOUT_GAP, PIN_COEXIST_LAYOUT_MARGIN, RecordTargetOption, ScrollExportOption,
+        SelectionBoundaryCase, SelectionTransformKind, WorkspaceMoreAction, WorkspaceResultAction,
         capture_state_reports_annotation_text_prompt, capture_state_reports_save_failure,
         capture_state_reports_selection_copied, capture_state_reports_selection_saved,
         capture_state_reports_tool_selected, copy_trigger_acknowledged, ensure_input_authorized,
@@ -14697,20 +14855,21 @@ mod tests {
         interaction_plan, map_capture_point_to_screen, map_screen_point_to_capture,
         map_screen_selection_to_capture, more_menu_action_screen_point,
         narrow_edge_interaction_plan, normalize_axis, pin_close_button_point,
-        pin_coexist_interaction_plan, recording_control_plan, recording_failed, recording_saved,
-        rect_contains_rect, scroll_finish_button_screen_point, scroll_menu_item_screen_point,
-        scroll_roundtrip_cleanup_complete, scroll_roundtrip_interaction_plan,
-        scroll_secondary_menu_height, scroll_secondary_menu_width, scroll_toolbar_dimensions,
-        selection_aspect_ratio_preserved, selection_center_preserved,
-        selection_copy_completed_in_editor, selection_transform_gesture, translated_rect,
+        pin_coexist_interaction_plan, pin_coexist_selection_width, recording_control_plan,
+        recording_failed, recording_saved, rect_contains_rect, scroll_finish_button_screen_point,
+        scroll_menu_item_screen_point, scroll_roundtrip_cleanup_complete,
+        scroll_roundtrip_interaction_plan, scroll_secondary_menu_height,
+        scroll_secondary_menu_width, scroll_toolbar_dimensions, selection_aspect_ratio_preserved,
+        selection_center_preserved, selection_copy_completed_in_editor,
+        selection_transform_gesture, single_row_result_action_point, translated_rect,
         validate_paused_progress, validate_recorded_media, validate_recording_phase_fingerprints,
         validate_recording_target_bounds, validate_selection_geometry, window_drag_matches,
     };
     #[cfg(windows)]
     use super::{
-        FixturePhaseState, NativeWindow, WorkspaceResultAction, decode_clipboard_dib,
-        foreground_assist_ready, has_safe_titlebar_band, horizontal_pin_layout,
-        is_default_image_filename, is_foreground_change_abort, panic_payload_message,
+        FixturePhaseState, NativeWindow, decode_clipboard_dib, foreground_assist_ready,
+        has_safe_titlebar_band, horizontal_pin_layout, is_default_image_filename,
+        is_foreground_change_abort, panic_payload_message,
         parse_recording_window_fixture_arguments, pin_coexist_fixture_bounds,
         recording_fixture_dynamic_bounds, request_recording_state, titlebar_fallback_ready,
         toolbar_result_action_point_100_percent, validate_fixture_phase_state,
@@ -16150,6 +16309,70 @@ mod tests {
         }
         assert!(pin_coexist_interaction_plan(client, 1.5, 0).is_err());
         assert!(pin_coexist_interaction_plan(client, 1.0, 3).is_err());
+    }
+
+    #[test]
+    fn gpui_upgrade_live_result_buttons_follow_expanded_toolbar() {
+        let toolbar = PhysicalRect {
+            left: 18,
+            top: 389,
+            right: 952,
+            bottom: 431,
+        };
+        assert_eq!(
+            single_row_result_action_point(toolbar, 96, WorkspaceResultAction::Copy).unwrap(),
+            PhysicalPoint { x: 923, y: 410 },
+        );
+        assert_eq!(
+            single_row_result_action_point(toolbar, 96, WorkspaceResultAction::Pin).unwrap(),
+            PhysicalPoint { x: 783, y: 410 },
+        );
+        let scaled = PhysicalRect {
+            left: 100,
+            top: 200,
+            right: 700,
+            bottom: 263,
+        };
+        assert_eq!(
+            single_row_result_action_point(scaled, 144, WorkspaceResultAction::Copy).unwrap(),
+            PhysicalPoint { x: 657, y: 232 },
+        );
+        let wrapped = PhysicalRect {
+            bottom: 466,
+            ..toolbar
+        };
+        assert!(single_row_result_action_point(wrapped, 96, WorkspaceResultAction::Copy).is_err());
+    }
+
+    #[test]
+    fn gpui_upgrade_pin_fixture_fits_hosted_desktop_without_overlapping() {
+        let display = PhysicalRect {
+            left: 0,
+            top: 0,
+            right: 1024,
+            bottom: 768,
+        };
+        let width = pin_coexist_selection_width(1024.0).unwrap();
+        assert_eq!(width, 189.0);
+        assert!(
+            3.0 * (width + 32.0)
+                + 2.0 * (PIN_COEXIST_LAYOUT_GAP + PIN_COEXIST_LAYOUT_MARGIN) as f32
+                <= 1024.0
+        );
+        let plans = (0..3)
+            .map(|i| pin_coexist_interaction_plan(display, 1.0, i).unwrap())
+            .collect::<Vec<_>>();
+        for plan in &plans {
+            assert_eq!(plan.drag_end.x - plan.drag_start.x, width as i32);
+            assert!(display.contains(plan.drag_start) && display.contains(plan.drag_end));
+        }
+        assert!(
+            plans
+                .windows(2)
+                .all(|p| p[0].drag_end.x < p[1].drag_start.x)
+        );
+        assert_eq!(pin_coexist_selection_width(2560.0).unwrap(), 360.0);
+        assert!(pin_coexist_selection_width(800.0).is_err());
     }
 
     #[test]

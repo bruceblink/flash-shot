@@ -177,7 +177,7 @@ impl Render for ManualScrollControl {
         let status = app.status.clone();
         let frame_count = app.manual_scroll.frame_count();
         let capture_in_flight = app.manual_scroll_capture_in_flight;
-        let auto_capture_pending = app.manual_scroll_auto_capture_generation.is_some();
+        let auto_capture_pending = app.manual_scroll_auto_capture.is_some();
         let controls_busy = capture_in_flight || auto_capture_pending;
         let retry_available = app.manual_scroll.failure().is_some();
         let can_finish = app.manual_scroll.can_finish();
@@ -318,7 +318,7 @@ impl Render for ManualScrollControl {
 /// Maps focused-controller keys to one scrolling action while leaving modified system keys alone.
 fn manual_scroll_shortcut(keystroke: &Keystroke) -> Option<ManualScrollShortcut> {
     let plain = !keystroke.modifiers.modified();
-    let without_system_modifiers = !keystroke.modifiers.secondary()
+    let without_system_modifiers = !crate::app::native_secondary_modifier(&keystroke.modifiers)
         && !keystroke.modifiers.platform
         && !keystroke.modifiers.alt
         && !keystroke.modifiers.function;

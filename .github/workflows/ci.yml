@@ -52,6 +52,7 @@ jobs:
         shell: pwsh
         env:
           FLASH_SHOT_B3_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/b3-') }}
+          FLASH_SHOT_GPUI_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/gpui-') }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -113,7 +114,17 @@ jobs:
           Assert-ExecutedTest -LogName 'app-editable_project' -TestName 'editable_project_windows_locked_sidecar_restores_png_and_retries'
           # Retain the existing default-feature workspace test gate on the isolated hosted VM.
           Invoke-CheckedCargo -Name 'workspace-tests' -CargoArgs @('test','--workspace','--locked','--target','x86_64-pc-windows-msvc')
-          if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true') {
+          if ($env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
+            Invoke-CheckedCargo -Name 'gpui-upgrade-tests' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','gpui_upgrade_')
+            Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_live_result_buttons_follow_expanded_toolbar'
+            Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_pin_fixture_fits_hosted_desktop_without_overlapping'
+            Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_pin_parking_preserves_fixture_and_window_sizes'
+            Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll_target_within_virtual_desktop_and_clip'
+            Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll_cursor_restore_does_not_override_user_input'
+            Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll_wheel_delta_rejects_overflow_and_preserves_direction'
+            Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'wheel_message_preserves_signed_delta_and_screen_coordinates'
+          }
+          if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
             $uiEvidence = Join-Path $evidence 'b3-native-ui'
             New-Item -ItemType Directory -Path $uiEvidence -Force | Out-Null
             $sessionId = (Get-Process -Id $PID).SessionId
@@ -130,6 +141,9 @@ jobs:
             $targetDirectory = ($metadata | ConvertFrom-Json).target_directory
             $exe = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\flash-shot.exe'
             & .\scripts\test-b3-native-ui.ps1 -EvidenceRoot $uiEvidence -Executable $exe
+            if ($env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
+              & .\scripts\test-gpui-upgrade-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'gpui-native-ui') -Executable $exe
+            }
           }
           'PASS' | Set-Content -LiteralPath (Join-Path $evidence 'native-gate.txt')
       - name: Upload native validation evidence

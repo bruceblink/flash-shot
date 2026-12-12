@@ -144,13 +144,13 @@ impl FlashShotApp {
         if self.single_history_clear_pending() || !self.history_search.active {
             return false;
         }
-        if keystroke.modifiers.secondary() && keystroke.key == "a" {
+        if crate::app::native_secondary_modifier(&keystroke.modifiers) && keystroke.key == "a" {
             self.history_search.selected_range = 0..self.history_search.content.len();
             self.history_search.marked_range = None;
             cx.notify();
             return true;
         }
-        if keystroke.modifiers.secondary() && keystroke.key == "v" {
+        if crate::app::native_secondary_modifier(&keystroke.modifiers) && keystroke.key == "v" {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 self.replace_history_search(None, &text.replace(['\r', '\n'], " "), None, cx);
             }
@@ -266,7 +266,10 @@ impl FlashShotApp {
 /// Maps only familiar, unambiguous shortcuts to batch history actions.
 fn history_keyboard_command(keystroke: &Keystroke) -> Option<HistoryKeyboardCommand> {
     let modifiers = keystroke.modifiers;
-    if modifiers.secondary() && modifiers.number_of_modifiers() == 1 && keystroke.key == "a" {
+    if crate::app::native_secondary_modifier(&modifiers)
+        && modifiers.number_of_modifiers() == 1
+        && keystroke.key == "a"
+    {
         return Some(HistoryKeyboardCommand::SelectAllFiltered);
     }
     if modifiers.modified() {

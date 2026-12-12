@@ -92,14 +92,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     // Recompute the action row from the committed selection. The initial drag plan is only a
     // safe viewport seed; the production toolbar may clamp above/below or against the display
     // edge after GPUI normalizes the final selection geometry.
-    let mut plan =
-        interaction_plan_for_capture_selection(overlay.handle, display, initial_selection)?;
-    plan.more = scroll_toolbar_more_point_for_capture_selection(
-        overlay.handle,
-        display,
-        initial_selection,
-        initial_state.annotation_controls_visible,
-    )?;
+    let plan = interaction_plan_for_capture_selection(overlay.handle, display, initial_selection)?;
 
     let initial_frame = query_capture_content(context, context.timeout)?
         .selection
@@ -112,10 +105,18 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     lower_scroll_fixture(fixture.target)?;
     focus_owned_window(overlay, context.timeout)?;
     raise_owned_window_above_topmost(overlay)?;
+    let more_point = live_full_display_result_point(
+        context,
+        overlay,
+        initial_selection,
+        WorkspaceResultAction::More,
+        plan.more,
+        "scroll-more",
+    )?;
     let more_hit = unsafe {
         WindowFromPoint(POINT {
-            x: plan.more.x,
-            y: plan.more.y,
+            x: more_point.x,
+            y: more_point.y,
         })
     };
     if more_hit != overlay.handle {
@@ -123,14 +124,18 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             io::ErrorKind::InvalidData,
             format!(
                 "scroll roundtrip More point {:?} resolves to {:?}, expected overlay {:?}",
-                plan.more, more_hit, overlay.handle
+                more_point, more_hit, overlay.handle
             ),
         ));
     }
 
-    let foreground = inject_mouse_click(overlay.handle, plan.more)?;
-    let _more_state = wait_for_capture_state(context, "scroll roundtrip More", |state| {
-        state.session_state == "selecting" && state.more_actions_visible && state.overlay_count == 1
+    let foreground =
+        inject_settled_mouse_click(overlay.handle, more_point, Duration::from_millis(75))?;
+    wait_for_capture_state(context, "scroll roundtrip More", |state| {
+        state.session_state == "selecting"
+            && state.more_actions_visible
+            && state.overlay_count == 1
+            && state.secondary_menu_bounds.is_some()
     })?;
     thread::sleep(context.settle_delay);
     let more = capture_evidence(context, "02-scroll-more.png", overlay)?;
@@ -146,7 +151,16 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         foreground,
         Some(&more),
     )?;
-    let menu_client_bounds = _more_state.secondary_menu_bounds.ok_or_else(|| {
+    let more_state = query_capture_state(context, context.timeout)?;
+    if !more_state.more_actions_visible
+        || more_state.selection != Some(initial_selection)
+        || more_state.overlay_count != 1
+    {
+        return Err(io::Error::other(
+            "scroll More state changed before menu input",
+        ));
+    }
+    let menu_client_bounds = more_state.secondary_menu_bounds.ok_or_else(|| {
         io::Error::other("scroll More state did not expose the rendered menu bounds")
     })?;
     let client_bounds = client_bounds_for_window(overlay.handle)?;
@@ -158,7 +172,8 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             format!("computed Scroll shot point {scroll_point:?} escaped overlay"),
         ));
     }
-    let foreground = inject_mouse_click(overlay.handle, scroll_point)?;
+    let foreground =
+        inject_settled_mouse_click(overlay.handle, scroll_point, Duration::from_millis(75))?;
     record_step(
         report,
         &context.report_path,
@@ -205,8 +220,35 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     // hides the control, the fixture stays topmost so the desktop app behind it cannot replace
     // the pixels that the production capture backend samples.
     raise_owned_window_above_topmost(scroll_control)?;
-    let wheel_routing = preflight_scroll_input(initial_selection, fixture.target)?;
-
+    let wheel_target = preflight_scroll_input(initial_selection, fixture.target)?;
+    // Start with the pointer over the real controller rather than the source viewport.
+    // This makes the production temporary cursor movement and restoration observable.
+    let control_client = client_bounds_for_window(scroll_control.handle)?;
+    let control_point = PhysicalPoint {
+        x: control_client.left + control_client.width() as i32 / 2,
+        y: control_client.top + control_client.height() as i32 / 2,
+    };
+    inject_mouse_move(scroll_control.handle, control_point)?;
+    let cursor_before = guard_current_pointer_target(scroll_control.handle)?;
+    if initial_selection.contains(cursor_before) {
+        return Err(io::Error::other(
+            "scroll input cursor must start outside source viewport",
+        ));
+    }
+    let offset_before = fixture.offset()?;
+    let expected_offset = SCROLL_FIXTURE_SCROLL_STEP * 3;
+    fs::write(
+        context.session_root.join("scroll-auto-before.txt"),
+        format!(
+            "cursor={cursor_before:?}\ncontrol={control_client:?}\nselection={initial_selection:?}\nfixture_offset={offset_before}\nexpected_offset={expected_offset}\nfixture_hwnd={:?}\nwindow_under_pointer={wheel_target:?}\n",
+            fixture.target
+        ),
+    )?;
+    if offset_before != 0 {
+        return Err(io::Error::other(
+            "scroll fixture was not at its initial offset",
+        ));
+    }
     let foreground = inject_scroll_auto_capture(scroll_control.handle)?;
     record_step(
         report,
@@ -215,15 +257,64 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         foreground,
         None,
     )?;
-    let auto = wait_for_capture_state(context, "scroll roundtrip auto capture", |state| {
+    // Wait for success or a completed failure, including the no-new-content outcome.
+    // Observe whether the asynchronous auto-capture state was ever visible, but do not
+    // require a polling sample to catch its short lifetime if the offset proves input.
+    let saw_auto_pending = std::cell::Cell::new(false);
+    let saw_target_cursor = std::cell::Cell::new(false);
+    let target = PhysicalPoint {
+        x: initial_selection.left + initial_selection.width() as i32 / 2,
+        y: initial_selection.top + initial_selection.height() as i32 / 2,
+    };
+    let auto_result = wait_for_capture_state(context, "scroll roundtrip auto capture", |state| {
+        if state.manual_scroll_auto_capture_pending {
+            saw_auto_pending.set(true);
+            let mut point = POINT::default();
+            // SAFETY: point is writable storage for a read-only cursor query.
+            if unsafe { GetCursorPos(&mut point) } != 0
+                && point.x == target.x
+                && point.y == target.y
+            {
+                saw_target_cursor.set(true);
+            }
+        }
         state.overlay_count == 0
-            && (state.status.starts_with("Captured scroll frame 2 (")
-                || state
-                    .status
-                    .starts_with("That frame did not overlap the previous one:"))
-    })?;
-    if !auto.status.starts_with("Captured scroll frame 2 (") {
-        let fixture_offset = fixture.offset()?;
+            && state.manual_scroll_state == "collecting"
+            && !state.manual_scroll_auto_capture_pending
+            && !state.manual_scroll_capture_in_flight
+            && !state.manual_scroll_finish_in_flight
+            && (state.manual_scroll_frame_count >= 2 || state.status != ready.status)
+    });
+    thread::sleep(context.settle_delay);
+    let offset_after = fixture.offset()?;
+    let wheel_count = fixture.wheel_count()?;
+    let last_wheel_delta = fixture.last_wheel_delta()?;
+    let mut cursor_after = POINT::default();
+    // SAFETY: cursor_after is writable storage for a read-only coordinate query.
+    if unsafe { GetCursorPos(&mut cursor_after) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let cursor_after = PhysicalPoint {
+        x: cursor_after.x,
+        y: cursor_after.y,
+    };
+    fs::write(
+        context.session_root.join("scroll-auto-after.txt"),
+        format!(
+            "fixture_offset={offset_after}\nexpected_offset={expected_offset}\ncursor_before={cursor_before:?}\ncursor_after={cursor_after:?}\nauto_pending_observed={}\ntarget_cursor_observed_while_pending={}\nwheel_count={wheel_count}\nlast_wheel_delta={last_wheel_delta}\nresult={auto_result:?}\n",
+            saw_auto_pending.get(),
+            saw_target_cursor.get()
+        ),
+    )?;
+    if !auto_result.as_ref().is_ok_and(|state| {
+        state.status.starts_with("Captured scroll frame 2 (")
+            && state.manual_scroll_frame_count == 2
+            && state.manual_scroll_can_finish
+    }) || offset_after != expected_offset
+        || wheel_count != 1
+        || last_wheel_delta != -360
+        || cursor_after != cursor_before
+    {
         let failed_frame = SystemCaptureBackend.capture(initial_selection)?;
         let diagnostic_path = context
             .session_root
@@ -231,21 +322,21 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             .join("03-scroll-failed-frame.png");
         failed_frame.save_png(&diagnostic_path)?;
         let fixture_validation =
-            validate_scroll_fixture_frame(&failed_frame, fixture.target_bounds, fixture_offset);
+            validate_scroll_fixture_frame(&failed_frame, fixture.target_bounds, offset_after);
         return Err(io::Error::other(format!(
-            "auto-scroll append was rejected: {}; fixture_offset={fixture_offset}; diagnostic_frame={}; fixture_validation={fixture_validation:?}",
-            auto.status,
+            "auto-scroll did not meet its input/frame oracle: {auto_result:?}; fixture_offset={offset_after}, expected={expected_offset}; wheel_count={wheel_count}, last_wheel_delta={last_wheel_delta}; cursor_before={cursor_before:?}, cursor_after={cursor_after:?}; auto_pending_observed={}; diagnostic_frame={}; fixture_validation={fixture_validation:?}",
+            saw_auto_pending.get(),
             diagnostic_path.display()
         )));
     }
-    thread::sleep(context.settle_delay);
+    let auto = auto_result?;
     let second_frame_report = capture_scroll_region_evidence(
         context,
         "03-scroll-second-frame.png",
         initial_selection,
         fixture.target,
         fixture.target_bounds,
-        SCROLL_FIXTURE_SCROLL_STEP * 3,
+        expected_offset,
     )?;
     if second_frame_report.fingerprint == initial_frame_report.fingerprint {
         return Err(io::Error::new(
@@ -342,17 +433,18 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             ),
         ));
     }
-    let export_plan = interaction_plan_for_capture_selection(
-        stitched_overlay.handle,
-        stitched_source.bounds,
-        stitched_selection,
+    // Archive the actual stitched source before the selected exit. The native editor
+    // may be smaller than the generic selection-gesture floor, but Cancel only uses Escape.
+    let stitched_frame = save_scroll_frame_report(
+        context,
+        "04-scroll-stitched-source.png",
+        stitched_source.clone(),
     )?;
     let export = execute_scroll_export(
         context,
         report,
         controller,
         stitched_overlay,
-        export_plan,
         stitched_selection,
         &stitched_source,
     )?;
@@ -387,7 +479,12 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     report.scroll_roundtrip = Some(ScrollRoundtripReport {
         fixture_process_id: fixture.process_id,
         fixture_window,
-        wheel_routing,
+        wheel_target_window: wheel_target as usize,
+        wheel_count,
+        last_wheel_delta,
+        fixture_offset_before: offset_before,
+        fixture_offset_after: offset_after,
+        cursor_restored: cursor_before == cursor_after,
         requested_selection: drag.selection,
         initial_selection,
         scroll_control: scroll_control_report,
@@ -398,6 +495,8 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         finish_status: finished.status,
         stitched_selection,
         stitched_height_increased: stitched_selection.height() > initial_selection.height(),
+        stitched_editor: stitched_overlay.report(),
+        stitched_frame,
         export,
         manual_scroll_cleanup: ManualScrollCleanupReport {
             state: final_state.manual_scroll_state.clone(),

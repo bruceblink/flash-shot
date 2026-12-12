@@ -70,3 +70,36 @@ GitHub-hosted desktop gate. The gate rejects noninteractive or non-hosted sessio
 input, records the tested Git tree and Release executable SHA-256, and fails rather than substituting
 a mock or skipping missing desktop evidence. Ordinary CI retains its existing native filesystem
 checks. This is not a high-DPI, multilingual shell, or multi-display acceptance.
+
+## GPUI dependency upgrade acceptance
+
+A same-repository PR with branch prefix `acceptance/gpui-` runs the existing B3 desktop gate
+and then the Copy-only, three-Pin coexistence, and scrolling roundtrip (Cancel export) scenarios.
+The same locked MSVC Release dev-tools binary is used, with a fresh isolated profile for each
+scenario. No system clipboard opt-in. Each scenario must exit successfully, have its actual native
+report and screenshots, and leave no overlay, Pin, or visible process window. The ordinary CI
+checks and B3 branch gate remain unchanged. This is a single-display native regression, not a
+claim of high-DPI, multi-display or audio-device acceptance.
+
+Copy, Pin, and Scroll More input use the current rendered result toolbar bounds, not a compact
+pre-selection plan. The Pin fixture sizes its three source rectangles for the measured desktop,
+retaining the original 360px width on wider displays, the three-window count, margins, drag/lock
+checks, and exact source-pixel oracles. The 1024x768 hosted desktop uses a 189px nominal source
+width; actual native outer bounds must still pass the existing non-overlap check. The upgrade
+CI also requires execution of both new toolbar and compact-fixture geometry tests.
+
+Assisted scrolling moves the pointer to the selected viewport, resolves the actual HWND under
+that point, and posts one signed WM_MOUSEWHEEL message with screen coordinates. It does not
+depend on the machine-wide foreground/hover wheel-routing preference. The cursor lease remains
+active during the settle interval and restores only if the pointer is still at the temporary
+target and no mouse button is held. The isolated native fixture records the received message
+count and signed delta, then requires exactly one -360 message and the expected 288px content
+offset before it accepts the second frame. A blocked cross-integrity post fails closed.
+
+The scroll roundtrip report uses schema 36. It replaces the former machine-wide
+wheel_routing field with the verified target HWND, received message count and delta,
+before/after offsets and cursor restoration result. The stitched native window and
+actual stitched PNG source are retained. Cancel uses Escape directly without the
+generic 700x500 pointer-plan floor; the optional Copy and Save cases still use their
+existing pointer plans. The upgrade gate runs the Cancel case and independently
+checks the structured scroll evidence and all seven PNG artifacts.

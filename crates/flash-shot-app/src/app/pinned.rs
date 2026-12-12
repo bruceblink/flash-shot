@@ -766,7 +766,7 @@ fn pinned_keyboard_command(keystroke: &Keystroke) -> Option<PinnedKeyboardComman
     if pinned_close_key(&keystroke.key) && !modifiers.shift {
         return Some(PinnedKeyboardCommand::Close);
     }
-    if modifiers.secondary() && !modifiers.alt && !modifiers.function {
+    if crate::app::native_secondary_modifier(&modifiers) && !modifiers.alt && !modifiers.function {
         return match keystroke.key.as_str() {
             "c" => Some(PinnedKeyboardCommand::Copy),
             "s" => Some(PinnedKeyboardCommand::Save),

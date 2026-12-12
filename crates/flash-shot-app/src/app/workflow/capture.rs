@@ -387,7 +387,8 @@ impl FlashShotApp {
 
     /// Groups async export owners that must finish before a fresh capture can replace the session.
     pub(super) fn capture_export_operations_idle(&self) -> bool {
-        self.full_screen_copy_generation.is_none()
+        self.pending_window_opens == 0
+            && self.full_screen_copy_generation.is_none()
             && self.full_screen_save_generation.is_none()
             && self.full_screen_pin_generation.is_none()
             && self.clipboard_pin_generation.is_none()
@@ -406,7 +407,7 @@ impl FlashShotApp {
         self.capture_restart_operations_idle()
             && self.delayed_capture_generation.is_none()
             && !self.manual_scroll_capture_in_flight
-            && self.manual_scroll_auto_capture_generation.is_none()
+            && self.manual_scroll_auto_capture.is_none()
             && self.selection_copy.is_none()
             && self.clipboard_write_lease.is_none()
             && !self.pinned_save_in_flight
@@ -541,7 +542,7 @@ impl FlashShotApp {
         self.manual_scroll_selection = None;
         self.manual_scroll_capture_in_flight = false;
         self.manual_scroll_finish_in_flight = false;
-        self.manual_scroll_auto_capture_generation = None;
+        self.manual_scroll_auto_capture = None;
         self.invalidate_recognition();
         self.translation_service_test_in_flight = false;
         self.translation_service_test_generation =
@@ -796,7 +797,7 @@ impl FlashShotApp {
         self.manual_scroll_selection = None;
         self.manual_scroll_capture_in_flight = false;
         self.manual_scroll_finish_in_flight = false;
-        self.manual_scroll_auto_capture_generation = None;
+        self.manual_scroll_auto_capture = None;
         self.invalidate_recognition();
         self.translation_service_test_in_flight = false;
         self.translation_service_test_generation =
@@ -868,7 +869,7 @@ impl FlashShotApp {
         self.manual_scroll_selection = None;
         self.manual_scroll_capture_in_flight = false;
         self.manual_scroll_finish_in_flight = false;
-        self.manual_scroll_auto_capture_generation = None;
+        self.manual_scroll_auto_capture = None;
         self.translation_service_test_in_flight = false;
         self.translation_service_test_generation =
             self.translation_service_test_generation.wrapping_add(1);

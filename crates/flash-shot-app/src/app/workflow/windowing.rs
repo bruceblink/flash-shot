@@ -9,6 +9,43 @@ const MANUAL_SCROLL_CONTROL_WIDTH: f32 = 520.0;
 const MANUAL_SCROLL_CONTROL_HEIGHT: f32 = 176.0;
 const MANUAL_SCROLL_CONTROL_GAP: i32 = 12;
 
+fn capture_open_is_current(app: &FlashShotApp, generation: u64) -> bool {
+    capture_window_completion_is_current(app.operation_generation, generation, app.session.state())
+}
+
+fn capture_window_completion_is_current(
+    current_generation: u64,
+    requested_generation: u64,
+    state: CaptureSessionState,
+) -> bool {
+    current_generation == requested_generation && state == CaptureSessionState::Selecting
+}
+
+#[cfg(test)]
+#[test]
+fn async_capture_window_completion_rejects_cancelled_or_replaced_session() {
+    assert!(capture_window_completion_is_current(
+        3,
+        3,
+        CaptureSessionState::Selecting
+    ));
+    assert!(!capture_window_completion_is_current(
+        4,
+        3,
+        CaptureSessionState::Selecting
+    ));
+    for state in [
+        CaptureSessionState::Idle,
+        CaptureSessionState::Capturing,
+        CaptureSessionState::Exporting,
+        CaptureSessionState::Completed,
+        CaptureSessionState::Cancelled,
+        CaptureSessionState::Failed,
+    ] {
+        assert!(!capture_window_completion_is_current(3, 3, state));
+    }
+}
+
 pub(super) fn open_capture_overlays(
     app: gpui::Entity<FlashShotApp>,
     displays: Vec<CapturedDisplayPreview>,
@@ -19,71 +56,112 @@ pub(super) fn open_capture_overlays(
         return;
     }
     let operation_generation = app.read(cx).operation_generation;
-    let mut windows = Vec::with_capacity(displays.len());
-    for display in displays {
-        let bounds = display_window_bounds(&display.display);
-        let display_id = DisplayId::new(display.display.platform_id);
-        let info = display.display;
-        let primary = info.primary;
-        let preview = display.preview;
-        let performance = app.read(cx).performance.clone();
-        let primary_pipeline = primary.then_some(pipeline);
-        match cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: None,
-                focus: primary,
-                show: true,
-                kind: WindowKind::PopUp,
-                is_movable: false,
-                is_resizable: false,
-                is_minimizable: false,
-                display_id: Some(display_id),
-                window_background: WindowBackgroundAppearance::Opaque,
-                window_min_size: None,
-                ..Default::default()
-            },
-            {
-                let app = app.clone();
-                move |window, cx| {
-                    if let Some(pipeline) = primary_pipeline {
-                        window.on_next_frame(move |_, _| {
-                            performance.record_capture_pipeline(pipeline.finish(Instant::now()));
-                        });
+    app.update(cx, |app, cx| {
+        app.pending_window_opens += 1;
+        cx.notify();
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        for display in displays {
+            if !cx.update(|cx| capture_open_is_current(app.read(cx), operation_generation)) {
+                break;
+            }
+            let bounds = display_window_bounds(&display.display);
+            let display_id = DisplayId::new(display.display.platform_id);
+            let info = display.display;
+            let primary = info.primary;
+            let preview = display.preview;
+            let performance = cx.update(|cx| app.read(cx).performance.clone());
+            let primary_pipeline = primary.then_some(pipeline);
+            let result = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        titlebar: None,
+                        focus: primary,
+                        show: true,
+                        kind: WindowKind::PopUp,
+                        is_movable: false,
+                        is_resizable: false,
+                        is_minimizable: false,
+                        display_id: Some(display_id),
+                        window_background: WindowBackgroundAppearance::Opaque,
+                        window_min_size: None,
+                        ..Default::default()
+                    },
+                    {
+                        let app = app.clone();
+                        move |window, cx| {
+                            if let Some(pipeline) = primary_pipeline {
+                                window.on_next_frame(move |_, _| {
+                                    performance
+                                        .record_capture_pipeline(pipeline.finish(Instant::now()));
+                                });
+                            }
+                            let overlay = cx.new(|cx| {
+                                CaptureOverlay::new(
+                                    app,
+                                    info,
+                                    preview,
+                                    operation_generation,
+                                    true,
+                                    cx,
+                                )
+                            });
+                            if primary {
+                                overlay.read(cx).focus_handle(cx).focus(window, cx);
+                            }
+                            overlay
+                        }
+                    },
+                )
+                .await;
+            let continue_opening = cx.update(|cx| {
+                if !capture_open_is_current(app.read(cx), operation_generation) {
+                    if let Ok(window) = result {
+                        close_overlay_windows(vec![window], cx);
                     }
-                    let overlay = cx.new(|cx| {
-                        CaptureOverlay::new(app, info, preview, operation_generation, true, cx)
-                    });
-                    if primary {
-                        overlay.read(cx).focus_handle(cx).focus(window, cx);
-                    }
-                    overlay
+                    return false;
                 }
-            },
-        ) {
-            Ok(window) => windows.push(window),
-            Err(error) => {
-                close_overlay_windows(windows, cx);
-                app.update(cx, |app, cx| {
-                    let message = app.settings.locale.format_template(
-                        UiText::CaptureOverlayOpenFailed,
-                        &[("error", &error.to_string())],
-                    );
-                    let _ = app.session.fail(message.clone());
-                    app.status = message;
-                    app.return_to_background();
-                    cx.notify();
-                });
-                log::warn!(target: "flash_shot::overlay", "overlay_open_failed error={error}");
-                return;
+                match result {
+                    Ok(window) => {
+                        app.update(cx, |app, cx| {
+                            app.overlay_windows.push(window);
+                            cx.notify();
+                        });
+                        true
+                    }
+                    Err(error) => {
+                        app.update(cx, |app, cx| {
+                            let message = app.settings.locale.format_template(
+                                UiText::CaptureOverlayOpenFailed,
+                                &[("error", &error.to_string())],
+                            );
+                            app.close_capture_overlays(cx);
+                            let _ = app.session.fail(message.clone());
+                            app.status = message;
+                            app.return_to_background();
+                            cx.notify();
+                        });
+                        log::warn!(target: "flash_shot::overlay", "overlay_open_failed error={error}");
+                        false
+                    }
+                }
+            });
+            if !continue_opening {
+                break;
             }
         }
-    }
-    app.update(cx, |app, _| app.overlay_windows = windows);
-    // Each popup requests focus and the primary overlay explicitly focuses its root handle above.
-    // Avoid application-wide activation here: GPUI's Windows activation is asynchronous and can
-    // restore the settings HWND after it was hidden for capture.
-    app.update(cx, |app, _| app.hide_settings_window());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.pending_window_opens -= 1;
+                if capture_open_is_current(app, operation_generation) {
+                    app.hide_settings_window();
+                }
+                cx.notify();
+            })
+        });
+    })
+    .detach();
 }
 
 pub(super) fn open_image_overlay(
@@ -113,9 +191,9 @@ pub(super) fn open_image_overlay(
     };
     let window_size = pinned_size(bounds.width() as f32, bounds.height() as f32);
     let overlay_app = app.clone();
-    match cx.open_window(
+    let task = cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::centered(window_size, cx)),
+            window_bounds: Some(WindowBounds::centered(None, window_size, cx)),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(locale.text(UiText::ImageEditorTitle).into()),
                 ..Default::default()
@@ -144,27 +222,48 @@ pub(super) fn open_image_overlay(
             overlay.read(cx).focus_handle(cx).focus(window, cx);
             overlay
         },
-    ) {
-        Ok(window) => {
-            app.update(cx, |app, _| app.overlay_windows = vec![window]);
-            // The editor requests focus through WindowOptions and its root focus handle. Avoid a
-            // second application-wide activation that could restore the settings HWND.
-            app.update(cx, |app, _| app.hide_settings_window());
-        }
-        Err(error) => {
+    );
+    app.update(cx, |app, cx| {
+        app.pending_window_opens += 1;
+        cx.notify();
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let result = task.await;
+        cx.update(|cx| {
             app.update(cx, |app, cx| {
-                let message = app.settings.locale.format_template(
-                    UiText::ImageEditorOpenFailed,
-                    &[("error", &error.to_string())],
-                );
-                let _ = app.session.fail(message.clone());
-                app.status = message;
-                app.return_to_background();
+                app.pending_window_opens -= 1;
                 cx.notify();
             });
-            log::warn!(target: "flash_shot::image", "image_editor_open_failed error={error}");
-        }
-    }
+            if !capture_open_is_current(app.read(cx), operation_generation) {
+                if let Ok(window) = result {
+                    close_overlay_windows(vec![window], cx);
+                }
+                return;
+            }
+            match result {
+                Ok(window) => {
+                    app.update(cx, |app, _| app.overlay_windows = vec![window]);
+                    // The editor requests focus through WindowOptions and its root focus handle. Avoid a
+                    // second application-wide activation that could restore the settings HWND.
+                    app.update(cx, |app, _| app.hide_settings_window());
+                }
+                Err(error) => {
+                    app.update(cx, |app, cx| {
+                        let message = app.settings.locale.format_template(
+                            UiText::ImageEditorOpenFailed,
+                            &[("error", &error.to_string())],
+                        );
+                        let _ = app.session.fail(message.clone());
+                        app.status = message;
+                        app.return_to_background();
+                        cx.notify();
+                    });
+                    log::warn!(target: "flash_shot::image", "image_editor_open_failed error={error}");
+                }
+            }
+        });
+    })
+    .detach();
 }
 
 pub(super) fn open_manual_scroll_control(app: gpui::Entity<FlashShotApp>, cx: &mut gpui::App) {
@@ -183,6 +282,7 @@ pub(super) fn open_manual_scroll_control(app: gpui::Entity<FlashShotApp>, cx: &m
         .map(WindowBounds::Windowed)
         .unwrap_or_else(|| {
             WindowBounds::centered(
+                None,
                 size(
                     px(MANUAL_SCROLL_CONTROL_WIDTH),
                     px(MANUAL_SCROLL_CONTROL_HEIGHT),
@@ -192,7 +292,8 @@ pub(super) fn open_manual_scroll_control(app: gpui::Entity<FlashShotApp>, cx: &m
         });
     let control_app = app.clone();
     let locale = app.read(cx).settings.locale;
-    match cx.open_window(
+    let operation_generation = app.read(cx).operation_generation;
+    let task = cx.open_window(
         WindowOptions {
             window_bounds: Some(control_bounds),
             titlebar: Some(gpui::TitlebarOptions {
@@ -211,32 +312,58 @@ pub(super) fn open_manual_scroll_control(app: gpui::Entity<FlashShotApp>, cx: &m
         move |window, cx| {
             let close_app = control_app.clone();
             window.on_window_should_close(cx, move |_, cx| {
-                close_app.update(cx, |app, cx| app.manual_scroll_control_closed(cx));
+                close_app.update(cx, |app, cx| {
+                    if app.operation_generation == operation_generation {
+                        app.manual_scroll_control_closed(cx);
+                    }
+                });
                 true
             });
             let control = cx.new(|cx| ManualScrollControl::new(control_app, cx));
             control.read(cx).focus_handle(cx).focus(window, cx);
             control
         },
-    ) {
-        Ok(window) => app.update(cx, |app, _| app.scroll_window = Some(window)),
-        Err(error) => {
+    );
+    app.update(cx, |app, cx| {
+        app.pending_window_opens += 1;
+        cx.notify();
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let result = task.await;
+        cx.update(|cx| {
             app.update(cx, |app, cx| {
-                let _ = app.manual_scroll.cancel();
-                let _ = app.manual_scroll.reset();
-                app.manual_scroll_selection = None;
-                app.manual_scroll_capture_in_flight = false;
-                app.manual_scroll_auto_capture_generation = None;
-                app.status = app.settings.locale.format_template(
-                    UiText::ScrollingControlOpenFailed,
-                    &[("error", &error.to_string())],
-                );
-                app.return_to_background();
+                app.pending_window_opens -= 1;
                 cx.notify();
             });
-            log::warn!(target: "flash_shot::scroll", "manual_scroll_control_open_failed error={error}");
-        }
-    }
+            if app.read(cx).operation_generation != operation_generation
+                || app.read(cx).manual_scroll.state() != crate::scroll::ManualScrollState::Collecting
+            {
+                if let Ok(window) = result {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
+                return;
+            }
+            match result {
+                Ok(window) => app.update(cx, |app, _| app.scroll_window = Some(window)),
+                Err(error) => {
+                    app.update(cx, |app, cx| {
+                        let _ = app.manual_scroll.cancel();
+                        let _ = app.manual_scroll.reset();
+                        app.manual_scroll_selection = None;
+                        app.manual_scroll_capture_in_flight = false;
+                        app.manual_scroll_auto_capture = None;
+                        app.status = app.settings.locale.format_template(
+                            UiText::ScrollingControlOpenFailed,
+                            &[("error", &error.to_string())],
+                        );
+                        app.return_to_background();
+                        cx.notify();
+                    });
+                    log::warn!(target: "flash_shot::scroll", "manual_scroll_control_open_failed error={error}");
+                }
+            }
+        });
+    }).detach();
 }
 
 /// Places the movable scroll controller beside the selected viewport when its display is known.
