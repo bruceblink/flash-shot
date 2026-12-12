@@ -98,6 +98,51 @@ fn generated_project_name(name: &str) -> bool {
         || is_default_image_filename(&format!("{name}.png"))
 }
 
+/// Match only the default filename belonging to the verified save action.
+/// Windows can hide the final extension in the shell filename Edit.
+#[derive(Clone, Copy, Debug)]
+enum SaveFilenameKind {
+    GeneratedPng,
+    Annotations,
+}
+
+impl SaveFilenameKind {
+    fn matches(self, name: &str) -> bool {
+        match self {
+            Self::GeneratedPng => generated_project_name(name),
+            Self::Annotations => matches!(
+                name,
+                "flash-shot.annotations.json" | "flash-shot.annotations"
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn final_save_filename_matching_is_specific_to_the_verified_action() {
+    let stem = "FlashShot-20261212083500-018f2b50-7b2d-7cc0-8000-000000000000";
+    for name in ["flash-shot.annotations.json", "flash-shot.annotations"] {
+        assert!(SaveFilenameKind::Annotations.matches(name));
+        assert!(!SaveFilenameKind::GeneratedPng.matches(name));
+    }
+    for name in [stem.to_owned(), format!("{stem}.png")] {
+        assert!(SaveFilenameKind::GeneratedPng.matches(&name));
+        assert!(!SaveFilenameKind::Annotations.matches(&name));
+    }
+    for name in [
+        "",
+        "Search",
+        "flash-shot",
+        "flash-shot.json",
+        "flash-shot.annotations.txt",
+        "other-flash-shot.annotations",
+        "flash-shot.annotations.json.bak",
+    ] {
+        assert!(!SaveFilenameKind::Annotations.matches(name), "{name}");
+    }
+}
+
 fn dialog_children(dialog: HWND) -> Vec<HWND> {
     unsafe extern "system" fn collect(child: HWND, parameter: LPARAM) -> BOOL {
         // SAFETY: EnumChildWindows synchronously borrows this vector.
@@ -139,10 +184,13 @@ fn has_filename_combo_ancestor(dialog: HWND, edit: HWND) -> bool {
 
 /// Keep a bounded inventory even when the shell exposes no matching default filename.
 /// Only dialog-owned controls are queried, and the caller has already checked the app action.
-fn filename_edit_candidates(dialog: HWND) -> io::Result<(Vec<NativeWindow>, String)> {
+fn filename_edit_candidates(
+    dialog: HWND,
+    kind: SaveFilenameKind,
+) -> io::Result<(Vec<NativeWindow>, String)> {
     guard_foreground(dialog)?;
     let (title, text) = dialog_text(dialog)?;
-    let mut inventory = format!("title={title:?}\ntext={text:?}\n");
+    let mut inventory = format!("title={title:?}\ntext={text:?}\nexpected_kind={kind:?}\n");
     let mut candidates = Vec::new();
     for child in dialog_children(dialog) {
         if unsafe { IsChild(dialog, child) } == 0
@@ -159,15 +207,15 @@ fn filename_edit_candidates(dialog: HWND) -> io::Result<(Vec<NativeWindow>, Stri
         let value = window_text(child)?;
         let structural = class == "Edit"
             && (id == FILE_NAME_EDIT_ID || has_filename_combo_ancestor(dialog, child));
-        let generated = class == "Edit" && generated_project_name(&value);
+        let default_name = class == "Edit" && kind.matches(&value);
         use std::fmt::Write as _;
         let _ = writeln!(
             inventory,
-            "class={class:?} id={id} text={value:?} filename_structure={structural} generated_name={generated}"
+            "class={class:?} id={id} text={value:?} filename_structure={structural} expected_default_name={default_name}"
         );
         // Never fall back to an arbitrary blank Edit or a search field. Only accept a
-        // generated project name or an identified native filename control.
-        if structural || generated {
+        // matching action-specific default name or a native filename control.
+        if structural || default_name {
             candidates.push(owned_window(child)?);
         }
     }
@@ -186,10 +234,11 @@ fn set_project_save_dialog_path(
     dialog: NativeWindow,
     target: &Path,
     diagnostic: &Path,
+    kind: SaveFilenameKind,
 ) -> io::Result<NativeWindow> {
     let deadline = Instant::now() + context.timeout;
     let edit = loop {
-        let (mut candidates, inventory) = filename_edit_candidates(dialog.handle)?;
+        let (mut candidates, inventory) = filename_edit_candidates(dialog.handle, kind)?;
         fs::write(diagnostic, &inventory)?;
         if candidates.len() == 1 {
             break candidates.remove(0);
@@ -198,7 +247,7 @@ fn set_project_save_dialog_path(
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!(
-                    "expected exactly one project filename control, found {}; no filename input injected; inventory: {}",
+                    "expected exactly one {kind:?} filename control, found {}; no filename input injected; inventory: {}",
                     candidates.len(),
                     diagnostic.display()
                 ),
@@ -317,14 +366,21 @@ fn open_save_dialog(
     )?;
     // A common dialog alone does not prove that the Save Editable action was selected.
     // GPUI runs the native dialog on a separate thread, so the editor status remains queryable.
-    let choosing = context.locale.text(match action {
-        WorkspaceMoreAction::SaveEditable => UiText::EditableProjectSaveChoosing,
-        WorkspaceMoreAction::SaveAnnotations => UiText::AnnotationSaveChoosing,
+    let (choosing_key, kind) = match action {
+        WorkspaceMoreAction::SaveEditable => (
+            UiText::EditableProjectSaveChoosing,
+            SaveFilenameKind::GeneratedPng,
+        ),
+        WorkspaceMoreAction::SaveAnnotations => (
+            UiText::AnnotationSaveChoosing,
+            SaveFilenameKind::Annotations,
+        ),
         _ => return Err(io::Error::other("unexpected More save action")),
-    });
+    };
+    let choosing = context.locale.text(choosing_key);
     let state = query_capture_state(context, context.timeout)?;
     let diagnostic = context.session_root.join(format!("{stem}-controls.txt"));
-    let (_, inventory) = filename_edit_candidates(dialog.handle)?;
+    let (_, inventory) = filename_edit_candidates(dialog.handle, kind)?;
     fs::write(
         context
             .session_root
@@ -337,11 +393,11 @@ fn open_save_dialog(
     fs::write(&diagnostic, &inventory)?;
     if state.status != choosing {
         return Err(io::Error::other(format!(
-            "Save Editable action not confirmed; expected {choosing:?}, observed {:?}; no filename input injected",
+            "Save action {action:?} not confirmed; expected {choosing:?}, observed {:?}; no filename input injected",
             state.status
         )));
     }
-    let edit = set_project_save_dialog_path(context, dialog, target, &diagnostic)?;
+    let edit = set_project_save_dialog_path(context, dialog, target, &diagnostic, kind)?;
     evidence_step(context, report, dialog, step, screenshot)?;
     Ok(ProjectSaveDialog {
         window: dialog,
@@ -1292,6 +1348,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         save,
         &chosen,
         &context.session_root.join("b8-image-controls.txt"),
+        SaveFilenameKind::GeneratedPng,
     )?;
     evidence_step(
         context,
