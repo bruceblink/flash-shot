@@ -119,6 +119,8 @@ jobs:
             Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_live_result_buttons_follow_expanded_toolbar'
             Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_pin_fixture_fits_hosted_desktop_without_overlapping'
             Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_pin_parking_preserves_fixture_and_window_sizes'
+            Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll_absolute_coordinates_cover_each_pixel_and_reject_invalid_targets'
+            Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'ordered_wheel_batch_moves_scrolls_and_restores_without_duplicate_wheel'
           }
           if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
             $uiEvidence = Join-Path $evidence 'b3-native-ui'

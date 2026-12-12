@@ -221,7 +221,33 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     // the pixels that the production capture backend samples.
     raise_owned_window_above_topmost(scroll_control)?;
     let wheel_routing = preflight_scroll_input(initial_selection, fixture.target)?;
-
+    // Start with the pointer over the real controller rather than the source viewport.
+    // This makes the production temporary cursor movement and restoration observable.
+    let control_client = client_bounds_for_window(scroll_control.handle)?;
+    let control_point = PhysicalPoint {
+        x: control_client.left + control_client.width() as i32 / 2,
+        y: control_client.top + control_client.height() as i32 / 2,
+    };
+    inject_mouse_move(scroll_control.handle, control_point)?;
+    let cursor_before = guard_current_pointer_target(scroll_control.handle)?;
+    if initial_selection.contains(cursor_before) {
+        return Err(io::Error::other(
+            "scroll input cursor must start outside source viewport",
+        ));
+    }
+    let offset_before = fixture.offset()?;
+    let expected_offset = SCROLL_FIXTURE_SCROLL_STEP * 3;
+    fs::write(
+        context.session_root.join("scroll-auto-before.txt"),
+        format!(
+            "cursor={cursor_before:?}\ncontrol={control_client:?}\nselection={initial_selection:?}\nfixture_offset={offset_before}\nexpected_offset={expected_offset}\nwheel_routing={wheel_routing}\n"
+        ),
+    )?;
+    if offset_before != 0 {
+        return Err(io::Error::other(
+            "scroll fixture was not at its initial offset",
+        ));
+    }
     let foreground = inject_scroll_auto_capture(scroll_control.handle)?;
     record_step(
         report,
@@ -230,15 +256,46 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         foreground,
         None,
     )?;
-    let auto = wait_for_capture_state(context, "scroll roundtrip auto capture", |state| {
+    // Wait for success or a completed failure, including the no-new-content outcome.
+    // Observe whether the asynchronous auto-capture state was ever visible, but do not
+    // require a polling sample to catch its short lifetime if the offset proves input.
+    let saw_auto_pending = std::cell::Cell::new(false);
+    let auto_result = wait_for_capture_state(context, "scroll roundtrip auto capture", |state| {
+        if state.manual_scroll_auto_capture_pending {
+            saw_auto_pending.set(true);
+        }
         state.overlay_count == 0
-            && (state.status.starts_with("Captured scroll frame 2 (")
-                || state
-                    .status
-                    .starts_with("That frame did not overlap the previous one:"))
-    })?;
-    if !auto.status.starts_with("Captured scroll frame 2 (") {
-        let fixture_offset = fixture.offset()?;
+            && state.manual_scroll_state == "collecting"
+            && !state.manual_scroll_auto_capture_pending
+            && !state.manual_scroll_capture_in_flight
+            && !state.manual_scroll_finish_in_flight
+            && (state.manual_scroll_frame_count >= 2 || state.status != ready.status)
+    });
+    thread::sleep(context.settle_delay);
+    let offset_after = fixture.offset()?;
+    let mut cursor_after = POINT::default();
+    // SAFETY: cursor_after is writable storage for a read-only coordinate query.
+    if unsafe { GetCursorPos(&mut cursor_after) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let cursor_after = PhysicalPoint {
+        x: cursor_after.x,
+        y: cursor_after.y,
+    };
+    fs::write(
+        context.session_root.join("scroll-auto-after.txt"),
+        format!(
+            "fixture_offset={offset_after}\nexpected_offset={expected_offset}\ncursor_before={cursor_before:?}\ncursor_after={cursor_after:?}\nauto_pending_observed={}\nresult={auto_result:?}\n",
+            saw_auto_pending.get()
+        ),
+    )?;
+    if !auto_result.as_ref().is_ok_and(|state| {
+        state.status.starts_with("Captured scroll frame 2 (")
+            && state.manual_scroll_frame_count == 2
+            && state.manual_scroll_can_finish
+    }) || offset_after != expected_offset
+        || cursor_after != cursor_before
+    {
         let failed_frame = SystemCaptureBackend.capture(initial_selection)?;
         let diagnostic_path = context
             .session_root
@@ -246,21 +303,21 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             .join("03-scroll-failed-frame.png");
         failed_frame.save_png(&diagnostic_path)?;
         let fixture_validation =
-            validate_scroll_fixture_frame(&failed_frame, fixture.target_bounds, fixture_offset);
+            validate_scroll_fixture_frame(&failed_frame, fixture.target_bounds, offset_after);
         return Err(io::Error::other(format!(
-            "auto-scroll append was rejected: {}; fixture_offset={fixture_offset}; diagnostic_frame={}; fixture_validation={fixture_validation:?}",
-            auto.status,
+            "auto-scroll did not meet its input/frame oracle: {auto_result:?}; fixture_offset={offset_after}, expected={expected_offset}; cursor_before={cursor_before:?}, cursor_after={cursor_after:?}; auto_pending_observed={}; diagnostic_frame={}; fixture_validation={fixture_validation:?}",
+            saw_auto_pending.get(),
             diagnostic_path.display()
         )));
     }
-    thread::sleep(context.settle_delay);
+    let auto = auto_result?;
     let second_frame_report = capture_scroll_region_evidence(
         context,
         "03-scroll-second-frame.png",
         initial_selection,
         fixture.target,
         fixture.target_bounds,
-        SCROLL_FIXTURE_SCROLL_STEP * 3,
+        expected_offset,
     )?;
     if second_frame_report.fingerprint == initial_frame_report.fingerprint {
         return Err(io::Error::new(
