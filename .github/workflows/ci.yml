@@ -118,6 +118,7 @@ jobs:
             Invoke-CheckedCargo -Name 'gpui-upgrade-tests' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','gpui_upgrade_')
             Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_live_result_buttons_follow_expanded_toolbar'
             Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_pin_fixture_fits_hosted_desktop_without_overlapping'
+            Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_pin_parking_preserves_fixture_and_window_sizes'
           }
           if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
             $uiEvidence = Join-Path $evidence 'b3-native-ui'

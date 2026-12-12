@@ -3,6 +3,156 @@
 use super::*;
 
 #[cfg(windows)]
+/// Temporarily park a newly created, measured Pin below the source fixture.
+/// Do not rely on topmost ordering: existing Pins must remain visible and outside
+/// the next capture's deterministic source pixels. Final three-window layout is
+/// still checked independently after the source fixture has been shut down.
+fn fixture_parking_bounds(
+    display: PhysicalRect,
+    fixture: PhysicalRect,
+    previous: &[PhysicalRect],
+    pin: PhysicalRect,
+) -> io::Result<PhysicalRect> {
+    if previous.len() >= PIN_COEXIST_COUNT
+        || pin.left >= pin.right
+        || pin.top >= pin.bottom
+        || !rect_contains_rect(display, fixture)
+        || previous
+            .iter()
+            .any(|bounds| !rect_contains_rect(display, *bounds) || rects_overlap(fixture, *bounds))
+    {
+        return Err(io::Error::other("invalid Pin fixture parking geometry"));
+    }
+    let margin = i64::from(PIN_COEXIST_LAYOUT_MARGIN);
+    let left = previous
+        .iter()
+        .map(|bounds| i64::from(bounds.right))
+        .max()
+        .map_or(i64::from(display.left) + margin, |right| {
+            right + i64::from(PIN_COEXIST_LAYOUT_GAP)
+        });
+    let right = left + i64::from(pin.width());
+    let bottom = i64::from(display.bottom) - margin;
+    let top = bottom - i64::from(pin.height());
+    let coordinate = |value| {
+        i32::try_from(value)
+            .map_err(|_| io::Error::other("Pin fixture parking coordinate overflow"))
+    };
+    let parked = PhysicalRect {
+        left: coordinate(left)?,
+        top: coordinate(top)?,
+        right: coordinate(right)?,
+        bottom: coordinate(bottom)?,
+    };
+    if !rect_contains_rect(display, parked)
+        || right > i64::from(display.right) - margin
+        || rects_overlap(fixture, parked)
+        || previous.iter().any(|bounds| rects_overlap(*bounds, parked))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "no non-overlapping Pin fixture parking space: {parked:?}, fixture {fixture:?}"
+            ),
+        ));
+    }
+    Ok(parked)
+}
+
+#[cfg(windows)]
+fn parked_pin_bounds(
+    display: PhysicalRect,
+    fixture: PhysicalRect,
+    handles: &[*mut c_void],
+) -> io::Result<Vec<PhysicalRect>> {
+    let windows = owned_windows(handles)?;
+    validate_non_overlapping_windows(&windows, display)?;
+    let bounds = windows
+        .iter()
+        .map(|window| window.bounds)
+        .collect::<Vec<_>>();
+    if bounds.iter().any(|pin| rects_overlap(fixture, *pin)) {
+        return Err(io::Error::other(format!(
+            "existing Pin intersects the source fixture: {bounds:?}, fixture {fixture:?}"
+        )));
+    }
+    Ok(bounds)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn gpui_upgrade_pin_parking_preserves_fixture_and_window_sizes() {
+    let display = PhysicalRect {
+        left: 0,
+        top: 0,
+        right: 1024,
+        bottom: 768,
+    };
+    let fixture = PhysicalRect {
+        left: 124,
+        top: 136,
+        right: 899,
+        bottom: 424,
+    };
+    // Outer bounds include a frame larger than the 189 x 240 client fixture.
+    let centered = PhysicalRect {
+        left: 410,
+        top: 236,
+        right: 615,
+        bottom: 492,
+    };
+    assert!(rects_overlap(fixture, centered));
+    let first = fixture_parking_bounds(display, fixture, &[], centered).unwrap();
+    let second = fixture_parking_bounds(display, fixture, &[first], centered).unwrap();
+    assert_eq!(
+        first,
+        PhysicalRect {
+            left: 80,
+            top: 432,
+            right: 285,
+            bottom: 688
+        }
+    );
+    assert_eq!(
+        second,
+        PhysicalRect {
+            left: 385,
+            top: 432,
+            right: 590,
+            bottom: 688
+        }
+    );
+    for parked in [first, second] {
+        assert_eq!(parked.width(), centered.width());
+        assert_eq!(parked.height(), centered.height());
+        assert!(rect_contains_rect(display, parked));
+        assert!(!rects_overlap(fixture, parked));
+    }
+    assert!(!rects_overlap(first, second));
+    assert!(fixture_parking_bounds(display, fixture, &[centered], centered).is_err());
+    let oversized = PhysicalRect {
+        bottom: 600,
+        ..centered
+    };
+    assert!(fixture_parking_bounds(display, fixture, &[], oversized).is_err());
+    let negative_display = PhysicalRect {
+        left: -1024,
+        right: 0,
+        ..display
+    };
+    let negative_fixture = PhysicalRect {
+        left: -900,
+        right: -125,
+        ..fixture
+    };
+    let negative =
+        fixture_parking_bounds(negative_display, negative_fixture, &[], centered).unwrap();
+    assert_eq!(negative.left, -944);
+    assert_eq!(negative.width(), centered.width());
+    assert!(!rects_overlap(negative_fixture, negative));
+}
+
+#[cfg(windows)]
 /// Creates three Pins through the real toolbar, drags one, then captures while all three coexist.
 pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) -> io::Result<()> {
     let controller = wait_for_controller(context.timeout)?;
@@ -39,8 +189,17 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     let mut sources = Vec::with_capacity(PIN_COEXIST_COUNT);
     let mut pin_reports = Vec::with_capacity(PIN_COEXIST_COUNT);
     for (index, action) in creation_actions.into_iter().enumerate() {
+        let display = context.display.physical_bounds;
+        let pre_capture_pins = parked_pin_bounds(display, fixture_bounds, &handles)?;
+        fs::write(
+            context
+                .session_root
+                .join(format!("{action}-pre-capture.txt")),
+            format!("fixture={fixture_bounds:?}\nexisting_pins={pre_capture_pins:?}\n"),
+        )?;
         if index > 0 {
             raise_scroll_fixture_for_capture(source_fixture.target, fixture_bounds)?;
+            thread::sleep(context.settle_delay);
         }
         let (overlay, plan, selection, requested_selection, source) =
             begin_selected_overlay_with_plan(
@@ -50,7 +209,17 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
                 context.timeout.min(Duration::from_secs(1)),
             )?;
         thread::sleep(context.settle_delay);
-        validate_scroll_fixture_frame(&source, fixture_bounds, 0)?;
+        // Keep the exact captured source on any mismatch, before returning the original
+        // pixel-oracle error. The selected overlay screenshot alone cannot identify source pixels.
+        if let Err(error) = validate_scroll_fixture_frame(&source, fixture_bounds, 0) {
+            let path = context
+                .session_root
+                .join("screenshots")
+                .join(format!("{action}-failed-source.png"));
+            source.save_png(&path)?;
+            capture_evidence(context, selection_files[index], overlay)?;
+            return Err(error);
+        }
         let selected = capture_evidence(context, selection_files[index], overlay)?;
         record_step(
             report,
@@ -108,8 +277,33 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             window: pin.report(),
             content: pixel_match,
         });
+        // Park only before another source capture. The last Pin joins the original
+        // final layout immediately below, after shutting down the source fixture.
+        if index + 1 < PIN_COEXIST_COUNT {
+            let previous = parked_pin_bounds(display, fixture_bounds, &handles)?;
+            let target = fixture_parking_bounds(display, fixture_bounds, &previous, pin.bounds)?;
+            fs::write(
+                context.session_root.join(format!("{action}-parking.txt")),
+                format!(
+                    "created={:?}\nfixture={fixture_bounds:?}\ntarget={target:?}\nprevious={previous:?}\n",
+                    pin.bounds
+                ),
+            )?;
+            move_owned_window(pin.handle, target)?;
+            thread::sleep(context.settle_delay);
+            let observed = owned_window(pin.handle)?;
+            validate_exact_window_bounds(&[observed], &[target], "Pin fixture parking")?;
+        }
         handles.push(pin.handle);
         sources.push(pinned);
+        if index + 1 < PIN_COEXIST_COUNT {
+            let bounds = parked_pin_bounds(display, fixture_bounds, &handles)?;
+            fs::write(
+                context.session_root.join(format!("{action}-parked.txt")),
+                format!("verified_non_overlapping_pins={bounds:?}\n"),
+            )?;
+            validate_pin_sources(context, &sources, "Pins parked before next fixture capture")?;
+        }
         record_step(report, &context.report_path, action, foreground, None)?;
     }
 
