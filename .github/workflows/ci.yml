@@ -52,6 +52,7 @@ jobs:
         shell: pwsh
         env:
           FLASH_SHOT_B3_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/b3-') }}
+          FLASH_SHOT_GPUI_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/gpui-') }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -113,7 +114,7 @@ jobs:
           Assert-ExecutedTest -LogName 'app-editable_project' -TestName 'editable_project_windows_locked_sidecar_restores_png_and_retries'
           # Retain the existing default-feature workspace test gate on the isolated hosted VM.
           Invoke-CheckedCargo -Name 'workspace-tests' -CargoArgs @('test','--workspace','--locked','--target','x86_64-pc-windows-msvc')
-          if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true') {
+          if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
             $uiEvidence = Join-Path $evidence 'b3-native-ui'
             New-Item -ItemType Directory -Path $uiEvidence -Force | Out-Null
             $sessionId = (Get-Process -Id $PID).SessionId
@@ -130,6 +131,9 @@ jobs:
             $targetDirectory = ($metadata | ConvertFrom-Json).target_directory
             $exe = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\flash-shot.exe'
             & .\scripts\test-b3-native-ui.ps1 -EvidenceRoot $uiEvidence -Executable $exe
+            if ($env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
+              & .\scripts\test-gpui-upgrade-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'gpui-native-ui') -Executable $exe
+            }
           }
           'PASS' | Set-Content -LiteralPath (Join-Path $evidence 'native-gate.txt')
       - name: Upload native validation evidence

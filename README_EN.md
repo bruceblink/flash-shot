@@ -14,7 +14,7 @@ The project is Windows-first. Startup time, capture latency, mixed-DPI correctne
 
 The current mainline implements native Windows capture, annotation, scrolling capture, and an FFmpeg-based recording workflow. The engineering shell borrows the thin entry point, module layout, Tokio background runtime, and native resource packaging patterns proven in `synchub-desktop` and `hiposter`. The UI uses GPUI directly without `gpui-component`.
 
-The current `gpui` dependency uses the published `gpui-kit 0.6.6` package, and `gpui_platform` uses `gpui-pre-platform 0.3.6`. See the root `Cargo.toml` for the version configuration.
+The current `gpui` dependency uses the published `gpui-kit 0.13.0` package, and `gpui_platform` uses `gpui-pre-platform 0.3.16`. See the root `Cargo.toml` for the version configuration.
 
 The repository currently includes:
 

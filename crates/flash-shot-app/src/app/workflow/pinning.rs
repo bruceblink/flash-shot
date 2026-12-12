@@ -220,7 +220,8 @@ impl FlashShotApp {
             cx.notify();
             return;
         }
-        if self.clipboard_pin_generation.is_some()
+        if self.pending_window_opens != 0
+            || self.clipboard_pin_generation.is_some()
             || self.full_screen_copy_generation.is_some()
             || self.full_screen_save_generation.is_some()
             || self.full_screen_pin_generation.is_some()
@@ -348,12 +349,14 @@ impl FlashShotApp {
     ) {
         let PreparedPinnedFrame { frame, image } = prepared;
         let window_size = pinned_size(frame.width as f32, frame.height as f32);
-        let window_bounds = WindowBounds::centered(window_size, cx);
+        let window_bounds = WindowBounds::centered(None, window_size, cx);
         let pinned_app = cx.entity();
         let pinned_colors = self.colors;
         let pinned_theme_mode = self.settings.theme_mode;
         let pinned_locale = self.settings.locale;
-        match cx.open_window(
+        let generation = self.operation_generation;
+        self.pending_window_opens += 1;
+        let task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(window_bounds),
                 titlebar: None,
@@ -385,27 +388,53 @@ impl FlashShotApp {
                 pinned.read(cx).focus_handle(cx).focus(window, cx);
                 pinned
             },
-        ) {
-            Ok(window) => {
-                self.pinned_windows.push(window);
-                self.status = self.settings.locale.text(success_status).to_owned();
-            }
-            Err(error) => {
-                let error_detail = error.to_string();
-                self.status = self
-                    .settings
-                    .locale
-                    .format_template(UiText::PinWindowOpenFailed, &[("error", &error_detail)]);
-                log::warn!(target: "flash_shot::pinned", "pinned_window_open_failed error={error}");
-                if let Some(message) = failure_notification {
-                    self.notify_user(
-                        self.settings.locale.text(UiText::AppName),
-                        self.settings.locale.text(message),
-                    );
-                }
-            }
-        }
+        );
         cx.notify();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = task.await;
+            cx.update(|cx| {
+                let Some(this) = this.upgrade() else {
+                    if let Ok(window) = result {
+                        let _ = window.update(cx, |_, window, _| window.remove_window());
+                    }
+                    return;
+                };
+                this.update(cx, |app, cx| {
+                    app.pending_window_opens -= 1;
+                    if app.operation_generation != generation {
+                        if let Ok(window) = result {
+                            cx.defer(move |cx| {
+                                let _ = window.update(cx, |_, window, _| window.remove_window());
+                            });
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    match result {
+                        Ok(window) => {
+                            app.pinned_windows.push(window);
+                            app.status = app.settings.locale.text(success_status).to_owned();
+                        }
+                        Err(error) => {
+                            let error_detail = error.to_string();
+                            app.status = app
+                                .settings
+                                .locale
+                                .format_template(UiText::PinWindowOpenFailed, &[("error", &error_detail)]);
+                            log::warn!(target: "flash_shot::pinned", "pinned_window_open_failed error={error}");
+                            if let Some(message) = failure_notification {
+                                app.notify_user(
+                                    app.settings.locale.text(UiText::AppName),
+                                    app.settings.locale.text(message),
+                                );
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
     }
 
     /// Opens an isolated preview that exercises the Pin window's saved-state feedback for UI QA.

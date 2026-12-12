@@ -14,7 +14,7 @@ Flash Shot 是一款使用 Rust 和 [GPUI](https://www.gpui.rs/) 构建的高性
 
 当前主线已完成 Windows 原生截图、标注、滚动截图和基于 FFmpeg 的录屏工作流。工程骨架参考了 `synchub-desktop` 与 `hiposter` 中经过验证的精简入口、模块组织、Tokio 后台运行时和原生资源打包方式。界面直接使用原生 GPUI，不依赖 `gpui-component`。
 
-当前 `gpui` 使用发布版 `gpui-kit 0.6.6`，`gpui_platform` 使用 `gpui-pre-platform 0.3.6`，版本配置见根目录 `Cargo.toml`。
+当前 `gpui` 使用发布版 `gpui-kit 0.13.0`，`gpui_platform` 使用 `gpui-pre-platform 0.3.16`，版本配置见根目录 `Cargo.toml`。
 
 当前已包含：
 

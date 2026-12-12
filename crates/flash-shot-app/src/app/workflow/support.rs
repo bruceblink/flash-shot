@@ -666,7 +666,7 @@ pub(in crate::app) fn translation_failure_status(
 
 pub(in crate::app) fn keyboard_command(keystroke: &Keystroke) -> Option<KeyboardCommand> {
     let modifiers = keystroke.modifiers;
-    if modifiers.secondary()
+    if crate::app::native_secondary_modifier(&modifiers)
         && !modifiers.alt
         && !modifiers.platform
         && !modifiers.function
@@ -678,7 +678,7 @@ pub(in crate::app) fn keyboard_command(keystroke: &Keystroke) -> Option<Keyboard
             KeyboardCommand::Undo
         });
     }
-    if modifiers.secondary()
+    if crate::app::native_secondary_modifier(&modifiers)
         && !modifiers.alt
         && !modifiers.platform
         && !modifiers.function
@@ -686,7 +686,7 @@ pub(in crate::app) fn keyboard_command(keystroke: &Keystroke) -> Option<Keyboard
     {
         return Some(KeyboardCommand::Duplicate);
     }
-    if modifiers.secondary()
+    if crate::app::native_secondary_modifier(&modifiers)
         && modifiers.shift
         && !modifiers.alt
         && !modifiers.platform
@@ -695,7 +695,7 @@ pub(in crate::app) fn keyboard_command(keystroke: &Keystroke) -> Option<Keyboard
     {
         return Some(KeyboardCommand::BringForward);
     }
-    if modifiers.secondary()
+    if crate::app::native_secondary_modifier(&modifiers)
         && modifiers.shift
         && !modifiers.alt
         && !modifiers.platform
@@ -704,7 +704,7 @@ pub(in crate::app) fn keyboard_command(keystroke: &Keystroke) -> Option<Keyboard
     {
         return Some(KeyboardCommand::SendBackward);
     }
-    if modifiers.secondary()
+    if crate::app::native_secondary_modifier(&modifiers)
         && modifiers.shift
         && !modifiers.alt
         && !modifiers.platform

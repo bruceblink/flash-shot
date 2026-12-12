@@ -80,9 +80,10 @@ fn popover_content() -> impl IntoElement {
 /// Closing this process is the rollback boundary: the production application never imports this
 /// probe's state or window.
 pub fn open_probe_window(cx: &mut gpui_kit::App) {
-    cx.open_window(
+    let task = cx.open_window(
         WindowOptions {
             window_bounds: Some(gpui_kit::WindowBounds::centered(
+                None,
                 size(px(420.), px(420.)),
                 cx,
             )),
@@ -92,8 +93,12 @@ pub fn open_probe_window(cx: &mut gpui_kit::App) {
             let view = cx.new(|_| ProbeView { clicks: 0 });
             cx.new(|cx| Root::new(view, window, cx))
         },
-    )
-    .expect("failed to open gpui-kit compatibility window");
+    );
+    cx.spawn(async move |_cx| {
+        task.await
+            .expect("failed to open gpui-kit compatibility window");
+    })
+    .detach();
 }
 
 #[cfg(test)]

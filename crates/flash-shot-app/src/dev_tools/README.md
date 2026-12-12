@@ -70,3 +70,13 @@ GitHub-hosted desktop gate. The gate rejects noninteractive or non-hosted sessio
 input, records the tested Git tree and Release executable SHA-256, and fails rather than substituting
 a mock or skipping missing desktop evidence. Ordinary CI retains its existing native filesystem
 checks. This is not a high-DPI, multilingual shell, or multi-display acceptance.
+
+## GPUI dependency upgrade acceptance
+
+A same-repository PR with branch prefix `acceptance/gpui-` runs the existing B3 desktop gate
+and then the Copy-only, three-Pin coexistence, and scrolling roundtrip (Cancel export) scenarios.
+The same locked MSVC Release dev-tools binary is used, with a fresh isolated profile for each
+scenario. No system clipboard opt-in. Each scenario must exit successfully, have its actual native
+report and screenshots, and leave no overlay, Pin, or visible process window. The ordinary CI
+checks and B3 branch gate remain unchanged. This is a single-display native regression, not a
+claim of high-DPI, multi-display or audio-device acceptance.

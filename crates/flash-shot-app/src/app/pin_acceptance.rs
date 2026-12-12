@@ -228,9 +228,9 @@ mod windows {
         acceptance: PinLifecycleAcceptanceOptions,
         cx: &mut App,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        cx.open_window(
+        let task = cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::centered(size(px(420.0), px(420.0)), cx)),
+                window_bounds: Some(WindowBounds::centered(None, size(px(420.0), px(420.0)), cx)),
                 show: false,
                 focus: false,
                 kind: WindowKind::PopUp,
@@ -255,7 +255,13 @@ mod windows {
                 });
                 app
             },
-        )?;
+        );
+        cx.spawn(async move |_cx| {
+            if let Err(error) = task.await {
+                log::error!(target: "flash_shot::acceptance", "pin_lifecycle_open_failed error={error}");
+                std::process::exit(1);
+            }
+        }).detach();
         Ok(())
     }
 
@@ -435,6 +441,19 @@ mod windows {
             return Err(io::Error::other(
                 "acceptance app unexpectedly owns a tray or global shortcut service",
             ));
+        }
+        // Wait for all asynchronous native Pin opens before inspecting the registry.
+        let deadline = Instant::now() + acceptance.timeout;
+        while app.update(cx, |app, _| app.pending_window_opens != 0) {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Pin window creation timed out",
+                ));
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
         }
         cx.background_executor()
             .timer(acceptance.settle_delay)

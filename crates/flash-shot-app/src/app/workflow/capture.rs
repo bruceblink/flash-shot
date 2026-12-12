@@ -387,7 +387,8 @@ impl FlashShotApp {
 
     /// Groups async export owners that must finish before a fresh capture can replace the session.
     pub(super) fn capture_export_operations_idle(&self) -> bool {
-        self.full_screen_copy_generation.is_none()
+        self.pending_window_opens == 0
+            && self.full_screen_copy_generation.is_none()
             && self.full_screen_save_generation.is_none()
             && self.full_screen_pin_generation.is_none()
             && self.clipboard_pin_generation.is_none()

@@ -58,6 +58,17 @@ use crate::{
     theme::ThemeColors,
 };
 
+/// Keeps the native shortcut mapping of GPUI 0.3.6 for pure keyboard command parsers.
+/// The new GPUI API needs an App to distinguish the runtime platform. Flash Shot's native
+/// executables use the compilation target, preserving Ctrl on Windows/Linux and Cmd on macOS.
+fn native_secondary_modifier(modifiers: &gpui::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.platform
+    } else {
+        modifiers.control
+    }
+}
+
 /// Opens the capture-overlay acceptance surface while keeping the overlay implementation private.
 pub(crate) fn open_overlay_ui_acceptance(
     started_at: Instant,
@@ -188,6 +199,8 @@ pub struct FlashShotApp {
     annotation_tool_group_owner: Option<String>,
     operation_generation: u64,
     overlay_windows: Vec<WindowHandle<overlay::CaptureOverlay>>,
+    // Native opens are asynchronous; keep capture preflight closed until every result is handled.
+    pending_window_opens: usize,
     // Deferred native window removal remains observable until the close callback has run.
     capture_teardown_pending: bool,
     capture_teardown_windows: HashSet<gpui::WindowId>,
@@ -906,6 +919,7 @@ impl FlashShotApp {
             annotation_tool_group_owner: None,
             operation_generation: 0,
             overlay_windows: Vec::new(),
+            pending_window_opens: 0,
             capture_teardown_pending: false,
             capture_teardown_windows: HashSet::new(),
             pinned_windows: Vec::new(),

@@ -112,9 +112,10 @@ pub(in crate::app) fn open_ui_acceptance(
     let overlay_app = app.clone();
     let overlay_display = display.clone();
     let overlay_preview = preview.clone();
-    let window = cx.open_window(
+    let task = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::centered(
+                None,
                 size(px(width as f32), px(height as f32)),
                 cx,
             )),
@@ -142,9 +143,23 @@ pub(in crate::app) fn open_ui_acceptance(
             overlay.read(cx).focus_handle(cx).focus(window, cx);
             overlay
         },
-    )?;
-    app.update(cx, |app, _| app.overlay_windows = vec![window]);
-    readiness.record_duration("startup_to_overlay_acceptance_ready", started_at.elapsed());
+    );
+    cx.spawn(async move |cx| match task.await {
+        Ok(window) => {
+            cx.update(|cx| {
+                app.update(cx, |app, cx| {
+                    app.overlay_windows = vec![window];
+                    cx.notify();
+                })
+            });
+            readiness.record_duration("startup_to_overlay_acceptance_ready", started_at.elapsed());
+        }
+        Err(error) => {
+            log::error!(target: "flash_shot::acceptance", "overlay_ui_open_failed error={error}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
     Ok(())
 }
 
