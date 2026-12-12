@@ -394,6 +394,180 @@ fn editable_project_overwrite_prompt_requires_exact_title_and_native_buttons() {
     assert_eq!(overwrite_button_choice("Button", "Cancel", 2), None);
 }
 
+// TaskDialogIndirect can render its main instruction and body in DirectUI
+// without exposing those strings as child HWND text. Query the accessibility
+// tree of the verified process-owned foreground dialog, not the desktop.
+fn final_prompt_accessible_text(dialog: HWND) -> io::Result<String> {
+    use windows::Win32::{
+        Foundation::HWND as WindowsHwnd,
+        System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize,
+        },
+        UI::Accessibility::{CUIAutomation8, IUIAutomation, TreeScope_Descendants},
+    };
+
+    struct ComGuard;
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            // SAFETY: balances the successful initialization on this worker thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    guard_foreground(dialog)?;
+    // SAFETY: initialize COM on the acceptance worker and retain its guard until
+    // all accessibility interface references are dropped.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .ok()
+        .map_err(io::Error::other)?;
+    let _com = ComGuard;
+    // SAFETY: query an owned, verified dialog HWND and its read-only UIA tree.
+    let names = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                .map_err(io::Error::other)?;
+        let root = automation
+            .ElementFromHandle(WindowsHwnd(dialog))
+            .map_err(io::Error::other)?;
+        let pid = process::id() as i32;
+        if root.CurrentProcessId().map_err(io::Error::other)? != pid {
+            return Err(io::Error::other(
+                "final save UIA root belongs to another process",
+            ));
+        }
+        let condition = automation.CreateTrueCondition().map_err(io::Error::other)?;
+        let elements = root
+            .FindAll(TreeScope_Descendants, &condition)
+            .map_err(io::Error::other)?;
+        let count = elements.Length().map_err(io::Error::other)?;
+        if !(1..=128).contains(&count) {
+            return Err(io::Error::other(format!(
+                "unexpected final save UIA descendant count: {count}"
+            )));
+        }
+        let mut names = Vec::new();
+        for index in 0..count {
+            let element = elements.GetElement(index).map_err(io::Error::other)?;
+            if element.CurrentProcessId().map_err(io::Error::other)? != pid
+                || element
+                    .CurrentIsOffscreen()
+                    .map_err(io::Error::other)?
+                    .as_bool()
+            {
+                continue;
+            }
+            let name = element.CurrentName().map_err(io::Error::other)?.to_string();
+            if !name.trim().is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.join(" | ")
+    };
+    guard_foreground(dialog)?;
+    Ok(names)
+}
+
+fn final_prompt_matches(
+    title: &str,
+    text: &str,
+    primary: &Path,
+    sidecar: Option<&Path>,
+    locale: Locale,
+) -> bool {
+    let folded = text.to_lowercase();
+    let contains_member = |path: &Path| {
+        let expected = path.display().to_string().to_lowercase();
+        folded.split(['\r', '\n', '|']).any(|part| {
+            let part = part.trim();
+            part == expected
+                || [
+                    UiText::FinalSaveReplaceMember,
+                    UiText::FinalSaveCreateMember,
+                ]
+                .into_iter()
+                .any(|action| {
+                    part.strip_prefix(&format!("{}:", locale.text(action).to_lowercase()))
+                        .is_some_and(|value| value.trim() == expected)
+                })
+        })
+    };
+    title.trim().eq_ignore_ascii_case("Warning")
+        && text.contains(locale.text(UiText::FinalSaveOverwriteTitle))
+        && contains_member(primary)
+        && sidecar.is_none_or(contains_member)
+}
+
+#[cfg(test)]
+#[test]
+fn final_save_native_prompt_requires_exact_member_paths() {
+    let primary = Path::new("C:/isolated/target.png");
+    let sidecar = Path::new("C:/isolated/target.annotations.json");
+    let locale = Locale::English;
+    let title = locale.text(UiText::FinalSaveOverwriteTitle);
+    let text = format!("{title} | {} | {}", primary.display(), sidecar.display());
+    assert!(final_prompt_matches(
+        "Warning",
+        &text,
+        primary,
+        Some(sidecar),
+        locale
+    ));
+    assert!(!final_prompt_matches(
+        "Confirm Save As",
+        &text,
+        primary,
+        Some(sidecar),
+        locale
+    ));
+    assert!(!final_prompt_matches(
+        "Warning",
+        title,
+        primary,
+        Some(sidecar),
+        locale
+    ));
+    assert!(!final_prompt_matches(
+        "Warning",
+        &format!("{title} | {}", primary.display()),
+        primary,
+        Some(sidecar),
+        locale
+    ));
+    let other = format!(
+        "{title} | {}.bak | {}",
+        primary.display(),
+        sidecar.display()
+    );
+    assert!(!final_prompt_matches(
+        "Warning",
+        &other,
+        primary,
+        Some(sidecar),
+        locale
+    ));
+    let labeled = format!(
+        "{title} | Replace existing file: {}\nCreate new file: {}",
+        primary.display(),
+        sidecar.display()
+    );
+    assert!(final_prompt_matches(
+        "Warning",
+        &labeled,
+        primary,
+        Some(sidecar),
+        locale
+    ));
+    let shortened = format!("{title} | C:/.../target.png | C:/.../target.annotations.json");
+    assert!(!final_prompt_matches(
+        "Warning",
+        &shortened,
+        primary,
+        Some(sidecar),
+        locale
+    ));
+}
+
 fn confirmation_button(
     dialog: HWND,
     yes: bool,
@@ -427,16 +601,24 @@ fn confirmation_button(
             choices[usize::from(!choice)].push(child);
         }
     }
+    // Keep the HWND inventory even if the UIA provider fails.
     fs::write(diagnostic, &inventory)?;
     let expected_prompt = if let Some((primary, sidecar, locale)) = final_members {
-        // A GPUI Windows Warning task dialog has the localized main instruction and
-        // explicit final paths in its content. Never click a different native prompt.
-        let text_folded = text.to_lowercase();
-        title.trim().eq_ignore_ascii_case("Warning")
-            && text.contains(locale.text(UiText::FinalSaveOverwriteTitle))
-            && text_folded.contains(&primary.display().to_string().to_lowercase())
-            && sidecar
-                .is_none_or(|path| text_folded.contains(&path.display().to_string().to_lowercase()))
+        // On Windows Server 2025 the DirectUI body and instruction are not
+        // available through GetWindowTextW. Require the same exact content
+        // from the process-owned accessibility tree instead; never match only
+        // the generic Warning title or the two button labels.
+        let accessible = final_prompt_accessible_text(dialog)?;
+        use std::fmt::Write as _;
+        let _ = writeln!(inventory, "uia_text={accessible:?}");
+        fs::write(diagnostic, &inventory)?;
+        final_prompt_matches(
+            &title,
+            &format!("{text} | {accessible}"),
+            primary,
+            sidecar,
+            locale,
+        )
     } else {
         is_overwrite_confirmation_title(&title)
     };
@@ -488,9 +670,13 @@ fn final_overwrite_button_choice(
         return None;
     }
     let label = label.replace('&', "");
+    // DirectUI wraps the TaskDialog buttons and reports ID 0 in the observed
+    // hosted desktop. Accept that only with the exact localized label; any
+    // contradictory nonzero ID remains invalid. The caller also requires a
+    // verified owner, full prompt content and exactly one button per choice.
     match id {
-        1 if label.trim() == locale.text(UiText::FinalSaveOverwriteConfirm) => Some(true),
-        2 if label.trim() == locale.text(UiText::FinalSaveOverwriteCancel) => Some(false),
+        0 | 1 if label.trim() == locale.text(UiText::FinalSaveOverwriteConfirm) => Some(true),
+        0 | 2 if label.trim() == locale.text(UiText::FinalSaveOverwriteCancel) => Some(false),
         _ => None,
     }
 }
@@ -508,6 +694,18 @@ fn final_save_native_prompt_buttons_require_exact_action_and_id() {
         assert_eq!(
             final_overwrite_button_choice("Button", cancel, 2, locale),
             Some(false)
+        );
+        assert_eq!(
+            final_overwrite_button_choice("Button", approve, 0, locale),
+            Some(true)
+        );
+        assert_eq!(
+            final_overwrite_button_choice("Button", cancel, 0, locale),
+            Some(false)
+        );
+        assert_eq!(
+            final_overwrite_button_choice("Button", "Other", 0, locale),
+            None
         );
         assert_eq!(
             final_overwrite_button_choice("Button", approve, 2, locale),
