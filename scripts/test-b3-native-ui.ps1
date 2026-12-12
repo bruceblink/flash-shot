@@ -108,7 +108,7 @@ try {
             '07-project-locked-dialog.png','08-project-locked-confirm.png','09-project-rollback.png',
             '10-project-retry-dialog.png','11-project-retry-confirm.png','12-project-saved.png','13-project-reopened.png',
             'b8-project-missing-suffix-refused.png','b8-project-changed-suffix-refused.png',
-            'b8-orphan-refused.png','b8-image-refused.png','b8-annotations-refused.png',
+            'b8-orphan-refused.png','b8-image-refused.png','b8-image-refusal-unchanged.png','b8-annotations-refused.png',
             '08-project-locked-confirm-final.png','11-project-retry-confirm-final.png')) {
         $path = Join-Path $screenshots $name
         if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -le 8) {

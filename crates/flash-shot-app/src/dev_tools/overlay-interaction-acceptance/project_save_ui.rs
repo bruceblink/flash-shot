@@ -887,6 +887,101 @@ fn confirm_overwrite(
     wait_for_no_visible_save_dialogs(context.timeout, "project Save dialog cleanup")
 }
 
+// Returning to Selecting may immediately refresh the status bar with the pixel
+// beneath the mouse after a native modal closes. Accept only the exact localized
+// dimensions status or a hover status reconstructed from the original frame.
+// Do not let arbitrary status text (including Save errors) satisfy this gate.
+fn image_refusal_status_matches(locale: Locale, frame: &CaptureFrame, status: &str) -> bool {
+    let width = frame.bounds.width().to_string();
+    let height = frame.bounds.height().to_string();
+    let dimensions = [("width", width.as_str()), ("height", height.as_str())];
+    if status == locale.format_template(UiText::SelectionDimensions, &dimensions) {
+        return true;
+    }
+    let Some((_, hover)) = status.split_once(" | (") else {
+        return false;
+    };
+    let Some((coordinates, _)) = hover.split_once(") ") else {
+        return false;
+    };
+    let Some((x, y)) = coordinates.split_once(", ") else {
+        return false;
+    };
+    let (Ok(x), Ok(y)) = (x.parse::<i32>(), y.parse::<i32>()) else {
+        return false;
+    };
+    let Some(color) = frame.pixel_at(PhysicalPoint { x, y }) else {
+        return false;
+    };
+    status
+        == locale.format_template(
+            UiText::SelectionHoverDetails,
+            &[
+                dimensions[0],
+                dimensions[1],
+                ("x", &x.to_string()),
+                ("y", &y.to_string()),
+                ("color", &color.hex_rgb()),
+            ],
+        )
+}
+
+#[cfg(test)]
+#[test]
+fn final_save_image_refusal_accepts_only_original_selection_or_verified_hover() {
+    let frame = acceptance_capture_frame(2, 1, vec![32, 32, 32, 255, 224, 224, 224, 255]).unwrap();
+    for locale in [Locale::English, Locale::SimplifiedChinese] {
+        let dimensions = locale.format_template(
+            UiText::SelectionDimensions,
+            &[("width", "2"), ("height", "1")],
+        );
+        assert!(image_refusal_status_matches(locale, &frame, &dimensions));
+        let hover = |width: &str, x: &str, color: &str| {
+            locale.format_template(
+                UiText::SelectionHoverDetails,
+                &[
+                    ("width", width),
+                    ("height", "1"),
+                    ("x", x),
+                    ("y", "0"),
+                    ("color", color),
+                ],
+            )
+        };
+        assert!(image_refusal_status_matches(
+            locale,
+            &frame,
+            &hover("2", "0", "#202020")
+        ));
+        assert!(image_refusal_status_matches(
+            locale,
+            &frame,
+            &hover("2", "1", "#E0E0E0")
+        ));
+        assert!(!image_refusal_status_matches(
+            locale,
+            &frame,
+            &hover("2", "0", "#E0E0E0")
+        ));
+        assert!(!image_refusal_status_matches(
+            locale,
+            &frame,
+            &hover("2", "2", "#202020")
+        ));
+        assert!(!image_refusal_status_matches(
+            locale,
+            &frame,
+            &hover("3", "0", "#202020")
+        ));
+        assert!(!image_refusal_status_matches(locale, &frame, "Save failed"));
+        assert!(!image_refusal_status_matches(
+            locale,
+            &frame,
+            "Choose where to save the selection..."
+        ));
+    }
+}
+
 fn same_editor_status(
     context: &WorkerContext,
     editor: NativeWindow,
@@ -1222,21 +1317,21 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         false,
         "b8-image-refused.png",
     )?;
-    let selection_status = context.locale.format_template(
-        UiText::SelectionDimensions,
-        &[
-            ("width", &frame.bounds.width().to_string()),
-            ("height", &frame.bounds.height().to_string()),
-        ],
-    );
     same_editor_status(
         context,
         editor,
         &original,
         "normalized image refusal",
-        |status| status == selection_status,
+        |status| image_refusal_status_matches(context.locale, &frame, status),
     )?;
     unchanged(&directory, &target, &old_png, &old_json)?;
+    evidence_step(
+        context,
+        report,
+        editor,
+        "final_save_image_refusal_unchanged",
+        "b8-image-refusal-unchanged.png",
+    )?;
 
     // Standalone annotation Save uses a different action and suffix normalization.
     let dialog = open_save_dialog(
