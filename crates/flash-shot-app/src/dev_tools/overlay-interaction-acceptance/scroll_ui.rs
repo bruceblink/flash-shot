@@ -220,7 +220,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     // hides the control, the fixture stays topmost so the desktop app behind it cannot replace
     // the pixels that the production capture backend samples.
     raise_owned_window_above_topmost(scroll_control)?;
-    let wheel_routing = preflight_scroll_input(initial_selection, fixture.target)?;
+    let wheel_target = preflight_scroll_input(initial_selection, fixture.target)?;
     // Start with the pointer over the real controller rather than the source viewport.
     // This makes the production temporary cursor movement and restoration observable.
     let control_client = client_bounds_for_window(scroll_control.handle)?;
@@ -240,7 +240,8 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     fs::write(
         context.session_root.join("scroll-auto-before.txt"),
         format!(
-            "cursor={cursor_before:?}\ncontrol={control_client:?}\nselection={initial_selection:?}\nfixture_offset={offset_before}\nexpected_offset={expected_offset}\nwheel_routing={wheel_routing}\n"
+            "cursor={cursor_before:?}\ncontrol={control_client:?}\nselection={initial_selection:?}\nfixture_offset={offset_before}\nexpected_offset={expected_offset}\nfixture_hwnd={:?}\nwindow_under_pointer={wheel_target:?}\n",
+            fixture.target
         ),
     )?;
     if offset_before != 0 {

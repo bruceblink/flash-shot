@@ -125,12 +125,11 @@ use windows_sys::Win32::{
             GetWindowThreadProcessId, HTCAPTION, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsChild,
             IsIconic, IsWindow, IsWindowVisible, MSG, PostMessageW, PostQuitMessage,
             RegisterClassW, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETMOUSEWHEELROUTING, SW_HIDE, SW_MINIMIZE,
-            SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-            SendMessageW, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-            ShowWindow, SystemParametersInfoW, TranslateMessage, WM_CLOSE, WM_DESTROY,
-            WM_ERASEBKGND, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WNDCLASSW, WS_CHILD,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetCursorPos,
+            SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+            WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WNDCLASSW,
+            WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WindowFromPoint,
         },
     },
 };
@@ -11824,23 +11823,10 @@ fn capture_region_evidence(
 }
 
 #[cfg(windows)]
-/// Refuses assisted scrolling unless Windows routes the wheel to the verified hovered fixture.
-fn preflight_scroll_input(bounds: PhysicalRect, target: HWND) -> io::Result<u32> {
-    let mut routing = 0_u32;
-    // SAFETY: `routing` is a writable u32 output for SPI_GETMOUSEWHEELROUTING.
-    if unsafe {
-        SystemParametersInfoW(
-            SPI_GETMOUSEWHEELROUTING,
-            0,
-            (&mut routing as *mut u32).cast::<c_void>(),
-            0,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
+/// Verifies the selected point resolves to the disposable target window.
+fn preflight_scroll_input(bounds: PhysicalRect, target: HWND) -> io::Result<HWND> {
     // Production posts WM_MOUSEWHEEL to the HWND under the verified pointer.
-    // Record the OS preference for diagnostics, but do not depend on foreground/hover routing.
+    // Do not depend on the machine-wide foreground/hover wheel-routing preference.
     let center = POINT {
         x: bounds.left + bounds.width() as i32 / 2,
         y: bounds.top + bounds.height() as i32 / 2,
@@ -11852,7 +11838,7 @@ fn preflight_scroll_input(bounds: PhysicalRect, target: HWND) -> io::Result<u32>
             format!("scroll input point is under HWND {hit:?}, expected fixture target {target:?}"),
         ));
     }
-    Ok(routing)
+    Ok(hit)
 }
 
 #[cfg(windows)]
