@@ -53,3 +53,13 @@ GitHub 托管交互会话 2（UserInteractive=True），English/dark，单屏 10
 历史验收 [48880216513](https://github.com/bruceblink/flash-shot/actions/runs/48880216513) 通过文件系统自动化；[48884439331](https://github.com/bruceblink/flash-shot/actions/runs/48884439331) 因验收代码 Clippy 失败；[48907192560](https://github.com/bruceblink/flash-shot/actions/runs/48907192560) 因文件名隐藏扩展名识别失败；[48914139218](https://github.com/bruceblink/flash-shot/actions/runs/48914139218) 因覆盖确认提示正文不可通过 HWND 文本枚举获取而中断。后续修复限定在验收工具、日志和识别规则；最终 CI 重新实际执行完整门禁，不沿用历史失败作为成功证据。
 
 专项桌面验证由 `acceptance/b3-` 同仓库 PR 触发，必须是隔离交互式 GitHub 托管 Windows 桌面，保留严格窗口归属、输入授权和目标路径回读。主线普通 CI 不重复运行该专项；后续 B8 需增加其自身实际覆盖授权场景。此记录不证明高 DPI、多屏、中文 shell、所有主题、音频或发布验收。既有工程治理 Q1a/Q1b 未整体关闭。
+
+## 6. 合并后主线复验
+
+[主线 CI #48917660823](https://github.com/bruceblink/flash-shot/actions/runs/48917660823) 于 2026-12-12 UTC 实际执行并成功结束；[作业 #150448606832](https://github.com/bruceblink/flash-shot/actions/runs/48917660823/job/150448606832) 全部步骤为 success。
+
+实际检出提交为 `9100624db53d0b172ca184af83d57331fabeda04`，源码树为 `dd7c6b15650598eba1b1b22bfddfdc0a924cd1a0`，与合并前通过完整桌面验收的源码树完全一致。Rust 1.100.1 x64 MSVC、MSVC 14.52.37025、Windows SDK 10.0.26100.0。全特性 locked check、严格 Clippy、141 次定向测试、626 次默认特性工作区测试和安装包及发布脚本检查均通过；合计 767 次 Rust 测试执行（存在重复）。日志确认 B3 锁定附属文件测试在定向组和默认工作区组均实际执行并通过，文件名及覆盖确认规则测试也通过。
+
+[主线自动化验收工件](https://github.com/bruceblink/flash-shot/actions/runs/48917660823/artifacts/16591459045)，ID 16591459045，21,777 字节，CI 日志记录 ZIP SHA-256 为 `9717b58c1729609211ad52630205f8b8b917960ad000aa5e5f812251eca0fe00`。本节结果基于实际作业日志和工件元数据。主线普通 CI 未重复运行 B3 专项桌面交互；真实桌面通过证据仍为第 4 节中同一源码树的验收 PR。
+
+主线后续 `e932c8780c142bb4649f4c93df59b5ee67e39e4f` 相对合并提交仅新增或修改三份文档；没有运行时源码、依赖或工作流变更。验收 PR 已合并，验收分支已删除；核查时唯一远端分支为 main，开放 PR 为 0。B3 验收交付闭环完成。B8 为下一独立切片，不重复合并 B3。
