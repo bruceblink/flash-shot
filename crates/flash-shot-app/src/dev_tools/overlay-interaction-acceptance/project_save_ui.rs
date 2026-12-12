@@ -170,12 +170,19 @@ fn filename_edit_candidates(dialog: HWND) -> io::Result<(Vec<NativeWindow>, Stri
     Ok((candidates, inventory))
 }
 
+// Retain the exact filename control and isolated target that were verified while typing.
+struct ProjectSaveDialog {
+    window: NativeWindow,
+    edit: NativeWindow,
+    target: PathBuf,
+}
+
 fn set_project_save_dialog_path(
     context: &WorkerContext,
     dialog: NativeWindow,
     target: &Path,
     diagnostic: &Path,
-) -> io::Result<()> {
+) -> io::Result<NativeWindow> {
     let deadline = Instant::now() + context.timeout;
     let edit = loop {
         let (mut candidates, inventory) = filename_edit_candidates(dialog.handle)?;
@@ -210,7 +217,8 @@ fn set_project_save_dialog_path(
     wait_for_window_text(edit.handle, &target_text, context.timeout)?;
     // The native control must still belong to this dialog when the caller submits it.
     guard_foreground(dialog.handle)?;
-    wait_for_window_focus(dialog.handle, edit.handle, context.timeout)
+    wait_for_window_focus(dialog.handle, edit.handle, context.timeout)?;
+    Ok(edit)
 }
 
 #[cfg(test)]
@@ -239,7 +247,7 @@ fn open_save_dialog(
     target: &Path,
     step: &'static str,
     screenshot: &str,
-) -> io::Result<NativeWindow> {
+) -> io::Result<ProjectSaveDialog> {
     focus_owned_window(editor, context.timeout)?;
     let state = query_capture_state(context, context.timeout)?;
     if !state.more_actions_visible {
@@ -324,30 +332,91 @@ fn open_save_dialog(
             state.status
         )));
     }
-    set_project_save_dialog_path(context, dialog, target, &diagnostic)?;
+    let edit = set_project_save_dialog_path(context, dialog, target, &diagnostic)?;
     evidence_step(context, report, dialog, step, screenshot)?;
-    Ok(dialog)
+    Ok(ProjectSaveDialog {
+        window: dialog,
+        edit,
+        target: target.to_owned(),
+    })
 }
 
-fn confirmation_button(dialog: HWND, yes: bool) -> io::Result<PhysicalPoint> {
-    let children = dialog_children(dialog);
+/// Windows IFileSaveDialog uses this title for the native overwrite confirmation.
+/// On Windows Server 2025 its message body is rendered by DirectUI, so HWND text
+/// enumeration exposes only the Yes/No button labels (CI run 48914139218).
+fn is_overwrite_confirmation_title(title: &str) -> bool {
+    title.trim().eq_ignore_ascii_case("Confirm Save As")
+}
+
+/// A visible, enabled native button must have an unambiguous English label.
+/// Reject a contradictory standard Win32 IDYES (6) / IDNO (7).
+fn overwrite_button_choice(class: &str, label: &str, id: i32) -> Option<bool> {
+    if !class.eq_ignore_ascii_case("Button") {
+        return None;
+    }
+    let label = label.replace('&', "");
+    match label.trim().to_ascii_lowercase().as_str() {
+        "yes" if id != 7 => Some(true),
+        "no" if id != 6 => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn editable_project_overwrite_prompt_requires_exact_title_and_native_buttons() {
+    assert!(is_overwrite_confirmation_title("Confirm Save As"));
+    assert!(is_overwrite_confirmation_title(" confirm save as "));
+    for title in [
+        "Save As",
+        "Confirm",
+        "Confirm File Replace",
+        "Access Denied",
+        "",
+    ] {
+        assert!(!is_overwrite_confirmation_title(title));
+    }
+    assert_eq!(overwrite_button_choice("Button", "&Yes", 6), Some(true));
+    assert_eq!(overwrite_button_choice("Button", "&No", 7), Some(false));
+    assert_eq!(overwrite_button_choice("Button", "Yes", 100), Some(true));
+    assert_eq!(overwrite_button_choice("Button", "&Yes", 7), None);
+    assert_eq!(overwrite_button_choice("Button", "&No", 6), None);
+    assert_eq!(overwrite_button_choice("Static", "Yes", 6), None);
+    assert_eq!(overwrite_button_choice("Button", "Cancel", 2), None);
+}
+
+fn confirmation_button(dialog: HWND, yes: bool, diagnostic: &Path) -> io::Result<PhysicalPoint> {
+    guard_foreground(dialog)?;
+    let (title, text) = dialog_text(dialog)?;
+    let mut inventory = format!("title={title:?}\ntext={text:?}\nrequested_yes={yes}\n");
     let mut choices = [Vec::new(), Vec::new()];
-    for child in children {
-        if unsafe { IsWindowVisible(child) == 0 || IsWindowEnabled(child) == 0 } {
+    for child in dialog_children(dialog) {
+        if unsafe {
+            IsChild(dialog, child) == 0
+                || IsWindowVisible(child) == 0
+                || IsWindowEnabled(child) == 0
+        } {
             continue;
         }
-        let label = window_text(child)?.replace('&', "");
-        let label = label.trim();
+        let class = window_class_name(child)?;
+        let label = window_text(child)?;
         let id = unsafe { GetDlgCtrlID(child) };
-        if label.eq_ignore_ascii_case("yes") && id != 7 {
-            choices[0].push(child);
-        } else if label.eq_ignore_ascii_case("no") && id != 6 {
-            choices[1].push(child);
+        use std::fmt::Write as _;
+        let _ = writeln!(inventory, "class={class:?} id={id} text={label:?}");
+        if let Some(choice) = overwrite_button_choice(&class, &label, id) {
+            owned_window(child)?;
+            choices[usize::from(!choice)].push(child);
         }
+    }
+    fs::write(diagnostic, &inventory)?;
+    if !is_overwrite_confirmation_title(&title) {
+        return Err(io::Error::other(format!(
+            "unexpected confirmation prompt title: {title}: {text}; no choice injected"
+        )));
     }
     if choices.iter().any(|choice| choice.len() != 1) {
         return Err(io::Error::other(
-            "overwrite confirmation did not expose unique enabled Yes and No controls; no choice injected",
+            "overwrite confirmation did not expose unique enabled Yes and No buttons; no choice injected",
         ));
     }
     let child = choices[usize::from(!yes)][0];
@@ -359,38 +428,70 @@ fn confirmation_button(dialog: HWND, yes: bool) -> io::Result<PhysicalPoint> {
     if rect.right <= rect.left || rect.bottom <= rect.top {
         return Err(io::Error::other("overwrite choice has empty bounds"));
     }
-    Ok(PhysicalPoint {
+    let point = PhysicalPoint {
         x: rect.left + (rect.right - rect.left) / 2,
         y: rect.top + (rect.bottom - rect.top) / 2,
-    })
+    };
+    // SAFETY: WindowFromPoint only observes the current native hit target.
+    let hit = unsafe {
+        WindowFromPoint(POINT {
+            x: point.x,
+            y: point.y,
+        })
+    };
+    if hit != child && unsafe { IsChild(child, hit) } == 0 {
+        return Err(io::Error::other(
+            "overwrite choice is obscured; no choice injected",
+        ));
+    }
+    Ok(point)
 }
 
 fn confirm_overwrite(
     context: &WorkerContext,
     report: &mut AcceptanceReport,
     editor: NativeWindow,
-    dialog: NativeWindow,
+    dialog: ProjectSaveDialog,
     yes: bool,
     step: &'static str,
     screenshot: &str,
 ) -> io::Result<()> {
-    inject_key(dialog.handle, VK_RETURN)?;
-    let prompt = wait_for_save_permission_dialog(editor.handle, dialog.handle, context.timeout)?;
+    // Bind the confirmation to the real existing fixture and the exact verified
+    // filename edit immediately before submitting. No generic Yes/No prompt is accepted.
+    ensure_path_within(&dialog.target, &context.session_root)?;
+    if !dialog.target.is_file() || !sidecar(&dialog.target).is_file() {
+        return Err(io::Error::other(
+            "overwrite target is not the existing fixture pair",
+        ));
+    }
+    let save = dialog.window;
+    guard_foreground(save.handle)?;
+    owned_window(dialog.edit.handle)?;
+    if unsafe { IsChild(save.handle, dialog.edit.handle) } == 0 {
+        return Err(io::Error::other(
+            "verified filename edit no longer belongs to Save As",
+        ));
+    }
+    wait_for_window_focus(save.handle, dialog.edit.handle, context.timeout)?;
+    if window_text(dialog.edit.handle)? != dialog.target.to_string_lossy() {
+        return Err(io::Error::other(
+            "overwrite filename changed before submission",
+        ));
+    }
+    inject_key(save.handle, VK_RETURN)?;
+    let prompt = wait_for_save_permission_dialog(editor.handle, save.handle, context.timeout)?;
     thread::sleep(context.settle_delay);
-    if !owner_chain_contains(prompt.handle, dialog.handle) {
+    if !owner_chain_contains(prompt.handle, save.handle) {
         return Err(io::Error::other(
             "overwrite prompt is not owned by the expected Save dialog",
         ));
     }
     evidence_step(context, report, prompt, step, screenshot)?;
-    let (title, text) = dialog_text(prompt.handle)?;
-    let message = format!("{title} {text}").to_ascii_lowercase();
-    if !message.contains("replace") && !message.contains("already exists") {
-        return Err(io::Error::other(format!(
-            "unexpected confirmation prompt: {title}: {text}"
-        )));
-    }
-    let point = confirmation_button(prompt.handle, yes)?;
+    let stem = screenshot
+        .strip_suffix(".png")
+        .ok_or_else(|| io::Error::other("invalid evidence name"))?;
+    let diagnostic = context.session_root.join(format!("{stem}-controls.txt"));
+    let point = confirmation_button(prompt.handle, yes, &diagnostic)?;
     inject_mouse_click(prompt.handle, point)?;
     wait_for_window_gone(
         prompt.handle,
@@ -398,13 +499,13 @@ fn confirm_overwrite(
         "overwrite confirmation choice",
     )?;
     if yes {
-        wait_for_window_gone(dialog.handle, context.timeout, "confirmed project Save")?;
+        wait_for_window_gone(save.handle, context.timeout, "confirmed project Save")?;
     } else {
         let retained =
-            wait_for_owned_foreground_window(dialog.handle, context.timeout, "refused overwrite")?;
+            wait_for_owned_foreground_window(save.handle, context.timeout, "refused overwrite")?;
         inject_key(retained.handle, VK_ESCAPE)?;
         wait_for_window_gone(
-            dialog.handle,
+            save.handle,
             context.timeout,
             "cancel refused overwrite Save",
         )?;
@@ -536,8 +637,8 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         "project_cancel_dialog",
         "02-project-cancel-dialog.png",
     )?;
-    inject_key(dialog.handle, VK_ESCAPE)?;
-    wait_for_window_gone(dialog.handle, context.timeout, "cancel project Save")?;
+    inject_key(dialog.window.handle, VK_ESCAPE)?;
+    wait_for_window_gone(dialog.window.handle, context.timeout, "cancel project Save")?;
     wait_for_no_visible_save_dialogs(context.timeout, "cancel project Save")?;
     same_editor_status(
         context,
