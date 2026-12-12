@@ -19,6 +19,10 @@ use windows_sys::Win32::{
 pub(super) struct ProjectSaveReport {
     cancelled_unchanged: bool,
     overwrite_refused_unchanged: bool,
+    normalized_project_refusals_unchanged: bool,
+    orphan_sidecar_refusal_unchanged: bool,
+    normalized_image_refusal_unchanged: bool,
+    normalized_annotations_refusal_unchanged: bool,
     locked_sidecar_unchanged: bool,
     same_editor_retry: bool,
     saved_pixels: ExactPixelMatchReport,
@@ -245,9 +249,10 @@ fn open_save_dialog(
     editor: NativeWindow,
     controller: NativeWindow,
     target: &Path,
-    step: &'static str,
+    action: (WorkspaceMoreAction, &'static str),
     screenshot: &str,
 ) -> io::Result<ProjectSaveDialog> {
+    let (action, step) = action;
     focus_owned_window(editor, context.timeout)?;
     let state = query_capture_state(context, context.timeout)?;
     if !state.more_actions_visible {
@@ -292,7 +297,7 @@ fn open_save_dialog(
     let point = more_menu_action_screen_point(
         menu,
         editor.dpi,
-        WorkspaceMoreAction::SaveEditable,
+        action,
         state.recognition_result_length.is_some(),
         state.recognition_retry.is_some(),
     )?;
@@ -312,7 +317,11 @@ fn open_save_dialog(
     )?;
     // A common dialog alone does not prove that the Save Editable action was selected.
     // GPUI runs the native dialog on a separate thread, so the editor status remains queryable.
-    let choosing = context.locale.text(UiText::EditableProjectSaveChoosing);
+    let choosing = context.locale.text(match action {
+        WorkspaceMoreAction::SaveEditable => UiText::EditableProjectSaveChoosing,
+        WorkspaceMoreAction::SaveAnnotations => UiText::AnnotationSaveChoosing,
+        _ => return Err(io::Error::other("unexpected More save action")),
+    });
     let state = query_capture_state(context, context.timeout)?;
     let diagnostic = context.session_root.join(format!("{stem}-controls.txt"));
     let (_, inventory) = filename_edit_candidates(dialog.handle)?;
@@ -385,7 +394,186 @@ fn editable_project_overwrite_prompt_requires_exact_title_and_native_buttons() {
     assert_eq!(overwrite_button_choice("Button", "Cancel", 2), None);
 }
 
-fn confirmation_button(dialog: HWND, yes: bool, diagnostic: &Path) -> io::Result<PhysicalPoint> {
+// TaskDialogIndirect can render its main instruction and body in DirectUI
+// without exposing those strings as child HWND text. Query the accessibility
+// tree of the verified process-owned foreground dialog, not the desktop.
+fn final_prompt_accessible_text(dialog: HWND) -> io::Result<String> {
+    use windows::Win32::{
+        Foundation::HWND as WindowsHwnd,
+        System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize,
+        },
+        UI::Accessibility::{CUIAutomation8, IUIAutomation, TreeScope_Descendants},
+    };
+
+    struct ComGuard;
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            // SAFETY: balances the successful initialization on this worker thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    guard_foreground(dialog)?;
+    // SAFETY: initialize COM on the acceptance worker and retain its guard until
+    // all accessibility interface references are dropped.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .ok()
+        .map_err(io::Error::other)?;
+    let _com = ComGuard;
+    // SAFETY: query an owned, verified dialog HWND and its read-only UIA tree.
+    let names = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                .map_err(io::Error::other)?;
+        let root = automation
+            .ElementFromHandle(WindowsHwnd(dialog))
+            .map_err(io::Error::other)?;
+        let pid = process::id() as i32;
+        if root.CurrentProcessId().map_err(io::Error::other)? != pid {
+            return Err(io::Error::other(
+                "final save UIA root belongs to another process",
+            ));
+        }
+        let condition = automation.CreateTrueCondition().map_err(io::Error::other)?;
+        let elements = root
+            .FindAll(TreeScope_Descendants, &condition)
+            .map_err(io::Error::other)?;
+        let count = elements.Length().map_err(io::Error::other)?;
+        if !(1..=128).contains(&count) {
+            return Err(io::Error::other(format!(
+                "unexpected final save UIA descendant count: {count}"
+            )));
+        }
+        let mut names = Vec::new();
+        for index in 0..count {
+            let element = elements.GetElement(index).map_err(io::Error::other)?;
+            if element.CurrentProcessId().map_err(io::Error::other)? != pid
+                || element
+                    .CurrentIsOffscreen()
+                    .map_err(io::Error::other)?
+                    .as_bool()
+            {
+                continue;
+            }
+            let name = element.CurrentName().map_err(io::Error::other)?.to_string();
+            if !name.trim().is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.join(" | ")
+    };
+    guard_foreground(dialog)?;
+    Ok(names)
+}
+
+fn final_prompt_matches(
+    title: &str,
+    text: &str,
+    primary: &Path,
+    sidecar: Option<&Path>,
+    locale: Locale,
+) -> bool {
+    let folded = text.to_lowercase();
+    let contains_member = |path: &Path| {
+        let expected = path.display().to_string().to_lowercase();
+        folded.split(['\r', '\n', '|']).any(|part| {
+            let part = part.trim();
+            part == expected
+                || [
+                    UiText::FinalSaveReplaceMember,
+                    UiText::FinalSaveCreateMember,
+                ]
+                .into_iter()
+                .any(|action| {
+                    part.strip_prefix(&format!("{}:", locale.text(action).to_lowercase()))
+                        .is_some_and(|value| value.trim() == expected)
+                })
+        })
+    };
+    title.trim().eq_ignore_ascii_case("Warning")
+        && text.contains(locale.text(UiText::FinalSaveOverwriteTitle))
+        && contains_member(primary)
+        && sidecar.is_none_or(contains_member)
+}
+
+#[cfg(test)]
+#[test]
+fn final_save_native_prompt_requires_exact_member_paths() {
+    let primary = Path::new("C:/isolated/target.png");
+    let sidecar = Path::new("C:/isolated/target.annotations.json");
+    let locale = Locale::English;
+    let title = locale.text(UiText::FinalSaveOverwriteTitle);
+    let text = format!("{title} | {} | {}", primary.display(), sidecar.display());
+    assert!(final_prompt_matches(
+        "Warning",
+        &text,
+        primary,
+        Some(sidecar),
+        locale
+    ));
+    assert!(!final_prompt_matches(
+        "Confirm Save As",
+        &text,
+        primary,
+        Some(sidecar),
+        locale
+    ));
+    assert!(!final_prompt_matches(
+        "Warning",
+        title,
+        primary,
+        Some(sidecar),
+        locale
+    ));
+    assert!(!final_prompt_matches(
+        "Warning",
+        &format!("{title} | {}", primary.display()),
+        primary,
+        Some(sidecar),
+        locale
+    ));
+    let other = format!(
+        "{title} | {}.bak | {}",
+        primary.display(),
+        sidecar.display()
+    );
+    assert!(!final_prompt_matches(
+        "Warning",
+        &other,
+        primary,
+        Some(sidecar),
+        locale
+    ));
+    let labeled = format!(
+        "{title} | Replace existing file: {}\nCreate new file: {}",
+        primary.display(),
+        sidecar.display()
+    );
+    assert!(final_prompt_matches(
+        "Warning",
+        &labeled,
+        primary,
+        Some(sidecar),
+        locale
+    ));
+    let shortened = format!("{title} | C:/.../target.png | C:/.../target.annotations.json");
+    assert!(!final_prompt_matches(
+        "Warning",
+        &shortened,
+        primary,
+        Some(sidecar),
+        locale
+    ));
+}
+
+fn confirmation_button(
+    dialog: HWND,
+    yes: bool,
+    diagnostic: &Path,
+    final_members: Option<(&Path, Option<&Path>, Locale)>,
+) -> io::Result<PhysicalPoint> {
     guard_foreground(dialog)?;
     let (title, text) = dialog_text(dialog)?;
     let mut inventory = format!("title={title:?}\ntext={text:?}\nrequested_yes={yes}\n");
@@ -403,20 +591,45 @@ fn confirmation_button(dialog: HWND, yes: bool, diagnostic: &Path) -> io::Result
         let id = unsafe { GetDlgCtrlID(child) };
         use std::fmt::Write as _;
         let _ = writeln!(inventory, "class={class:?} id={id} text={label:?}");
-        if let Some(choice) = overwrite_button_choice(&class, &label, id) {
+        let choice = if let Some((_, _, locale)) = final_members {
+            final_overwrite_button_choice(&class, &label, id, locale)
+        } else {
+            overwrite_button_choice(&class, &label, id)
+        };
+        if let Some(choice) = choice {
             owned_window(child)?;
             choices[usize::from(!choice)].push(child);
         }
     }
+    // Keep the HWND inventory even if the UIA provider fails.
     fs::write(diagnostic, &inventory)?;
-    if !is_overwrite_confirmation_title(&title) {
+    let expected_prompt = if let Some((primary, sidecar, locale)) = final_members {
+        // On Windows Server 2025 the DirectUI body and instruction are not
+        // available through GetWindowTextW. Require the same exact content
+        // from the process-owned accessibility tree instead; never match only
+        // the generic Warning title or the two button labels.
+        let accessible = final_prompt_accessible_text(dialog)?;
+        use std::fmt::Write as _;
+        let _ = writeln!(inventory, "uia_text={accessible:?}");
+        fs::write(diagnostic, &inventory)?;
+        final_prompt_matches(
+            &title,
+            &format!("{text} | {accessible}"),
+            primary,
+            sidecar,
+            locale,
+        )
+    } else {
+        is_overwrite_confirmation_title(&title)
+    };
+    if !expected_prompt {
         return Err(io::Error::other(format!(
-            "unexpected confirmation prompt title: {title}: {text}; no choice injected"
+            "unexpected confirmation prompt: {title}: {text}; no choice injected"
         )));
     }
     if choices.iter().any(|choice| choice.len() != 1) {
         return Err(io::Error::other(
-            "overwrite confirmation did not expose unique enabled Yes and No buttons; no choice injected",
+            "overwrite confirmation did not expose unique enabled approval and refusal buttons; no choice injected",
         ));
     }
     let child = choices[usize::from(!yes)][0];
@@ -445,6 +658,155 @@ fn confirmation_button(dialog: HWND, yes: bool, diagnostic: &Path) -> io::Result
         ));
     }
     Ok(point)
+}
+
+fn final_overwrite_button_choice(
+    class: &str,
+    label: &str,
+    id: i32,
+    locale: Locale,
+) -> Option<bool> {
+    if !class.eq_ignore_ascii_case("Button") {
+        return None;
+    }
+    let label = label.replace('&', "");
+    // DirectUI wraps the TaskDialog buttons and reports ID 0 in the observed
+    // hosted desktop. Accept that only with the exact localized label; any
+    // contradictory nonzero ID remains invalid. The caller also requires a
+    // verified owner, full prompt content and exactly one button per choice.
+    match id {
+        0 | 1 if label.trim() == locale.text(UiText::FinalSaveOverwriteConfirm) => Some(true),
+        0 | 2 if label.trim() == locale.text(UiText::FinalSaveOverwriteCancel) => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn final_save_native_prompt_buttons_require_exact_action_and_id() {
+    for locale in [Locale::English, Locale::SimplifiedChinese] {
+        let approve = locale.text(UiText::FinalSaveOverwriteConfirm);
+        let cancel = locale.text(UiText::FinalSaveOverwriteCancel);
+        assert_eq!(
+            final_overwrite_button_choice("Button", approve, 1, locale),
+            Some(true)
+        );
+        assert_eq!(
+            final_overwrite_button_choice("Button", cancel, 2, locale),
+            Some(false)
+        );
+        assert_eq!(
+            final_overwrite_button_choice("Button", approve, 0, locale),
+            Some(true)
+        );
+        assert_eq!(
+            final_overwrite_button_choice("Button", cancel, 0, locale),
+            Some(false)
+        );
+        assert_eq!(
+            final_overwrite_button_choice("Button", "Other", 0, locale),
+            None
+        );
+        assert_eq!(
+            final_overwrite_button_choice("Button", approve, 2, locale),
+            None
+        );
+        assert_eq!(
+            final_overwrite_button_choice("Button", cancel, 1, locale),
+            None
+        );
+        assert_eq!(
+            final_overwrite_button_choice("Static", approve, 1, locale),
+            None
+        );
+    }
+}
+
+// Canonicalize existing paths or the existing parent of a new file. The
+// acceptance runner must not write outside its isolated session directory.
+fn ensure_isolated_save_target(path: &Path, root: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => ensure_path_within(path, root),
+        Ok(_) => Err(io::Error::other(
+            "isolated save target is not a regular file",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let parent = path
+                .parent()
+                .ok_or_else(|| io::Error::other("save target has no parent"))?;
+            if path.file_name().is_none() {
+                return Err(io::Error::other("save target has no filename"));
+            }
+            ensure_path_within(parent, root)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn confirm_final_overwrite(
+    context: &WorkerContext,
+    report: &mut AcceptanceReport,
+    editor: NativeWindow,
+    primary: &Path,
+    sidecar: Option<&Path>,
+    approved: bool,
+    screenshot: &str,
+) -> io::Result<()> {
+    ensure_isolated_save_target(primary, &context.session_root)?;
+    if let Some(sidecar) = sidecar {
+        ensure_isolated_save_target(sidecar, &context.session_root)?;
+    }
+    let prompt = wait_for_save_permission_dialog(editor.handle, ptr::null_mut(), context.timeout)?;
+    if !owner_chain_contains(prompt.handle, editor.handle) {
+        return Err(io::Error::other(
+            "final save prompt is not owned by the editor",
+        ));
+    }
+    evidence_step(
+        context,
+        report,
+        prompt,
+        "final_save_confirmation",
+        screenshot,
+    )?;
+    let stem = screenshot
+        .strip_suffix(".png")
+        .ok_or_else(|| io::Error::other("invalid evidence name"))?;
+    let point = confirmation_button(
+        prompt.handle,
+        approved,
+        &context.session_root.join(format!("{stem}-controls.txt")),
+        Some((primary, sidecar, context.locale)),
+    )?;
+    inject_mouse_click(prompt.handle, point)?;
+    wait_for_window_gone(prompt.handle, context.timeout, "final save confirmation")?;
+    wait_for_no_visible_save_dialogs(context.timeout, "final save confirmation cleanup")
+}
+
+fn submit_new_chooser_path(context: &WorkerContext, dialog: ProjectSaveDialog) -> io::Result<()> {
+    ensure_isolated_save_target(&dialog.target, &context.session_root)?;
+    if dialog.target.exists() {
+        return Err(io::Error::other(
+            "chooser path must not exist before normalization",
+        ));
+    }
+    guard_foreground(dialog.window.handle)?;
+    owned_window(dialog.edit.handle)?;
+    if unsafe { IsChild(dialog.window.handle, dialog.edit.handle) } == 0 {
+        return Err(io::Error::other(
+            "filename control no longer belongs to Save As",
+        ));
+    }
+    wait_for_window_focus(dialog.window.handle, dialog.edit.handle, context.timeout)?;
+    if window_text(dialog.edit.handle)? != dialog.target.to_string_lossy() {
+        return Err(io::Error::other("filename changed before submission"));
+    }
+    inject_key(dialog.window.handle, VK_RETURN)?;
+    wait_for_window_gone(
+        dialog.window.handle,
+        context.timeout,
+        "normalized Save As path",
+    )
 }
 
 fn confirm_overwrite(
@@ -491,7 +853,7 @@ fn confirm_overwrite(
         .strip_suffix(".png")
         .ok_or_else(|| io::Error::other("invalid evidence name"))?;
     let diagnostic = context.session_root.join(format!("{stem}-controls.txt"));
-    let point = confirmation_button(prompt.handle, yes, &diagnostic)?;
+    let point = confirmation_button(prompt.handle, yes, &diagnostic, None)?;
     inject_mouse_click(prompt.handle, point)?;
     wait_for_window_gone(
         prompt.handle,
@@ -500,6 +862,18 @@ fn confirm_overwrite(
     )?;
     if yes {
         wait_for_window_gone(save.handle, context.timeout, "confirmed project Save")?;
+        // B8 explicitly authorizes the entire normalized pair after the shell's
+        // original-file confirmation. B3 rollback tests must pass both prompts.
+        let sidecar = sidecar(&dialog.target);
+        confirm_final_overwrite(
+            context,
+            report,
+            editor,
+            &dialog.target,
+            Some(&sidecar),
+            true,
+            &format!("{stem}-final.png"),
+        )?;
     } else {
         let retained =
             wait_for_owned_foreground_window(save.handle, context.timeout, "refused overwrite")?;
@@ -511,6 +885,101 @@ fn confirm_overwrite(
         )?;
     }
     wait_for_no_visible_save_dialogs(context.timeout, "project Save dialog cleanup")
+}
+
+// Returning to Selecting may immediately refresh the status bar with the pixel
+// beneath the mouse after a native modal closes. Accept only the exact localized
+// dimensions status or a hover status reconstructed from the original frame.
+// Do not let arbitrary status text (including Save errors) satisfy this gate.
+fn image_refusal_status_matches(locale: Locale, frame: &CaptureFrame, status: &str) -> bool {
+    let width = frame.bounds.width().to_string();
+    let height = frame.bounds.height().to_string();
+    let dimensions = [("width", width.as_str()), ("height", height.as_str())];
+    if status == locale.format_template(UiText::SelectionDimensions, &dimensions) {
+        return true;
+    }
+    let Some((_, hover)) = status.split_once(" | (") else {
+        return false;
+    };
+    let Some((coordinates, _)) = hover.split_once(") ") else {
+        return false;
+    };
+    let Some((x, y)) = coordinates.split_once(", ") else {
+        return false;
+    };
+    let (Ok(x), Ok(y)) = (x.parse::<i32>(), y.parse::<i32>()) else {
+        return false;
+    };
+    let Some(color) = frame.pixel_at(PhysicalPoint { x, y }) else {
+        return false;
+    };
+    status
+        == locale.format_template(
+            UiText::SelectionHoverDetails,
+            &[
+                dimensions[0],
+                dimensions[1],
+                ("x", &x.to_string()),
+                ("y", &y.to_string()),
+                ("color", &color.hex_rgb()),
+            ],
+        )
+}
+
+#[cfg(test)]
+#[test]
+fn final_save_image_refusal_accepts_only_original_selection_or_verified_hover() {
+    let frame = acceptance_capture_frame(2, 1, vec![32, 32, 32, 255, 224, 224, 224, 255]).unwrap();
+    for locale in [Locale::English, Locale::SimplifiedChinese] {
+        let dimensions = locale.format_template(
+            UiText::SelectionDimensions,
+            &[("width", "2"), ("height", "1")],
+        );
+        assert!(image_refusal_status_matches(locale, &frame, &dimensions));
+        let hover = |width: &str, x: &str, color: &str| {
+            locale.format_template(
+                UiText::SelectionHoverDetails,
+                &[
+                    ("width", width),
+                    ("height", "1"),
+                    ("x", x),
+                    ("y", "0"),
+                    ("color", color),
+                ],
+            )
+        };
+        assert!(image_refusal_status_matches(
+            locale,
+            &frame,
+            &hover("2", "0", "#202020")
+        ));
+        assert!(image_refusal_status_matches(
+            locale,
+            &frame,
+            &hover("2", "1", "#E0E0E0")
+        ));
+        assert!(!image_refusal_status_matches(
+            locale,
+            &frame,
+            &hover("2", "0", "#E0E0E0")
+        ));
+        assert!(!image_refusal_status_matches(
+            locale,
+            &frame,
+            &hover("2", "2", "#202020")
+        ));
+        assert!(!image_refusal_status_matches(
+            locale,
+            &frame,
+            &hover("3", "0", "#202020")
+        ));
+        assert!(!image_refusal_status_matches(locale, &frame, "Save failed"));
+        assert!(!image_refusal_status_matches(
+            locale,
+            &frame,
+            "Choose where to save the selection..."
+        ));
+    }
 }
 
 fn same_editor_status(
@@ -634,7 +1103,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         editor,
         controller,
         &target,
-        "project_cancel_dialog",
+        (WorkspaceMoreAction::SaveEditable, "project_cancel_dialog"),
         "02-project-cancel-dialog.png",
     )?;
     inject_key(dialog.window.handle, VK_ESCAPE)?;
@@ -662,7 +1131,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         editor,
         controller,
         &target,
-        "project_refuse_dialog",
+        (WorkspaceMoreAction::SaveEditable, "project_refuse_dialog"),
         "04-project-refuse-dialog.png",
     )?;
     confirm_overwrite(
@@ -690,6 +1159,212 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         "06-project-refused.png",
     )?;
 
+    // The shell sees nonexistent names; only our normalized-path confirmation
+    // protects the existing pair. Refuse both missing and changed suffixes.
+    for (name, tag) in [
+        ("target", "missing-suffix"),
+        ("target.txt", "changed-suffix"),
+    ] {
+        let chosen = directory.join(name);
+        let dialog = open_save_dialog(
+            context,
+            report,
+            editor,
+            controller,
+            &chosen,
+            (
+                WorkspaceMoreAction::SaveEditable,
+                "final_save_project_normalized",
+            ),
+            &format!("b8-project-{tag}-chooser.png"),
+        )?;
+        submit_new_chooser_path(context, dialog)?;
+        let json = sidecar(&target);
+        confirm_final_overwrite(
+            context,
+            report,
+            editor,
+            &target,
+            Some(&json),
+            false,
+            &format!("b8-project-{tag}-refused.png"),
+        )?;
+        same_editor_status(
+            context,
+            editor,
+            &original,
+            "normalized project refusal",
+            |status| status == context.locale.text(UiText::EditableProjectSaveCancelled),
+        )?;
+        unchanged(&directory, &target, &old_png, &old_json)?;
+    }
+
+    // A sidecar alone is not implicit authorization to overwrite it.
+    let orphan_png = directory.join("orphan.png");
+    let orphan_json = sidecar(&orphan_png);
+    fs::write(&orphan_json, &old_json)?;
+    let dialog = open_save_dialog(
+        context,
+        report,
+        editor,
+        controller,
+        &directory.join("orphan.txt"),
+        (
+            WorkspaceMoreAction::SaveEditable,
+            "final_save_orphan_sidecar",
+        ),
+        "b8-orphan-chooser.png",
+    )?;
+    submit_new_chooser_path(context, dialog)?;
+    confirm_final_overwrite(
+        context,
+        report,
+        editor,
+        &orphan_png,
+        Some(&orphan_json),
+        false,
+        "b8-orphan-refused.png",
+    )?;
+    same_editor_status(
+        context,
+        editor,
+        &original,
+        "orphan sidecar refusal",
+        |status| status == context.locale.text(UiText::EditableProjectSaveCancelled),
+    )?;
+    if orphan_png.exists() || fs::read(&orphan_json)? != old_json {
+        return Err(io::Error::other(
+            "orphan sidecar refusal changed project members",
+        ));
+    }
+    fs::remove_file(&orphan_json)?;
+    unchanged(&directory, &target, &old_png, &old_json)?;
+
+    // Image Save enters Exporting; refusal must return to the same editable selection.
+    // Read the actual editor toolbar and use its native client origin.
+    let state = query_capture_state(context, context.timeout)?;
+    if state.more_actions_visible {
+        // Escape closes the More menu before capture cancellation. Verify that
+        // the same editor and selection survived before sending another input.
+        inject_key(editor.handle, VK_ESCAPE)?;
+        wait_for_capture_state(context, "close project More menu", |state| {
+            state.session_state == "selecting"
+                && state.overlay_count == 1
+                && state.operation_generation == original.operation_generation
+                && state.selection == original.selection
+                && state.annotations == original.annotations
+                && !state.more_actions_visible
+        })?;
+    }
+    thread::sleep(context.settle_delay);
+    let state = query_capture_state(context, context.timeout)?;
+    let toolbar = state
+        .action_toolbar_bounds
+        .ok_or_else(|| io::Error::other("editor has no rendered result toolbar"))?;
+    let client = client_bounds_for_window(editor.handle)?;
+    // The acceptance bridge includes the opened image's physical origin.
+    let toolbar = translated_rect(
+        toolbar,
+        client.left - frame.bounds.left,
+        client.top - frame.bounds.top,
+    )?;
+    if state.more_actions_visible
+        || state.annotation_tool_group_visible
+        || !rect_contains_rect(client, toolbar)
+    {
+        return Err(io::Error::other(
+            "image Save toolbar is not ready for input",
+        ));
+    }
+    let save_point =
+        single_row_result_action_point(toolbar, editor.dpi, WorkspaceResultAction::Save)?;
+    let known = visible_common_dialogs()?;
+    inject_settled_mouse_click(editor.handle, save_point, Duration::from_millis(75))?;
+    let save = wait_for_save_dialog(editor.handle, controller.handle, &known, context.timeout)?;
+    let choosing = context.locale.text(UiText::SaveSelectionChoosing);
+    let state = query_capture_state(context, context.timeout)?;
+    if state.session_state != "exporting" || state.status != choosing {
+        return Err(io::Error::other("image Save action was not confirmed"));
+    }
+    let chosen = directory.join("target.txt");
+    let edit = set_project_save_dialog_path(
+        context,
+        save,
+        &chosen,
+        &context.session_root.join("b8-image-controls.txt"),
+    )?;
+    evidence_step(
+        context,
+        report,
+        save,
+        "final_save_image_normalized",
+        "b8-image-chooser.png",
+    )?;
+    submit_new_chooser_path(
+        context,
+        ProjectSaveDialog {
+            window: save,
+            edit,
+            target: chosen,
+        },
+    )?;
+    confirm_final_overwrite(
+        context,
+        report,
+        editor,
+        &target,
+        None,
+        false,
+        "b8-image-refused.png",
+    )?;
+    same_editor_status(
+        context,
+        editor,
+        &original,
+        "normalized image refusal",
+        |status| image_refusal_status_matches(context.locale, &frame, status),
+    )?;
+    unchanged(&directory, &target, &old_png, &old_json)?;
+    evidence_step(
+        context,
+        report,
+        editor,
+        "final_save_image_refusal_unchanged",
+        "b8-image-refusal-unchanged.png",
+    )?;
+
+    // Standalone annotation Save uses a different action and suffix normalization.
+    let dialog = open_save_dialog(
+        context,
+        report,
+        editor,
+        controller,
+        &directory.join("target.txt"),
+        (
+            WorkspaceMoreAction::SaveAnnotations,
+            "final_save_annotations_normalized",
+        ),
+        "b8-annotations-chooser.png",
+    )?;
+    submit_new_chooser_path(context, dialog)?;
+    confirm_final_overwrite(
+        context,
+        report,
+        editor,
+        &sidecar(&target),
+        None,
+        false,
+        "b8-annotations-refused.png",
+    )?;
+    same_editor_status(
+        context,
+        editor,
+        &original,
+        "normalized annotations refusal",
+        |status| status == context.locale.text(UiText::AnnotationSaveCancelled),
+    )?;
+    unchanged(&directory, &target, &old_png, &old_json)?;
+
     let locked = fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -700,7 +1375,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         editor,
         controller,
         &target,
-        "project_locked_dialog",
+        (WorkspaceMoreAction::SaveEditable, "project_locked_dialog"),
         "07-project-locked-dialog.png",
     )?;
     confirm_overwrite(
@@ -741,7 +1416,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         editor,
         controller,
         &target,
-        "project_retry_dialog",
+        (WorkspaceMoreAction::SaveEditable, "project_retry_dialog"),
         "10-project-retry-dialog.png",
     )?;
     confirm_overwrite(
@@ -854,6 +1529,10 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     report.project_save = Some(ProjectSaveReport {
         cancelled_unchanged: true,
         overwrite_refused_unchanged: true,
+        normalized_project_refusals_unchanged: true,
+        orphan_sidecar_refusal_unchanged: true,
+        normalized_image_refusal_unchanged: true,
+        normalized_annotations_refusal_unchanged: true,
         locked_sidecar_unchanged: true,
         same_editor_retry: true,
         saved_pixels,

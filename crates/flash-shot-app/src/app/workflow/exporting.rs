@@ -2,7 +2,78 @@
 
 use super::super::HistoryClearScope;
 use super::*;
-use crate::i18n::Locale;
+use crate::i18n::{Locale, UiText};
+use gpui::{PromptButton, PromptLevel};
+
+/// Authorize only the normalized final destination (and any project sidecar).
+/// Keep the chooser's overlay demotion until this optional confirmation ends.
+/// A stale operation or dismissed prompt never reaches the writer.
+async fn authorize_final_save(
+    this: &WeakEntity<FlashShotApp>,
+    cx: &mut AsyncApp,
+    selected: PathBuf,
+    kind: ExplicitSaveKind,
+    generation: u64,
+    locale: Locale,
+) -> std::io::Result<Option<AuthorizedSaveTarget>> {
+    let target = cx
+        .background_executor()
+        .spawn(async move { ExplicitSaveTarget::resolve(selected, kind) })
+        .await?;
+    let expected_state = match kind {
+        ExplicitSaveKind::Image => CaptureSessionState::Exporting,
+        ExplicitSaveKind::Annotations | ExplicitSaveKind::Project => CaptureSessionState::Selecting,
+    };
+    let owner = cx.update(|cx| {
+        let app = this.upgrade()?;
+        let app = app.read(cx);
+        if app.operation_generation != generation || app.session.state() != expected_state {
+            return None;
+        }
+        app.overlay_windows.first().copied()
+    });
+    let Some(owner) = owner else {
+        return Ok(None);
+    };
+    let confirmed = if target.requires_confirmation() {
+        let detail = target.confirmation_detail(locale);
+        let answers = [
+            PromptButton::cancel(locale.text(UiText::FinalSaveOverwriteCancel)),
+            PromptButton::ok(locale.text(UiText::FinalSaveOverwriteConfirm)),
+        ];
+        let response = cx
+            .update(|cx| {
+                owner.update(cx, |_, window, cx| {
+                    window.prompt(
+                        PromptLevel::Warning,
+                        locale.text(UiText::FinalSaveOverwriteTitle),
+                        Some(&detail),
+                        &answers,
+                        cx,
+                    )
+                })
+            })
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        response.await.ok() == Some(1)
+    } else {
+        true
+    };
+    let current = cx.update(|cx| {
+        this.upgrade().is_some_and(|app| {
+            let app = app.read(cx);
+            app.operation_generation == generation
+                && app.session.state() == expected_state
+                && app
+                    .overlay_windows
+                    .iter()
+                    .any(|window| window.window_id() == owner.window_id())
+        })
+    });
+    if !current {
+        return Ok(None);
+    }
+    Ok(target.authorize(confirmed))
+}
 
 /// Returns an actionable save error while moving an in-flight export back to editable selection.
 ///
@@ -75,15 +146,29 @@ impl FlashShotApp {
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
-                let prompt_result = prompt.await;
-                // The common dialog is gone now; restore z-order before potentially slow file I/O.
-                Self::restore_capture_overlays_after_dialog(&demoted_overlays);
-                let outcome = match prompt_result {
+                let target = match prompt.await {
                     Ok(Ok(Some(path))) => {
-                        let path = export_path(path);
+                        authorize_final_save(
+                            &this,
+                            &mut cx,
+                            path,
+                            ExplicitSaveKind::Image,
+                            generation,
+                            locale,
+                        )
+                        .await
+                    }
+                    Ok(Ok(None)) => Ok(None),
+                    Ok(Err(error)) => Err(std::io::Error::other(error)),
+                    Err(error) => Err(std::io::Error::other(error.to_string())),
+                };
+                Self::restore_capture_overlays_after_dialog(&demoted_overlays);
+                let outcome = match target {
+                    Ok(Some(target)) => {
                         let result = cx
                             .background_executor()
                             .spawn(async move {
+                                let path = target.verified_path()?;
                                 save_annotated_frame_selection(
                                     &frame,
                                     &document,
@@ -101,8 +186,7 @@ impl FlashShotApp {
                             Err(error) => SaveOutcome::Failed(error.to_string()),
                         }
                     }
-                    Ok(Ok(None)) => SaveOutcome::Cancelled,
-                    Ok(Err(error)) => SaveOutcome::Failed(error.to_string()),
+                    Ok(None) => SaveOutcome::Cancelled,
                     Err(error) => SaveOutcome::Failed(error.to_string()),
                 };
                 if let Some(this) = this.upgrade() {
@@ -283,6 +367,7 @@ impl FlashShotApp {
 
     pub(in crate::app) fn save_annotation_document(&mut self, cx: &mut Context<Self>) {
         let locale = self.settings.locale;
+        let generation = self.operation_generation;
         let Some(document) = self.annotation_document.clone() else {
             self.status = locale
                 .text(crate::i18n::UiText::AnnotationDocumentUnavailable)
@@ -311,25 +396,40 @@ impl FlashShotApp {
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
-                let prompt_result = prompt.await;
-                // The common dialog is gone now; restore z-order before potentially slow file I/O.
-                Self::restore_capture_overlays_after_dialog(&demoted_overlays);
-                let result = match prompt_result {
+                let target = match prompt.await {
                     Ok(Ok(Some(path))) => {
-                        let path = annotation_document_path(path);
-                        cx.background_executor()
-                            .spawn(async move {
-                                save_annotation_document(&document, path.clone()).map(|()| path)
-                            })
-                            .await
-                            .map(Some)
+                        authorize_final_save(
+                            &this,
+                            &mut cx,
+                            path,
+                            ExplicitSaveKind::Annotations,
+                            generation,
+                            locale,
+                        )
+                        .await
                     }
                     Ok(Ok(None)) => Ok(None),
                     Ok(Err(error)) => Err(std::io::Error::other(error)),
                     Err(error) => Err(std::io::Error::other(error.to_string())),
                 };
+                Self::restore_capture_overlays_after_dialog(&demoted_overlays);
+                let result = match target {
+                    Ok(Some(target)) => cx
+                        .background_executor()
+                        .spawn(async move {
+                            let path = target.verified_path()?;
+                            save_annotation_document(&document, path.clone()).map(|()| path)
+                        })
+                        .await
+                        .map(Some),
+                    Ok(None) => Ok(None),
+                    Err(error) => Err(error),
+                };
                 if let Some(this) = this.upgrade() {
                     this.update(&mut cx, |this, cx| {
+                        if this.operation_generation != generation {
+                            return;
+                        }
                         this.status = match result {
                             Ok(Some(path)) => {
                                 let path_detail = path.display().to_string();
@@ -359,6 +459,7 @@ impl FlashShotApp {
 
     pub(in crate::app) fn save_editable_project(&mut self, cx: &mut Context<Self>) {
         let locale = self.settings.locale;
+        let generation = self.operation_generation;
         let Some((frame, document)) = self.export_source() else {
             cx.notify();
             return;
@@ -384,26 +485,40 @@ impl FlashShotApp {
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
-                let prompt_result = prompt.await;
-                // The common dialog is gone now; restore z-order before potentially slow file I/O.
-                Self::restore_capture_overlays_after_dialog(&demoted_overlays);
-                let result = match prompt_result {
+                let target = match prompt.await {
                     Ok(Ok(Some(path))) => {
-                        let path = png_path(path);
-                        cx.background_executor()
-                            .spawn(async move {
-                                save_editable_project(&frame, &document, path.clone())
-                                    .map(|()| path)
-                            })
-                            .await
-                            .map(Some)
+                        authorize_final_save(
+                            &this,
+                            &mut cx,
+                            path,
+                            ExplicitSaveKind::Project,
+                            generation,
+                            locale,
+                        )
+                        .await
                     }
                     Ok(Ok(None)) => Ok(None),
                     Ok(Err(error)) => Err(std::io::Error::other(error)),
                     Err(error) => Err(std::io::Error::other(error.to_string())),
                 };
+                Self::restore_capture_overlays_after_dialog(&demoted_overlays);
+                let result = match target {
+                    Ok(Some(target)) => cx
+                        .background_executor()
+                        .spawn(async move {
+                            let path = target.verified_path()?;
+                            save_editable_project(&frame, &document, path.clone()).map(|()| path)
+                        })
+                        .await
+                        .map(Some),
+                    Ok(None) => Ok(None),
+                    Err(error) => Err(error),
+                };
                 if let Some(this) = this.upgrade() {
                     this.update(&mut cx, |this, cx| {
+                        if this.operation_generation != generation {
+                            return;
+                        }
                         this.status = match result {
                             Ok(Some(path)) => {
                                 let image = path.display().to_string();

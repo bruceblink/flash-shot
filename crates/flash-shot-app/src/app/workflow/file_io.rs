@@ -3,6 +3,9 @@
 use super::*;
 
 mod project_save;
+mod save_target;
+
+pub(super) use save_target::{AuthorizedSaveTarget, ExplicitSaveKind, ExplicitSaveTarget};
 
 /// Prepares a selection Copy and commits it only while cancellation has not won the race.
 ///
