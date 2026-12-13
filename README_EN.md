@@ -17,7 +17,7 @@ The current mainline implements native Windows capture, annotation, scrolling ca
 The current `gpui` dependency uses the published `gpui-kit 0.13.0` package, and `gpui_platform` uses `gpui-pre-platform 0.3.16`. See the root `Cargo.toml` for the version configuration.
 
 The source version remains `0.2.1`. Published versions are identified by published GitHub Releases. Post-`v0.2.1` mainline changes appear under Unreleased in [CHANGELOG](CHANGELOG.md), not as a new release.
-B10, B3 and B8 save protection and the GPUI Kit 0.13.0 upgrade have been merged with native Windows acceptance. B9 history retention protection and the known B4 scrolling-stitch row-loss defect remain open; see the [mainline development plan](docs/01-development-plan.md).
+B10, B3 and B8 save protection and the GPUI Kit 0.13.0 upgrade have been merged with native Windows acceptance. B9 history retention protection has passed Windows filesystem and application logic acceptance and is merged. Q1a test isolation and the known B4 scrolling-stitch row-loss defect remain open; see the [mainline development plan](docs/01-development-plan.md).
 
 The repository currently includes:
 
@@ -377,6 +377,7 @@ It still injects no global input and does not write the system clipboard:
 - [Release policy (Chinese)](docs/release-policy.md)
 - [Windows distribution and deployment](docs/windows-distribution.md)
 - [B8 native acceptance record (Chinese)](docs/08-b8-native-acceptance-2026-12-13.md)
+- [B9 native acceptance record (Chinese)](docs/09-b9-native-acceptance-2026-12-13.md)
 
 - [Product requirements (Chinese)](docs/requirements.md)
 - [Development design (Chinese)](docs/architecture.md)

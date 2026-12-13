@@ -17,7 +17,7 @@ Flash Shot 是一款使用 Rust 和 [GPUI](https://www.gpui.rs/) 构建的高性
 当前 `gpui` 使用发布版 `gpui-kit 0.13.0`，`gpui_platform` 使用 `gpui-pre-platform 0.3.16`，版本配置见根目录 `Cargo.toml`。
 
 当前源码版本为 `0.2.1`；正式版本以 GitHub Releases 上的已发布记录为准。自 `v0.2.1` 以来的主线变更记入 [CHANGELOG](CHANGELOG.md) 的 Unreleased 段，不视为已发布内容。
-B10、B3、B8 的保存保护及 GPUI Kit 0.13.0 升级已合并并通过各自的 Windows 验收。B9 历史清理保护与 B4 滚动拼接少行问题仍待处理，见 [主线开发计划](docs/01-development-plan.md)。
+B10、B3、B8 的保存保护及 GPUI Kit 0.13.0 升级已合并并通过各自的 Windows 验收。B9 历史清理保护已通过 Windows 文件系统与应用逻辑验收并合并。Q1a 测试隔离和 B4 滚动拼接少行问题仍待处理，见 [主线开发计划](docs/01-development-plan.md)。
 
 当前已包含：
 
@@ -229,6 +229,7 @@ FFmpeg 能力快照：
 - [CHANGELOG](CHANGELOG.md)
 - [Release 规范](docs/release-policy.md)
 - [B8 原生验收记录](docs/08-b8-native-acceptance-2026-12-13.md)
+- [B9 原生验收记录](docs/09-b9-native-acceptance-2026-12-13.md)
 
 - [产品需求](docs/requirements.md)
 - [开发设计思路](docs/architecture.md)
