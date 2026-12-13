@@ -24,6 +24,16 @@ impl FlashShotApp {
             cx.notify();
             return;
         };
+        if let Err(error) =
+            crate::scroll::validate_scroll_viewport(selection.width(), selection.height())
+        {
+            self.status = locale.format_template(
+                crate::i18n::UiText::ScrollingStartFailed,
+                &[("error", &error.to_string())],
+            );
+            cx.notify();
+            return;
+        }
         let first = match frame.crop(selection) {
             Ok(frame) => frame,
             Err(error) => {
@@ -103,6 +113,15 @@ impl FlashShotApp {
             cx.notify();
             return;
         }
+        if let Err(error) = self
+            .manual_scroll
+            .check_next_viewport(selection.width(), selection.height())
+        {
+            self.status =
+                scroll_frame_append_failure_status(locale, &error, self.manual_scroll.can_finish());
+            cx.notify();
+            return;
+        }
         self.manual_scroll_capture_in_flight = true;
         self.status = locale
             .text(crate::i18n::UiText::ScrollingCapturingNextFrame)
@@ -151,6 +170,15 @@ impl FlashShotApp {
             self.status = locale
                 .text(crate::i18n::UiText::ScrollingFrameCaptureBusy)
                 .to_owned();
+            cx.notify();
+            return;
+        }
+        if let Err(error) = self
+            .manual_scroll
+            .check_next_viewport(selection.width(), selection.height())
+        {
+            self.status =
+                scroll_frame_append_failure_status(locale, &error, self.manual_scroll.can_finish());
             cx.notify();
             return;
         }
@@ -366,8 +394,13 @@ impl FlashShotApp {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
+                        let cancellation = finish.cancellation();
                         let stitched = finish.stitch(Default::default())?;
-                        let preview = render_image_from_capture(&stitched.frame)?;
+                        let preview = crate::app::render_image::render_image_from_capture_checked(
+                            &stitched.frame,
+                            || cancellation.check(),
+                        )?;
+                        cancellation.check()?;
                         Ok::<_, std::io::Error>((stitched, preview))
                     })
                     .await;
@@ -403,14 +436,13 @@ impl FlashShotApp {
         let (stitched, preview) = match result {
             Ok(result) => result,
             Err(error) => {
-                let _ = self.manual_scroll.finish_failed(&error);
-                self.abandon_manual_scroll();
-                self.close_manual_scroll_window(cx);
-                self.return_to_background();
-                let error_detail = error.to_string();
+                // No editor state has been installed. Preserve the accepted frames
+                // for retry or Cancel instead of discarding the scroll session.
+                let _ = self.manual_scroll.retry_finish(&error);
+                self.set_scroll_control_visibility(true, cx);
                 self.status = locale.format_template(
-                    crate::i18n::UiText::ScrollingFinishFailed,
-                    &[("error", &error_detail)],
+                    crate::i18n::UiText::ScrollingFinishRetry,
+                    &[("error", &error.to_string())],
                 );
                 cx.notify();
                 return;
@@ -573,6 +605,16 @@ fn scroll_frame_append_failure_status(
     error: &std::io::Error,
     can_finish: bool,
 ) -> String {
+    if crate::scroll::is_scroll_limit(error) {
+        return locale.format_template(
+            if can_finish {
+                crate::i18n::UiText::ScrollingBudgetFinish
+            } else {
+                crate::i18n::UiText::ScrollingBudgetRetry
+            },
+            &[("error", &error.to_string())],
+        );
+    }
     if error.kind() == std::io::ErrorKind::InvalidData
         && error.to_string() == "scroll frame did not reveal new content"
     {
@@ -641,6 +683,28 @@ mod tests {
             ManualScrollState::Failed,
         ] {
             assert!(!scroll_append_completion_is_current(42, 42, true, state));
+        }
+    }
+
+    #[test]
+    fn b11b_budget_feedback_preserves_finish_and_retry_choices() {
+        let error = crate::scroll::validate_scroll_viewport(16_385, 1).unwrap_err();
+        for locale in [Locale::English, Locale::SimplifiedChinese] {
+            let finish = scroll_frame_append_failure_status(locale, &error, true);
+            let retry = scroll_frame_append_failure_status(locale, &error, false);
+            assert_ne!(finish, retry);
+            assert!(finish.contains(&error.to_string()));
+            assert!(retry.contains(&error.to_string()));
+            match locale {
+                Locale::English => {
+                    assert!(finish.contains("Finish with existing frames or Cancel"));
+                    assert!(retry.contains("select a smaller area"));
+                }
+                Locale::SimplifiedChinese => {
+                    assert!(finish.contains("已有视口完成"));
+                    assert!(retry.contains("缩小选区"));
+                }
+            }
         }
     }
 

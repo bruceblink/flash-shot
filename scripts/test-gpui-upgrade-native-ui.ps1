@@ -67,13 +67,32 @@ try {
         $started = $false
         $stdout = $null
         $stderr = $null
+        $peakWorkingSet = [long]0
+        $memorySamples = 0
         try {
             if (-not $proc.Start()) { throw "Could not start $($case.Name)." }
             $started = $true
             $nativePid = $proc.Id
             $stdout = $proc.StandardOutput.ReadToEndAsync()
             $stderr = $proc.StandardError.ReadToEndAsync()
-            if (-not $proc.WaitForExit(300000)) { throw "$($case.Name) exceeded 300-second bound." }
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            while (-not $proc.WaitForExit(50)) {
+                if ($clock.ElapsedMilliseconds -ge 300000) { throw "$($case.Name) exceeded 300-second bound." }
+                try {
+                    $proc.Refresh()
+                    $peakWorkingSet = [Math]::Max($peakWorkingSet, $proc.PeakWorkingSet64)
+                    $memorySamples++
+                } catch {
+                    # Exit can race a sample. Only tolerate that specific lifecycle.
+                    if (-not $proc.HasExited) { throw }
+                }
+            }
+            @("SAMPLES=$memorySamples","OBSERVED_OS_PEAK_WORKING_SET_BYTES=$peakWorkingSet",
+                "BOUNDARY=live scenario process; final interval before exit may be unobserved; excludes child and GPU memory") |
+                Set-Content -LiteralPath (Join-Path $caseRoot 'process-memory.txt')
+            if ($case.Result -eq 'scroll_roundtrip' -and ($memorySamples -lt 1 -or $peakWorkingSet -le 0)) {
+                throw 'Missing native scroll process memory observation.'
+            }
             if ($proc.ExitCode -ne 0) { throw "$($case.Name) failed: exit $($proc.ExitCode)." }
         } finally {
             try {
@@ -106,6 +125,14 @@ try {
         }
         if ($case.Result -eq 'scroll_roundtrip') {
             $displacement = $result.fixture_offset_after - $result.fixture_offset_before
+            foreach ($field in @('auto_input_to_accepted_ms','finish_input_to_editor_ms')) {
+                $value = $result.$field
+                if ($null -eq $value -or -not [double]::IsFinite([double]$value) -or [double]$value -le 0) {
+                    throw "Missing or invalid native timing: $field"
+                }
+            }
+            Write-Host "RESOURCE: $($case.Name) auto=$($result.auto_input_to_accepted_ms)ms finish=$($result.finish_input_to_editor_ms)ms observed_peak_ws=$peakWorkingSet bytes"
+
             if ($report.schema_version -lt 36 -or
                 $result.wheel_target_window -ne $result.fixture_window.handle -or
                 $result.wheel_target_window -eq 0 -or $result.wheel_count -ne 1 -or
