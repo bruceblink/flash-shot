@@ -1,8 +1,9 @@
-# Same executable as B3 gate, separate processes for capture/Pin/scroll window lifecycle.
+# Same dev-tools executable; separate isolated processes for native UI scenarios.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$EvidenceRoot,
-    [Parameter(Mandatory = $true)][string]$Executable
+    [Parameter(Mandatory = $true)][string]$Executable,
+    [switch]$ScrollCorrectness
 )
 $ErrorActionPreference = 'Stop'
 $EvidenceRoot = [IO.Path]::GetFullPath($EvidenceRoot)
@@ -26,13 +27,22 @@ try {
         "EXE_BYTES=$((Get-Item -LiteralPath $exe).Length)", "USER_INTERACTIVE=$([Environment]::UserInteractive)") |
         Set-Content -LiteralPath (Join-Path $EvidenceRoot 'identity.txt')
 
-    # Each scenario owns a fresh isolated profile and uses existing real-input checks.
-    # No global clipboard opt-in. Require the production runner's final report and cleanup.
-    $cases = @(
-        @{ Name='copy-only'; Workflow='capture_copy_only'; Result='capture_actions'; Extra=@() },
-        @{ Name='pins-coexist'; Workflow='capture_pins_coexist'; Result='pins_coexist'; Extra=@() },
-        @{ Name='scroll-roundtrip'; Workflow='capture_scroll_roundtrip'; Result='scroll_roundtrip'; Extra=@('--scroll-export','cancel') }
-    )
+    # Each scenario owns a fresh isolated profile. B4 alone explicitly opts
+    # into actual clipboard mutation on the disposable hosted desktop.
+    $cases = if ($ScrollCorrectness) {
+        @(
+            @{ Name='scroll-grid-cancel'; Scenario='scroll-roundtrip'; Workflow='capture_scroll_roundtrip'; Result='scroll_roundtrip'; Fixture='color_grid'; Export='cancel'; Extra=@('--scroll-export','cancel') },
+            @{ Name='scroll-sparse-cancel'; Scenario='scroll-roundtrip'; Workflow='capture_scroll_roundtrip'; Result='scroll_roundtrip'; Fixture='sparse_white'; Export='cancel'; Extra=@('--scroll-export','cancel') },
+            @{ Name='scroll-sparse-copy'; Scenario='scroll-roundtrip'; Workflow='capture_scroll_roundtrip'; Result='scroll_roundtrip'; Fixture='sparse_white'; Export='copy'; Extra=@('--scroll-export','copy','--allow-system-clipboard') },
+            @{ Name='scroll-sparse-save'; Scenario='scroll-roundtrip'; Workflow='capture_scroll_roundtrip'; Result='scroll_roundtrip'; Fixture='sparse_white'; Export='save'; Extra=@('--scroll-export','save') }
+        )
+    } else {
+        @(
+            @{ Name='copy-only'; Scenario='copy-only'; Workflow='capture_copy_only'; Result='capture_actions'; Extra=@() },
+            @{ Name='pins-coexist'; Scenario='pins-coexist'; Workflow='capture_pins_coexist'; Result='pins_coexist'; Extra=@() },
+            @{ Name='scroll-roundtrip'; Scenario='scroll-roundtrip'; Workflow='capture_scroll_roundtrip'; Result='scroll_roundtrip'; Fixture='color_grid'; Export='cancel'; Extra=@('--scroll-export','cancel') }
+        )
+    }
     foreach ($case in $cases) {
         $caseRoot = Join-Path $EvidenceRoot $case.Name
         $null = New-Item -ItemType Directory -Path $caseRoot
@@ -44,7 +54,11 @@ try {
         $start.RedirectStandardOutput = $true
         $start.RedirectStandardError = $true
         $start.Environment['FLASH_SHOT_DEV_TOOL'] = 'overlay-interaction-acceptance'
-        foreach ($arg in (@('--allow-input','--capture-scenario',$case.Name,'--locale','en','--theme','dark',
+        $null = $start.Environment.Remove('FLASH_SHOT_B4_SPARSE_FIXTURE')
+        if ($case.Fixture -eq 'sparse_white') {
+            $start.Environment['FLASH_SHOT_B4_SPARSE_FIXTURE'] = '1'
+        }
+        foreach ($arg in (@('--allow-input','--capture-scenario',$case.Scenario,'--locale','en','--theme','dark',
                     '--timeout-ms','30000','--output-dir',$output) + $case.Extra)) {
             $start.ArgumentList.Add($arg)
         }
@@ -90,18 +104,56 @@ try {
             $report.process_id -ne $nativePid -or $null -eq $result) {
             throw "$($case.Name) report failed: $($report.error)"
         }
-        if ($case.Name -eq 'scroll-roundtrip') {
+        if ($case.Result -eq 'scroll_roundtrip') {
+            $displacement = $result.fixture_offset_after - $result.fixture_offset_before
             if ($report.schema_version -lt 36 -or
                 $result.wheel_target_window -ne $result.fixture_window.handle -or
                 $result.wheel_target_window -eq 0 -or $result.wheel_count -ne 1 -or
                 $result.last_wheel_delta -ne -360 -or $result.fixture_offset_before -ne 0 -or
                 $result.fixture_offset_after -ne 288 -or $result.cursor_restored -ne $true -or
+                $result.fixture_kind -ne $case.Fixture -or
                 $result.stitched_height_increased -ne $true -or
                 $result.stitched_frame.width -ne $result.initial_frame.width -or
-                $result.stitched_frame.height -le $result.initial_frame.height -or
+                $result.second_frame.width -ne $result.initial_frame.width -or
+                $result.second_frame.height -ne $result.initial_frame.height -or
+                $result.expected_overlap_rows -ne ($result.initial_frame.height - $displacement) -or
+                $result.expected_overlap_rows -le 0 -or
+                $result.expected_stitched_height -ne ($result.initial_frame.height + $displacement) -or
+                $result.stitched_frame.height -ne $result.expected_stitched_height -or
+                $result.stitched_content.exact_match -ne $true -or
+                $result.stitched_content.source_fingerprint -ne $result.stitched_content.result_fingerprint -or
                 $result.stitched_frame.screenshot -ne 'screenshots/04-scroll-stitched-source.png' -or
-                $result.export.action -ne 'cancel') {
-                throw 'Scroll roundtrip input, stitched-source or Cancel evidence is incomplete.'
+                $result.export.action -ne $case.Export) {
+                throw 'Scroll roundtrip displacement, exact stitched pixels or requested exit evidence is incomplete.'
+            }
+            if ($case.Export -eq 'copy') {
+                if ($result.export.clipboard_sequence_changed -ne $true -or
+                    $result.export.png_format_available -ne $true -or
+                    $result.export.dib_format_available -ne $true -or
+                    $result.export.width -ne $result.stitched_frame.width -or
+                    $result.export.height -ne $result.stitched_frame.height -or
+                    $result.export.png_content.exact_match -ne $true -or
+                    $result.export.dib_content.exact_match -ne $true -or
+                    $result.export.consumer_image_content.exact_match -ne $true -or
+                    $result.export.editor_retained_after_copy -ne $true -or
+                    $result.export.cleanup_after_escape -ne $true) {
+                    throw 'Scroll Copy did not preserve the verified image and editor lifecycle.'
+                }
+            }
+            if ($case.Export -eq 'save') {
+                if ($result.export.width -ne $result.stitched_frame.width -or
+                    $result.export.height -ne $result.stitched_frame.height -or
+                    $result.export.bytes -le 0 -or $result.export.content.exact_match -ne $true) {
+                    throw 'Scroll Save did not preserve the verified image.'
+                }
+            }
+            $manual = $result.manual_scroll_cleanup
+            if ($null -eq $manual -or $manual.state -ne 'idle' -or
+                $manual.frame_count -ne 0 -or $manual.can_finish -ne $false -or
+                $manual.capture_in_flight -ne $false -or $manual.finish_in_flight -ne $false -or
+                $manual.auto_capture_pending -ne $false -or $null -ne $manual.selection -or
+                $manual.more_actions_visible -ne $false -or $manual.annotation_controls_visible -ne $false) {
+                throw 'Scroll session resources were not released.'
             }
             foreach ($name in @('00-scroll-selected.png','01-scroll-initial-frame.png','02-scroll-more.png',
                                 '03-scroll-control-ready.png','03-scroll-second-frame.png',
@@ -114,7 +166,7 @@ try {
         }
         $cleanup = $result.cleanup
         $allowedStates = @('idle')
-        if ($case.Name -eq 'scroll-roundtrip') { $allowedStates += @('completed','cancelled') }
+        if ($case.Result -eq 'scroll_roundtrip') { $allowedStates += @('completed','cancelled') }
         if ($null -eq $cleanup -or $cleanup.session_state -notin $allowedStates -or
             $cleanup.overlay_count -ne 0 -or $cleanup.pinned_count -ne 0 -or
             $cleanup.visible_process_windows -ne 0 -or
@@ -128,7 +180,11 @@ try {
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant() -ne $sha) {
         throw 'Executable changed during validation.'
     }
-    'PASS: capture Copy, Pin coexistence, scroll roundtrip and window cleanup' | Set-Content -LiteralPath $status
+    if ($ScrollCorrectness) {
+        'PASS: exact grid and sparse scroll stitching, Cancel/Copy/Save and cleanup' | Set-Content -LiteralPath $status
+    } else {
+        'PASS: capture Copy, Pin coexistence, scroll roundtrip and window cleanup' | Set-Content -LiteralPath $status
+    }
 } catch {
     ("FAILED: " + $_.Exception.Message) | Set-Content -LiteralPath $status
     throw

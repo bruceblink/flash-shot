@@ -100,8 +100,11 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             io::Error::other("scroll roundtrip did not expose the initial selection frame")
         })?;
     validate_scroll_fixture_frame(&initial_frame, fixture.target_bounds, 0)?;
-    let initial_frame_report =
-        save_scroll_frame_report(context, "01-scroll-initial-frame.png", initial_frame)?;
+    let initial_frame_report = save_scroll_frame_report(
+        context,
+        "01-scroll-initial-frame.png",
+        initial_frame.clone(),
+    )?;
     lower_scroll_fixture(fixture.target)?;
     focus_owned_window(overlay, context.timeout)?;
     raise_owned_window_above_topmost(overlay)?;
@@ -344,6 +347,52 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             "auto scroll completed but the fixture viewport did not change",
         ));
     }
+    let second_frame =
+        CaptureFrame::open_png(context.session_root.join(&second_frame_report.screenshot))?;
+    let displacement = u32::try_from(offset_after - offset_before)
+        .map_err(|_| io::Error::other("fixture did not move forward"))?;
+    let expected_overlap_rows = initial_frame
+        .height
+        .checked_sub(displacement)
+        .filter(|rows| *rows > 0 && *rows < second_frame.height)
+        .ok_or_else(|| {
+            io::Error::other("fixture displacement does not prove an overlapping pair")
+        })?;
+    let expected_stitched_height = initial_frame
+        .height
+        .checked_add(displacement)
+        .ok_or_else(|| io::Error::other("fixture expected height overflow"))?;
+    if initial_frame.width != second_frame.width || initial_frame.height != second_frame.height {
+        return Err(io::Error::other("fixture source dimensions differ"));
+    }
+    let row_bytes = initial_frame.width as usize * 4;
+    let expected_pixels: Vec<u8> = initial_frame
+        .pixels
+        .chunks_exact(initial_frame.stride)
+        .chain(
+            second_frame
+                .pixels
+                .chunks_exact(second_frame.stride)
+                .skip(expected_overlap_rows as usize),
+        )
+        .flat_map(|row| row[..row_bytes].iter().copied())
+        .collect();
+    let expected_source = CaptureFrame {
+        bounds: PhysicalRect {
+            left: 0,
+            top: 0,
+            right: initial_frame.width as i32,
+            bottom: expected_stitched_height as i32,
+        },
+        width: initial_frame.width,
+        height: expected_stitched_height,
+        stride: row_bytes,
+        format: PixelFormat::Bgra8,
+        pixels: Arc::from(expected_pixels),
+        capture_duration: Duration::ZERO,
+        cpu_copy_count: 1,
+    };
+    expected_source.validate()?;
     lower_scroll_fixture(fixture.target)?;
 
     focus_owned_window(scroll_control, context.timeout)?;
@@ -391,11 +440,12 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     let stitched_selection = finished
         .selection
         .ok_or_else(|| io::Error::other("finished scrolling selection disappeared"))?;
-    if stitched_selection.height() <= initial_selection.height() {
+    if stitched_selection.height() != expected_stitched_height {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "stitched selection {stitched_selection:?} did not grow beyond viewport {initial_selection:?}"
+                "stitched selection height {} != independently expected {expected_stitched_height} (displacement {displacement})",
+                stitched_selection.height()
             ),
         ));
     }
@@ -433,6 +483,11 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             ),
         ));
     }
+    let stitched_content = validate_same_pixel_content(
+        &expected_source,
+        &stitched_source,
+        "stitched source against actual viewports and fixture displacement",
+    )?;
     // Archive the actual stitched source before the selected exit. The native editor
     // may be smaller than the generic selection-gesture floor, but Cancel only uses Escape.
     let stitched_frame = save_scroll_frame_report(
@@ -495,6 +550,14 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         finish_status: finished.status,
         stitched_selection,
         stitched_height_increased: stitched_selection.height() > initial_selection.height(),
+        fixture_kind: if sparse_scroll_fixture_enabled() {
+            "sparse_white"
+        } else {
+            "color_grid"
+        },
+        expected_overlap_rows,
+        expected_stitched_height,
+        stitched_content,
         stitched_editor: stitched_overlay.report(),
         stitched_frame,
         export,
