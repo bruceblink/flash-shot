@@ -72,6 +72,7 @@ jobs:
         env:
           FLASH_SHOT_Q1B_BUILD_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/q1b-') }}
           FLASH_SHOT_Q1A_NONINTERACTIVE_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/q1a-') }}
+          FLASH_SHOT_B4_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/b4-') }}
           FLASH_SHOT_B8_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/b8-') }}
           FLASH_SHOT_B3_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/b3-') }}
           FLASH_SHOT_GPUI_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/gpui-') }}

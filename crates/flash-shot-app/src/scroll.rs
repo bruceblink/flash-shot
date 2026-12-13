@@ -12,7 +12,9 @@ use crate::{
 pub struct OverlapOptions {
     /// Minimum number of shared rows that proves two frames belong together.
     pub minimum_rows: u32,
-    /// Allowed average absolute channel difference per pixel byte in shared rows.
+    /// Allowed absolute difference per visible channel byte in shared rows.
+    /// The legacy field name is retained; the local bound also bounds the mean.
+    /// A whole-frame average alone can hide mismatched sparse content.
     pub max_mean_abs_difference: u8,
 }
 
@@ -199,29 +201,105 @@ impl ManualScrollCapture {
     }
 }
 
-/// Finds the largest suffix/prefix overlap between two vertically adjacent frames.
+/// Finds a unique, informative suffix/prefix alignment between adjacent viewports.
+///
+/// Matching every visible byte within the tolerance prevents a small amount of
+/// displaced text from being hidden by a large uniform background. A reliable
+/// overlap must also contain vertical variation above the noise bound. If two
+/// different displacements satisfy those conditions, choosing either would risk
+/// silently removing or duplicating rows, so the caller must retry.
 pub fn detect_vertical_overlap(
     upper: &CaptureFrame,
     lower: &CaptureFrame,
     options: OverlapOptions,
 ) -> io::Result<u32> {
     validate_pair(upper, lower, options)?;
+    let tolerance = options.max_mean_abs_difference;
     if same_visible_pixels(upper, lower) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "scroll frame did not reveal new content",
         ));
     }
-    let maximum = upper.height.min(lower.height);
-    for rows in (options.minimum_rows..=maximum).rev() {
-        if mean_difference(upper, lower, rows)? <= options.max_mean_abs_difference {
-            return Ok(rows);
-        }
+    // A nearly unchanged viewport is not evidence of positive movement.
+    // Unlike the exact unchanged case, do not claim the end of the page.
+    if upper.height == lower.height && overlap_matches(upper, lower, upper.height, tolerance) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "scroll displacement is indistinguishable from zero",
+        ));
     }
-    Err(io::Error::new(
+    let Some(upper_signal) = minimum_informative_rows(upper, true, tolerance) else {
+        return Err(no_reliable_overlap());
+    };
+    let Some(lower_signal) = minimum_informative_rows(lower, false, tolerance) else {
+        return Err(no_reliable_overlap());
+    };
+    let minimum = options.minimum_rows.max(upper_signal).max(lower_signal);
+    // Require positive movement and at least one new row.
+    let maximum = upper.height.min(lower.height) - 1;
+    let mut matched = None;
+    for rows in minimum..=maximum {
+        if !overlap_matches(upper, lower, rows, tolerance) {
+            continue;
+        }
+        if matched.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "ambiguous vertical overlap; multiple scroll displacements match",
+            ));
+        }
+        matched = Some(rows);
+    }
+    matched.ok_or_else(no_reliable_overlap)
+}
+
+fn no_reliable_overlap() -> io::Error {
+    io::Error::new(
         io::ErrorKind::InvalidData,
         "no reliable vertical overlap found",
-    ))
+    )
+}
+
+/// Finds the shortest suffix or prefix that contains observable vertical signal.
+/// Differences no greater than twice the per-channel noise bound are not enough
+/// to distinguish two row contents. Ignore any stride padding.
+fn minimum_informative_rows(frame: &CaptureFrame, suffix: bool, tolerance: u8) -> Option<u32> {
+    let row_bytes = frame.width as usize * 4;
+    let row_at = |index: u32| {
+        let start = index as usize * frame.stride;
+        &frame.pixels[start..start + row_bytes]
+    };
+    let boundary = row_at(if suffix { frame.height - 1 } else { 0 });
+    let signal_floor = u16::from(tolerance) * 2;
+    (1..frame.height)
+        .find(|&distance| {
+            let index = if suffix {
+                frame.height - 1 - distance
+            } else {
+                distance
+            };
+            row_at(index)
+                .iter()
+                .zip(boundary)
+                .any(|(&a, &b)| u16::from(a.abs_diff(b)) > signal_floor)
+        })
+        .map(|distance| distance + 1)
+}
+
+/// Tests the actual visible bytes, short-circuiting on a displaced feature.
+/// No frame allocation, resampling, or discarded-pixel approximation.
+fn overlap_matches(upper: &CaptureFrame, lower: &CaptureFrame, rows: u32, tolerance: u8) -> bool {
+    let row_bytes = upper.width as usize * 4;
+    let upper_start = (upper.height - rows) as usize * upper.stride;
+    upper.pixels[upper_start..]
+        .chunks_exact(upper.stride)
+        .zip(lower.pixels.chunks_exact(lower.stride))
+        .all(|(a, b)| {
+            let a = &a[..row_bytes];
+            let b = &b[..row_bytes];
+            a == b || (tolerance != 0 && a.iter().zip(b).all(|(&x, &y)| x.abs_diff(y) <= tolerance))
+        })
 }
 
 /// Detects an unchanged viewport so a capture without user movement can be retried safely.
@@ -334,27 +412,6 @@ fn validate_pair(
     Ok(())
 }
 
-fn mean_difference(upper: &CaptureFrame, lower: &CaptureFrame, rows: u32) -> io::Result<u8> {
-    let row_bytes = upper.width as usize * 4;
-    let upper_start = (upper.height - rows) as usize * upper.stride;
-    let lower_end = rows as usize * lower.stride;
-    let mut difference = 0_u64;
-    let mut bytes = 0_u64;
-    for (upper_row, lower_row) in upper.pixels[upper_start..]
-        .chunks_exact(upper.stride)
-        .take(rows as usize)
-        .zip(lower.pixels[..lower_end].chunks_exact(lower.stride))
-    {
-        for (upper, lower) in upper_row[..row_bytes].iter().zip(&lower_row[..row_bytes]) {
-            difference += u64::from(upper.abs_diff(*lower));
-            bytes += 1;
-        }
-    }
-    let mean = difference.div_ceil(bytes.max(1));
-    u8::try_from(mean)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "difference overflow"))
-}
-
 fn frame_rows(frame: &CaptureFrame, start_row: u32) -> io::Result<Vec<u8>> {
     let row_bytes = frame.width as usize * 4;
     let mut output = Vec::with_capacity((frame.height - start_row) as usize * row_bytes);
@@ -418,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_the_largest_vertical_overlap() {
+    fn detects_the_unique_vertical_overlap() {
         assert_eq!(
             detect_vertical_overlap(&frame(0..10), &frame(6..16), options()).unwrap(),
             4
@@ -631,3 +688,7 @@ mod tests {
         [value as u8, (value >> 8) as u8, (value >> 16) as u8, 255]
     }
 }
+
+#[cfg(test)]
+#[path = "scroll/b4_tests.rs"]
+mod b4_tests;

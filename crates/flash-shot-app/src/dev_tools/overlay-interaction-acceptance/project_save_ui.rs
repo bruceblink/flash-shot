@@ -865,6 +865,38 @@ fn submit_new_chooser_path(context: &WorkerContext, dialog: ProjectSaveDialog) -
     )
 }
 
+/// Shared guarded filename entry for an isolated, new PNG export. This uses
+/// the B8 filename-control inventory and verifies the exact typed path again
+/// immediately before submission.
+pub(super) fn submit_isolated_new_png(
+    context: &WorkerContext,
+    window: NativeWindow,
+    target: &Path,
+    diagnostic: &Path,
+) -> io::Result<()> {
+    ensure_isolated_save_target(target, &context.session_root)?;
+    if target.exists() || target.extension().and_then(|value| value.to_str()) != Some("png") {
+        return Err(io::Error::other(
+            "new PNG export requires an absent isolated .png path",
+        ));
+    }
+    let edit = set_project_save_dialog_path(
+        context,
+        window,
+        target,
+        diagnostic,
+        SaveFilenameKind::GeneratedPng,
+    )?;
+    submit_new_chooser_path(
+        context,
+        ProjectSaveDialog {
+            window,
+            edit,
+            target: target.to_owned(),
+        },
+    )
+}
+
 fn confirm_overwrite(
     context: &WorkerContext,
     report: &mut AcceptanceReport,

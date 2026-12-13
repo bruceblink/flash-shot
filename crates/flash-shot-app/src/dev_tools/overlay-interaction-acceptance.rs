@@ -3024,6 +3024,10 @@ struct ScrollRoundtripReport {
     finish_status: String,
     stitched_selection: PhysicalRect,
     stitched_height_increased: bool,
+    fixture_kind: &'static str,
+    expected_overlap_rows: u32,
+    expected_stitched_height: u32,
+    stitched_content: ExactPixelMatchReport,
     stitched_editor: WindowReport,
     stitched_frame: ScrollFrameReport,
     export: ScrollExportReport,
@@ -4329,15 +4333,37 @@ fn paint_scroll_fixture_window(window: HWND) {
         let offset = SCROLL_FIXTURE_OFFSET.load(Ordering::Acquire);
         let row_count = (client.bottom - client.top + ROW_HEIGHT - 1) / ROW_HEIGHT;
         let column_count = (client.right - client.left + COLUMN_WIDTH - 1) / COLUMN_WIDTH;
+        let sparse = sparse_scroll_fixture_enabled();
+        if sparse {
+            let brush = unsafe { CreateSolidBrush(0x00ff_ffff) };
+            if !brush.is_null() {
+                unsafe {
+                    FillRect(device, &client, brush);
+                    DeleteObject(brush);
+                }
+            }
+        }
         for row in 0..row_count {
             let content_row = (row * ROW_HEIGHT + offset).div_euclid(ROW_HEIGHT);
             for column in 0..column_count {
-                let cell = RECT {
+                let mut cell = RECT {
                     left: client.left + column * COLUMN_WIDTH,
                     top: client.top + row * ROW_HEIGHT,
                     right: (client.left + (column + 1) * COLUMN_WIDTH).min(client.right),
                     bottom: (client.top + (row + 1) * ROW_HEIGHT).min(client.bottom),
                 };
+                if sparse {
+                    if !scroll_fixture_sparse_marker(content_row, column) {
+                        continue;
+                    }
+                    cell.right = cell.right.min(cell.left + 96);
+                    cell.bottom = cell.bottom.min(cell.top + 28);
+                    cell.left += 8;
+                    cell.top += 20;
+                    if cell.left >= cell.right || cell.top >= cell.bottom {
+                        continue;
+                    }
+                }
                 let brush = unsafe { CreateSolidBrush(scroll_fixture_color(content_row, column)) };
                 if !brush.is_null() {
                     unsafe {
@@ -4349,6 +4375,16 @@ fn paint_scroll_fixture_window(window: HWND) {
         }
     }
     unsafe { EndPaint(window, &paint) };
+}
+
+#[cfg(windows)]
+fn sparse_scroll_fixture_enabled() -> bool {
+    std::env::var("FLASH_SHOT_B4_SPARSE_FIXTURE").as_deref() == Ok("1")
+}
+
+#[cfg(windows)]
+fn scroll_fixture_sparse_marker(row: i32, column: i32) -> bool {
+    column == row.rem_euclid(4) + 1
 }
 
 #[cfg(windows)]
@@ -8215,18 +8251,83 @@ fn execute_scroll_export(
             Ok(ScrollExportReport::Cancel)
         }
         ScrollExportOption::Copy => {
-            let plan =
-                interaction_plan_for_capture_selection(overlay.handle, source.bounds, selection)?;
-            execute_scroll_copy_export(context, report, overlay, plan, selection, source)
+            let point = stitched_result_action_point(
+                context,
+                overlay,
+                selection,
+                source,
+                WorkspaceResultAction::Copy,
+            )?;
+            execute_scroll_copy_export(context, report, overlay, point, selection, source)
         }
         ScrollExportOption::Save => {
-            let plan =
-                interaction_plan_for_capture_selection(overlay.handle, source.bounds, selection)?;
+            let point = stitched_result_action_point(
+                context,
+                overlay,
+                selection,
+                source,
+                WorkspaceResultAction::Save,
+            )?;
             execute_scroll_save_export(
-                context, controller, report, overlay, plan, selection, source,
+                context, controller, report, overlay, point, selection, source,
             )
         }
     }
+}
+
+#[cfg(windows)]
+/// The image editor's acceptance bridge reports its source origin, not the
+/// full desktop origin. Validate the measured toolbar and target HWND before
+/// clicking a compact stitched editor.
+fn stitched_result_action_point(
+    context: &WorkerContext,
+    overlay: NativeWindow,
+    selection: PhysicalRect,
+    source: &CaptureFrame,
+    action: WorkspaceResultAction,
+) -> io::Result<PhysicalPoint> {
+    guard_foreground(overlay.handle)?;
+    let state = query_capture_state(context, context.timeout)?;
+    let reported = state
+        .action_toolbar_bounds
+        .ok_or_else(|| io::Error::other("stitched editor has no rendered result toolbar"))?;
+    let client = client_bounds_for_window(overlay.handle)?;
+    let toolbar = translated_rect(
+        reported,
+        client.left - source.bounds.left,
+        client.top - source.bounds.top,
+    )?;
+    if state.session_state != "selecting"
+        || state.selection != Some(selection)
+        || state.overlay_count != 1
+        || state.more_actions_visible
+        || state.annotation_tool_group_visible
+        || !rect_contains_rect(client, toolbar)
+    {
+        return Err(io::Error::other(format!(
+            "stitched editor toolbar is not ready: {state:?}, toolbar={toolbar:?}, client={client:?}"
+        )));
+    }
+    let point = single_row_result_action_point(toolbar, overlay.dpi, action)?;
+    let hit = unsafe {
+        WindowFromPoint(POINT {
+            x: point.x,
+            y: point.y,
+        })
+    };
+    if hit != overlay.handle && unsafe { IsChild(overlay.handle, hit) } == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "stitched result button is not owned by its editor",
+        ));
+    }
+    fs::write(
+        context.session_root.join("scroll-export-toolbar.txt"),
+        format!(
+            "action={action:?}\nreported={reported:?}\nclient={client:?}\ntoolbar={toolbar:?}\npoint={point:?}\n"
+        ),
+    )?;
+    Ok(point)
 }
 
 #[cfg(windows)]
@@ -8235,7 +8336,7 @@ fn execute_scroll_copy_export(
     context: &WorkerContext,
     report: &mut AcceptanceReport,
     overlay: NativeWindow,
-    plan: InteractionPlan,
+    point: PhysicalPoint,
     selection: PhysicalRect,
     source: &CaptureFrame,
 ) -> io::Result<ScrollExportReport> {
@@ -8267,7 +8368,7 @@ fn execute_scroll_copy_export(
     let (foreground, copy_started_qpc) = inject_copy_trigger_with_ack(
         context,
         overlay,
-        plan.copy,
+        point,
         selection,
         clipboard_sequence_before,
     )?;
@@ -8700,7 +8801,7 @@ fn execute_scroll_save_export(
     controller: NativeWindow,
     report: &mut AcceptanceReport,
     overlay: NativeWindow,
-    plan: InteractionPlan,
+    point: PhysicalPoint,
     selection: PhysicalRect,
     source: &CaptureFrame,
 ) -> io::Result<ScrollExportReport> {
@@ -8718,7 +8819,7 @@ fn execute_scroll_save_export(
     }
 
     let dialogs_before_save = visible_common_dialogs()?;
-    let foreground = inject_mouse_click(overlay.handle, plan.save)?;
+    let foreground = inject_settled_mouse_click(overlay.handle, point, Duration::from_millis(75))?;
     record_step(
         report,
         &context.report_path,
@@ -8742,25 +8843,41 @@ fn execute_scroll_save_export(
         Some(&dialog_evidence),
     )?;
 
-    set_save_dialog_path(&dialog, &target, context.timeout)?;
-    let path_evidence = capture_evidence(context, "06-scroll-save-path.png", dialog)?;
-    record_step(
-        report,
-        &context.report_path,
-        "scroll_roundtrip_save_path",
+    let state = query_capture_state(context, context.timeout)?;
+    if state.session_state != "exporting"
+        || state.selection != Some(selection)
+        || state.status != context.locale.text(UiText::SaveSelectionChoosing)
+    {
+        return Err(io::Error::other(
+            "scroll Save action did not enter the expected chooser state",
+        ));
+    }
+    project_save_ui::submit_isolated_new_png(
+        context,
         dialog,
-        Some(&path_evidence),
+        &target,
+        &context
+            .session_root
+            .join("scroll-save-filename-controls.txt"),
     )?;
-    inject_key(dialog.handle, VK_RETURN)?;
-    wait_for_window_gone(dialog.handle, context.timeout, "scroll Save confirmation")?;
     wait_for_no_visible_save_dialogs(context.timeout, "scroll Save confirmation")?;
     wait_for_window_gone(overlay.handle, context.timeout, "scroll Save completion")?;
+    let saved_status = context.locale.format_template(
+        UiText::SaveCompleted,
+        &[
+            (
+                "source",
+                HistorySource::Scrolling.localized_label(context.locale),
+            ),
+            ("path", &target.display().to_string()),
+        ],
+    );
     wait_for_capture_state(context, "scroll Save completion", |state| {
         state.session_state == "completed"
             && state.selection == Some(selection)
             && state.overlay_count == 0
             && state.capture_preflight_ready
-            && state.status.starts_with("Scrolling screenshot saved to ")
+            && state.status == saved_status
     })?;
     let (saved, bytes) = wait_for_saved_png(&target, context.timeout)?;
     validate_frame_dimensions(&saved, selection, "saved scroll PNG")?;
@@ -11904,6 +12021,7 @@ fn validate_scroll_fixture_frame(
     // Larger differences indicate that another window or control contributed the pixel.
     const GDI_CHANNEL_TOLERANCE: u8 = 2;
     frame.validate()?;
+    let sparse = sparse_scroll_fixture_enabled();
     if frame.format != PixelFormat::Bgra8 || !rect_contains_rect(fixture_bounds, frame.bounds) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -11923,7 +12041,15 @@ fn validate_scroll_fixture_frame(
             let screen_x = frame.bounds.left.saturating_add(x as i32);
             let fixture_x = screen_x.saturating_sub(fixture_bounds.left);
             let column = fixture_x.div_euclid(COLUMN_WIDTH);
-            let color = scroll_fixture_color(content_row, column);
+            let color = if sparse
+                && !(scroll_fixture_sparse_marker(content_row, column)
+                    && (8..96).contains(&fixture_x.rem_euclid(COLUMN_WIDTH))
+                    && (20..28).contains(&fixture_y.rem_euclid(ROW_HEIGHT)))
+            {
+                0x00ff_ffff
+            } else {
+                scroll_fixture_color(content_row, column)
+            };
             let expected = [
                 ((color >> 16) & 0xff) as u8,
                 ((color >> 8) & 0xff) as u8,

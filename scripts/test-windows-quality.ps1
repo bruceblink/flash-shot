@@ -63,6 +63,10 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'history::b9_tests::history_b9_windows_direct_limit_retains_locked_entry_and_previous_limit'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'history::b9_tests::history_b9_windows_direct_remove_retains_locked_entry_for_retry'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'app::workflow::exporting::tests::history_b9_all_save_sources_keep_success_and_report_retention_warning'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b4_tests::b4_sparse_white_page_preserves_both_black_rows'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b4_tests::b4_historical_native_fixture_preserves_all_668_rows'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b4_tests::b4_repeating_pattern_has_multiple_informative_alignments'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b4_tests::b4_rejected_frame_preserves_session_and_allows_retry'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.
@@ -96,7 +100,7 @@ try {
       Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll::tests::scroll_wheel_delta_rejects_overflow_and_preserves_direction'
       Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll::tests::wheel_message_preserves_signed_delta_and_screen_coordinates'
     }
-    if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B8_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
+    if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B8_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B4_UI_REQUIRED -eq 'true') {
       $uiEvidence = Join-Path $evidence 'b3-native-ui'
       New-Item -ItemType Directory -Path $uiEvidence -Force | Out-Null
       $sessionId = (Get-Process -Id $PID).SessionId
@@ -112,7 +116,12 @@ try {
       if ($LASTEXITCODE -ne 0) { throw 'Cannot determine the Release target directory.' }
       $targetDirectory = ($metadata | ConvertFrom-Json).target_directory
       $exe = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\flash-shot.exe'
-      & .\scripts\test-b3-native-ui.ps1 -EvidenceRoot $uiEvidence -Executable $exe
+      if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B8_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
+        & .\scripts\test-b3-native-ui.ps1 -EvidenceRoot $uiEvidence -Executable $exe
+      }
+      if ($env:FLASH_SHOT_B4_UI_REQUIRED -eq 'true') {
+        & .\scripts\test-gpui-upgrade-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'b4-native-ui') -Executable $exe -ScrollCorrectness
+      }
       if ($env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
         & .\scripts\test-gpui-upgrade-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'gpui-native-ui') -Executable $exe
       }
