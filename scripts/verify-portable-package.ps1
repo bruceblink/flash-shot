@@ -18,7 +18,7 @@ function Read-Checksum([string]$Path, [string]$ExpectedName) {
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$metadata = & cargo metadata --no-deps --format-version 1 --manifest-path (Join-Path $root "Cargo.toml") | ConvertFrom-Json
+$metadata = & cargo metadata --locked --no-deps --format-version 1 --manifest-path (Join-Path $root "Cargo.toml") | ConvertFrom-Json
 $package = $metadata.packages | Where-Object { $_.name -eq "flash-shot" } | Select-Object -First 1
 if ($null -eq $package) {
     throw "Cargo metadata did not contain the flash-shot package."

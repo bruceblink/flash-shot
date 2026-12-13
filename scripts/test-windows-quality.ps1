@@ -1,0 +1,128 @@
+# Shared Windows quality gate. Both CI and Release execute this exact script.
+param(
+    [Parameter(Mandatory = $true)][string]$EvidenceRoot,
+    [switch]$BuildRelease
+)
+
+$root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Push-Location $root
+try {
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $evidence = [IO.Path]::GetFullPath($EvidenceRoot)
+    New-Item -ItemType Directory -Force -Path $evidence | Out-Null
+    function Invoke-CheckedCargo {
+      param([string]$Name, [string[]]$CargoArgs)
+      $log = Join-Path $evidence "$Name.log"
+      & cargo @CargoArgs 2>&1 | Tee-Object -FilePath $log
+      $code = $LASTEXITCODE
+      "EXIT=$code" | Add-Content -LiteralPath $log
+      if ($code -ne 0) { throw "$Name failed: $code" }
+    }
+    function Assert-ExecutedTest {
+      param([string]$LogName, [string]$TestName)
+      $log = Get-Content -Raw -LiteralPath (Join-Path $evidence "$LogName.log")
+      $pattern = '(?m)^test .*' + [regex]::Escape($TestName) + ' \.\.\. ok\s*$'
+      if ($log -notmatch $pattern) {
+        throw "Required native regression was not executed successfully: $TestName"
+      }
+    }
+    . (Join-Path $PSScriptRoot "windows-build-environment.ps1")
+    Initialize-FlashShotWindowsBuild
+    $compiler = & rustc -Vv
+    if ($LASTEXITCODE -ne 0) { throw "Cannot query Rust compiler." }
+    $compiler | Tee-Object -FilePath (Join-Path $evidence "rustc.txt")
+    $link = (Get-Command link.exe -ErrorAction Stop).Source
+    $cl = (Get-Command cl.exe -ErrorAction Stop).Source
+    $cmake = (Get-Command cmake.exe -ErrorAction Stop).Source
+    $head = (& git rev-parse HEAD | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve checked-out SHA.' }
+    $tree = (& git rev-parse 'HEAD^{tree}' | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve checked-out tree.' }
+    @("SHA=$head", "TREE=$tree", "OS=$([Environment]::OSVersion.VersionString)", "CL=$cl", "LINK=$link", "CMAKE=$cmake", "SDK=$env:WindowsSdkDir", "SDK_VERSION=$env:WindowsSDKVersion") + $compiler |
+      Tee-Object -FilePath (Join-Path $evidence 'environment.txt')
+    Invoke-CheckedCargo -Name 'fmt' -CargoArgs @('fmt','--all','--','--check')
+    Invoke-CheckedCargo -Name 'check' -CargoArgs @('check','--workspace','--all-targets','--all-features','--locked','--target','x86_64-pc-windows-msvc')
+    Invoke-CheckedCargo -Name 'clippy' -CargoArgs @('clippy','--workspace','--all-targets','--all-features','--locked','--target','x86_64-pc-windows-msvc','--','-D','warnings')
+    Invoke-CheckedCargo -Name 'domain-image-tests' -CargoArgs @('test','--locked','-p','flash-shot-domain','-p','flash-shot-image','--all-features','--target','x86_64-pc-windows-msvc')
+    foreach ($filter in @('annotation_document','quick_save','editable_project','open_image_project','annotation_project','final_save_','history_b9_')) {
+      Invoke-CheckedCargo -Name "app-$filter" -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc',$filter)
+    }
+    Assert-ExecutedTest -LogName 'domain-image-tests' -TestName 'windows_destination_without_delete_sharing_is_preserved_and_retryable'
+    Assert-ExecutedTest -LogName 'domain-image-tests' -TestName 'windows_image_exports_preserve_locked_destination_and_retry'
+    Assert-ExecutedTest -LogName 'app-annotation_document' -TestName 'annotation_document_save_preserves_locked_destination_and_retry'
+    Assert-ExecutedTest -LogName 'app-editable_project' -TestName 'editable_project_windows_locked_sidecar_restores_png_and_retries'
+    Assert-ExecutedTest -LogName 'app-final_save_' -TestName 'final_save_project_requires_group_consent_for_pair_and_orphan_sidecar'
+    Assert-ExecutedTest -LogName 'app-final_save_' -TestName 'final_save_rechecks_members_after_authorization'
+    Assert-ExecutedTest -LogName 'app-history_b9_' -TestName 'history_b9_windows_locked_retention_preserves_files_and_retries'
+    Assert-ExecutedTest -LogName 'app-history_b9_' -TestName 'history_b9_windows_locked_cleanup_index_preserves_committed_registration'
+    Assert-ExecutedTest -LogName 'app-history_b9_' -TestName 'history_b9_windows_direct_limit_retains_locked_entry_and_previous_limit'
+    Assert-ExecutedTest -LogName 'app-history_b9_' -TestName 'history_b9_windows_direct_remove_retains_locked_entry_for_retry'
+    Assert-ExecutedTest -LogName 'app-history_b9_' -TestName 'history_b9_all_save_sources_keep_success_and_report_retention_warning'
+    # Ordinary tests must not inherit native desktop authorization.
+    Remove-Item Env:FLASH_SHOT_ALLOW_NATIVE_DESKTOP_TESTS -ErrorAction SilentlyContinue
+    Invoke-CheckedCargo -Name 'workspace-tests' -CargoArgs @('test','--workspace','--locked','--target','x86_64-pc-windows-msvc')
+    Invoke-CheckedCargo -Name 'workspace-all-features-tests' -CargoArgs @('test','--workspace','--all-features','--locked','--target','x86_64-pc-windows-msvc')
+    # Keep native system regressions, but execute them through a separately
+    # authorized isolated desktop entry. The script verifies the default
+    # test log, the complete ignored inventory, and all denial guards.
+    $nativeDesktopEvidence = Join-Path $evidence 'native-desktop-tests'
+    $refused = $false
+    try {
+      & .\scripts\test-native-desktop.ps1 -EvidenceRoot $nativeDesktopEvidence
+    } catch {
+      if ($_.Exception.Message -notlike 'Native desktop tests require explicit -AllowDesktopAccess*') { throw }
+      $refused = $true
+    }
+    if (-not $refused) { throw 'Native desktop runner accepted an unauthorized invocation.' }
+    & .\scripts\test-native-desktop.ps1 -EvidenceRoot $nativeDesktopEvidence -AllowDesktopAccess -RequireHostedRunner -OrdinaryTestLog @((Join-Path $evidence 'workspace-tests.log'), (Join-Path $evidence 'workspace-all-features-tests.log'))
+    if ($env:FLASH_SHOT_Q1A_NONINTERACTIVE_REQUIRED -eq 'true') {
+      $noninteractiveRefused = $false
+      try {
+        & .\scripts\test-noninteractive-workspace.ps1 -EvidenceRoot (Join-Path $evidence 'noninteractive-workspace')
+      } catch {
+        if ($_.Exception.Message -notlike 'Noninteractive workspace tests require explicit authorization*') { throw }
+        $noninteractiveRefused = $true
+      }
+      if (-not $noninteractiveRefused) { throw 'Noninteractive runner accepted an unauthorized invocation.' }
+      & .\scripts\test-noninteractive-workspace.ps1 -EvidenceRoot (Join-Path $evidence 'noninteractive-workspace') -OrdinaryTestLog (Join-Path $evidence 'workspace-tests.log') -AllowNoninteractive
+    }
+    if ($env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
+      Invoke-CheckedCargo -Name 'gpui-upgrade-tests' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','gpui_upgrade_')
+      Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_live_result_buttons_follow_expanded_toolbar'
+      Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_pin_fixture_fits_hosted_desktop_without_overlapping'
+      Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_pin_parking_preserves_fixture_and_window_sizes'
+      Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll_target_within_virtual_desktop_and_clip'
+      Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll_cursor_restore_does_not_override_user_input'
+      Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll_wheel_delta_rejects_overflow_and_preserves_direction'
+      Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'wheel_message_preserves_signed_delta_and_screen_coordinates'
+    }
+    if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B8_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
+      $uiEvidence = Join-Path $evidence 'b3-native-ui'
+      New-Item -ItemType Directory -Path $uiEvidence -Force | Out-Null
+      $sessionId = (Get-Process -Id $PID).SessionId
+      @("RUNNER_ENVIRONMENT=$env:RUNNER_ENVIRONMENT", "SESSION_ID=$sessionId", "USER_INTERACTIVE=$([Environment]::UserInteractive)") |
+        Set-Content -LiteralPath (Join-Path $uiEvidence 'desktop-preflight.txt')
+      if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $sessionId -eq 0 -or -not [Environment]::UserInteractive) {
+        'FAILED: no isolated interactive desktop; no input injected.' |
+          Set-Content -LiteralPath (Join-Path $uiEvidence 'ui-status.txt')
+        throw 'B3 desktop gate requires an isolated interactive GitHub-hosted Windows runner.'
+      }
+      Invoke-CheckedCargo -Name 'b3-release-build' -CargoArgs @('build','--release','-p','flash-shot','--features','dev-tools','--locked','--target','x86_64-pc-windows-msvc')
+      $metadata = & cargo metadata --format-version 1 --no-deps --locked
+      if ($LASTEXITCODE -ne 0) { throw 'Cannot determine the Release target directory.' }
+      $targetDirectory = ($metadata | ConvertFrom-Json).target_directory
+      $exe = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\flash-shot.exe'
+      & .\scripts\test-b3-native-ui.ps1 -EvidenceRoot $uiEvidence -Executable $exe
+      if ($env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
+        & .\scripts\test-gpui-upgrade-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'gpui-native-ui') -Executable $exe
+      }
+    }
+    if ($BuildRelease) {
+        Invoke-CheckedCargo -Name 'release-build' -CargoArgs @('build','--release','--locked','-p','flash-shot','--target','x86_64-pc-windows-msvc')
+    }
+    'PASS' | Set-Content -LiteralPath (Join-Path $evidence 'native-gate.txt')
+}
+finally {
+    Pop-Location
+}

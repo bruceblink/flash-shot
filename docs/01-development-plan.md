@@ -97,7 +97,9 @@ B6/B7 修复后重新运行已有 Record 启动失败、重试、暂停、恢复
 
 Q1a 已关闭：默认普通测试显式忽略 11 项桌面操作测试；独立授权入口覆盖全部 11 项拒绝与成功路径。Windows Session 0 同一运行器用户的 7 个测试程序与交互环境 647 条记录完全一致，临时任务清理通过。见 [Q1a 原生验收记录](10-q1a-native-acceptance-2026-12-13.md)。保留该执行边界。
 
-**Q1b：再统一构建与检查。**
+**Q1b：统一构建与检查（候选，待 Windows 验收）。**
+
+候选已固定 Rust 1.100.1，普通默认/全特性测试保留独立桌面授权；CI 与 Release 共用 Windows 质量检查，Release 从 Tag 校验、只读构建、哈希交接到独立 Draft 写入与读回。尚未执行真实 Release。
 
 1. 对齐本地、质量 CI 和 Release 的 stable/MSVC 基线；增加 `rust-toolchain.toml`，将 workspace `rust-version` 与实际 stable 编译器对齐。记录编译器版本、宿主与目标架构。
 2. check、严格 Clippy、测试和相关 `.cargo` 别名覆盖 `--all-features`、`--locked`。不把默认 features 的成功视为 `dev-tools` 已验证。
@@ -165,16 +167,16 @@ Q1a 已关闭：默认普通测试显式忽略 11 项桌面操作测试；独立
 ## 5. 统一验收与提交条件
 
 Rust 源码、Cargo 清单或锁文件有改动时，先确认最新 stable 编译器，并准备仓库要求的 Windows MSVC 环境。
-2026-12-11 B10 CI 实际使用 stable `rustc 1.100.1`、`x86_64-pc-windows-msvc`、MSVC 14.52.37025 和 Windows SDK 10.0.26100.0；后续执行时重新核验，不把该版本号当作永久固定值。
+Q1b 候选基于 Q1a 已验收的 Rust 1.100.1，使用 rust-toolchain.toml 固定版本；升级须独立验收。Windows CI 与 Release 共用初始化及质量脚本，记录实际 MSVC、SDK 与编译器。
 按用户决定，Windows 原生编译与可自动执行的原生回归优先交由 GitHub Actions 托管 Windows 运行器完成。需要在 CI 上验证未合并代码时，使用隔离的临时验收分支及 Draft PR；候选通过前不得合并或标为完成。验收必须绑定确切候选提交、主线基线和实际检出树，合并后核对源码树。合并后清理临时分支。需要真实显示设备、交互式窗口或真实音频的验收仍按实际环境单独执行。B3 已证明同仓库临时验收 PR 可在 GitHub 托管交互桌面执行实际窗口测试；后续可复用原生输入 runner，验收必须显式启用、核对窗口归属并记录实际产物。不得把无桌面、未执行或仅模拟状态写成通过。B3/B8 专项桌面门禁在 `acceptance/b3-`、`acceptance/b8-` 与 `acceptance/gpui-` 同仓库 PR 启用；GPUI 分支同时运行 Copy、三 Pin 和滚动截图 Cancel 生命周期。后续切片按风险明确接入对应场景。
 在同一 PowerShell 进程初始化 MSVC/CMake 环境后，从工作区根目录执行与改动相关的测试和以下检查：
 
 ```powershell
-rustup run stable rustc -Vv
-cargo +stable fmt --all -- --check
-cargo +stable check --workspace --all-targets --all-features --locked
-cargo +stable clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo +stable test --locked -p flash-shot-domain -p flash-shot-image --all-features
+rustc -Vv
+cargo fmt --all -- --check
+cargo check --workspace --all-targets --all-features --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --locked -p flash-shot-domain -p flash-shot-image --all-features
 git diff --check
 ```
 
@@ -183,7 +185,7 @@ git diff --check
 Q1a 已验证默认特性普通工作区测试的非交互运行；以下全特性工作区测试仍需在 Q1b 验收中完成。普通测试不得启用桌面权限：
 
 ```powershell
-cargo +stable test --workspace --all-features --locked
+cargo test --workspace --all-features --locked
 ```
 
 普通工作区测试与真实桌面验收分别记录结果。任一部分未执行时不得写成完整验收通过。
@@ -192,8 +194,8 @@ cargo +stable test --workspace --all-features --locked
 Windows 平台或 `dev-tools` 有改动时，还需执行目标检查，并构建用于验收的 Release 程序：
 
 ```powershell
-cargo +stable check -p flash-shot-app --target x86_64-pc-windows-msvc --all-targets --all-features --locked
-cargo +stable build --release -p flash-shot --features dev-tools --locked
+cargo check -p flash-shot-app --target x86_64-pc-windows-msvc --all-targets --all-features --locked
+cargo build --release -p flash-shot --features dev-tools --locked
 ```
 
 用户可见改动优先通过 Computer Use 验收真实窗口。不可用时，先做有界启动和窗口恢复检查，再使用仓库现有原生输入 runner 或无界面测试；分别说明证据来源及未覆盖行为。

@@ -3,7 +3,7 @@ param(
     [string]$EvidenceRoot,
     [switch]$AllowDesktopAccess,
     [switch]$RequireHostedRunner,
-    [string]$OrdinaryTestLog = ""
+    [string[]]$OrdinaryTestLog = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,15 +68,17 @@ try {
         Set-Content -LiteralPath (Join-Path $evidence "desktop-environment.txt")
     [Environment]::SetEnvironmentVariable($permissionName, $null, "Process")
 
-    if ($OrdinaryTestLog.Length -gt 0) {
-        $ordinary = Get-Content -Raw -LiteralPath $OrdinaryTestLog
+    foreach ($logPath in $OrdinaryTestLog) {
+        $ordinary = Get-Content -Raw -LiteralPath $logPath
         foreach ($name in $expected) {
             Assert-TestOutcome $ordinary $name 'ignored(?:, [^\r\n]*)?'
             if ($ordinary -match ('(?m)^test ' + [regex]::Escape($name) + ' \.\.\. ok\r?$')) {
                 throw "Ordinary tests unexpectedly accessed the desktop: $name"
             }
         }
-        "PASS: all $($expected.Count) desktop tests ignored by ordinary workspace tests" |
+    }
+    if ($OrdinaryTestLog.Count -gt 0) {
+        "PASS: all $($expected.Count) desktop tests ignored in $($OrdinaryTestLog.Count) ordinary workspace logs" |
             Set-Content -LiteralPath (Join-Path $evidence "ordinary-isolation.txt")
     }
 

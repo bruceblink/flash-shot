@@ -218,3 +218,7 @@ Publishing changes only the GitHub Release state. It must not move the existing 
 from a different commit.
 
 Failed verification never authorizes moving a tag or replacing public assets.
+
+## Q1b 工具链与发布交接（候选，待 Windows 验收）
+
+Rust 1.100.1 由 rust-toolchain.toml 固定。Windows CI 与 Release 均使用 windows-2025、x86_64-pc-windows-msvc、锁定依赖与同一质量脚本；本地 MSVC 初始化使用 scripts/windows-build-environment.ps1，并在同一 PowerShell 进程中执行 Cargo。Release 构建只读，独立 Draft 作业接收按源码、Tag、CI 与 SHA-256 密封的 handoff，重新核验后仅创建新 Draft 并读回实际资产，不自动公开、不覆盖已有 Release。正式 Tag 仍须先执行 Tag 前门禁。本轮没有实际创建 Tag 或 Release。

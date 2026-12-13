@@ -7,97 +7,235 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing v<major>.<minor>.<patch> tag to package
+        description: Existing vMAJOR.MINOR.PATCH tag to package
         required: true
         type: string
 
+concurrency:
+  group: flash-shot-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   windows-release:
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      CARGO_TERM_COLOR: never
+    outputs:
+      sha: ${{ steps.identity.outputs.sha }}
+      tag: ${{ steps.identity.outputs.tag }}
+      handoff_digest: ${{ steps.handoff.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.95"
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Verify release tag
-        shell: pwsh
-        run: .\scripts\verify-release-tag.ps1 -Tag "${{ inputs.tag || github.ref_name }}"
-      - name: Validate source
+      - name: Validate release input
+        id: tag
         shell: pwsh
         run: |
-          cargo fmt --all -- --check
-          cargo check --workspace --all-targets
-          cargo clippy --workspace --all-targets -- -D warnings
-          # Preserve the native desktop gate after ordinary tests are isolated.
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $false
-          Remove-Item Env:FLASH_SHOT_ALLOW_NATIVE_DESKTOP_TESTS -ErrorAction SilentlyContinue
-          $ordinaryLog = Join-Path $env:RUNNER_TEMP 'flash-shot-release-workspace-tests.log'
-          cargo test --workspace --locked --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath $ordinaryLog
-          if ($LASTEXITCODE -ne 0) { throw 'Ordinary release workspace tests failed.' }
-          .\scripts\test-native-desktop.ps1 -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'flash-shot-release-desktop-tests') -AllowDesktopAccess -RequireHostedRunner -OrdinaryTestLog $ordinaryLog
+          $tag = $env:RELEASE_TAG
+          if ($tag -cnotmatch '\Av(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z') {
+            throw 'Expected an exact stable version tag.'
+          }
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            if ($env:GITHUB_REF -cne "refs/tags/$tag") { throw 'Tag event does not match release input.' }
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            if ($env:GITHUB_REF -cne 'refs/heads/main') { throw 'Manual release must run from main.' }
+          } else {
+            throw 'Unsupported release event.'
+          }
+          "ref=refs/tags/$tag" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify tagged source and exact main CI
+        id: identity
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $identityPath = Join-Path $env:RUNNER_TEMP 'flash-shot-release-identity.json'
+          python scripts/verify-release-ready.py --tag $env:RELEASE_TAG --tagged --output $identityPath
+          if ($LASTEXITCODE -ne 0) { throw 'Tagged source gate failed.' }
+          $identity = Get-Content -Raw -LiteralPath $identityPath | ConvertFrom-Json
+          "sha=$($identity.sha)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          "tag=$($identity.tag)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          . .\scripts\windows-build-environment.ps1
+          Install-FlashShotRustToolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-2025-x64-msvc
+          cache-on-failure: false
+      - name: Validate release tag
+        shell: pwsh
+        run: .\scripts\verify-release-tag.ps1 -Tag $env:RELEASE_TAG
+      - name: Validate source and build release executable
+        shell: pwsh
+        run: .\scripts\test-windows-quality.ps1 -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'flash-shot-release-quality') -BuildRelease
+      - name: Upload release quality evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-quality-evidence
+          path: ${{ runner.temp }}/flash-shot-release-quality/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Install Inno Setup
         shell: pwsh
-        run: choco install innosetup --no-progress --yes
-      - name: Build release executable
-        shell: pwsh
-        run: cargo build --release --bin flash-shot --target x86_64-pc-windows-msvc
+        run: |
+          choco install innosetup --no-progress --yes
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
       - name: Build unsigned release assets
         shell: pwsh
-        run: .\scripts\package-github-release.ps1 -SkipBuild
+        run: |
+          . .\scripts\windows-build-environment.ps1
+          Initialize-FlashShotWindowsBuild
+          .\scripts\package-github-release.ps1 -SkipBuild
       - name: Smoke test portable startup
         shell: pwsh
         run: |
-          $portable = Get-ChildItem -LiteralPath dist -Filter "FlashShot-*-windows-*.zip" -File
-          if ($portable.Count -ne 1) {
-            throw "Expected exactly one portable release archive, found $($portable.Count)."
-          }
-          .\scripts\smoke-portable-startup.ps1 -ArchivePath $portable.FullName
+          $portable = @(Get-ChildItem -LiteralPath dist -Filter "FlashShot-*-windows-*.zip" -File)
+          if ($portable.Count -ne 1) { throw 'Expected one portable archive.' }
+          .\scripts\smoke-portable-startup.ps1 -ArchivePath $portable[0].FullName
       - name: Smoke test installer lifecycle
         shell: pwsh
         run: |
-          $installer = Get-ChildItem -LiteralPath dist -Filter "FlashShot-*-windows-setup.exe" -File
-          if ($installer.Count -ne 1) {
-            throw "Expected exactly one installer, found $($installer.Count)."
-          }
-          .\scripts\smoke-installer.ps1 -InstallerPath $installer.FullName
-      - name: Generate release manifest
+          $installer = @(Get-ChildItem -LiteralPath dist -Filter "FlashShot-*-windows-setup.exe" -File)
+          if ($installer.Count -ne 1) { throw 'Expected one installer.' }
+          .\scripts\smoke-installer.ps1 -InstallerPath $installer[0].FullName
+      - name: Generate and verify release manifest
         shell: pwsh
         run: |
           .\scripts\release-manifest.ps1 -AssetDirectory dist
           .\scripts\release-manifest.ps1 -AssetDirectory dist -VerifyOnly
           .\scripts\verify-release-assets.ps1 -AssetDirectory dist -SkipStartupSmoke
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.x"
-      - name: Test release notes generator
+      - name: Test release validators
         shell: pwsh
-        run: python .github/scripts/test_generate_release_notes.py
+        run: |
+          python .github/scripts/test_generate_release_notes.py
+          if ($LASTEXITCODE -ne 0) { throw 'Release notes tests failed.' }
+          python scripts/test-verify-release-ready.py
+          if ($LASTEXITCODE -ne 0) { throw 'Release gate tests failed.' }
+          python scripts/test-release-bundle.py
+          if ($LASTEXITCODE -ne 0) { throw 'Release handoff tests failed.' }
       - name: Generate release notes
         shell: pwsh
         run: |
-          python .github/scripts/generate_release_notes.py `
-            --tag "${{ inputs.tag || github.ref_name }}" `
-            --output dist/RELEASE_NOTES.md
-      - name: Create draft GitHub release
-        uses: softprops/action-gh-release@v2
+          python .github/scripts/generate_release_notes.py --tag $env:RELEASE_TAG --output dist/RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw 'Release notes generation failed.' }
+      - name: Seal verified release handoff
+        id: handoff
+        shell: pwsh
+        run: |
+          $identityPath = Join-Path $env:RUNNER_TEMP 'flash-shot-release-identity.json'
+          $digest = (python scripts/release-bundle.py seal --directory dist --identity $identityPath | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $digest -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Release handoff sealing failed.' }
+          "digest=$digest" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+      - name: Upload verified release handoff
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          draft: true
-          body_path: dist/RELEASE_NOTES.md
-          generate_release_notes: false
-          files: |
-            dist/*.zip
-            dist/*.zip.sha256
-            dist/*.exe
-            dist/*.exe.sha256
-            dist/release-manifest.json
+          name: flash-shot-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    needs: windows-release
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    env:
+      RELEASE_TAG: ${{ needs.windows-release.outputs.tag }}
+      RELEASE_SHA: ${{ needs.windows-release.outputs.sha }}
+      HANDOFF_DIGEST: ${{ needs.windows-release.outputs.handoff_digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.windows-release.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: flash-shot-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/flash-shot-release-bundle
+      - name: Create and read back verified draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          if ($tag -cnotmatch '\Av(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z' -or
+              $env:RELEASE_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Invalid release handoff identity.' }
+          $bundle = Join-Path $env:RUNNER_TEMP 'flash-shot-release-bundle'
+          $identityPath = Join-Path $env:RUNNER_TEMP 'flash-shot-draft-identity.json'
+          python scripts/verify-release-ready.py --tag $tag --tagged --output $identityPath
+          if ($LASTEXITCODE -ne 0) { throw 'Tagged source recheck failed.' }
+          $identity = Get-Content -Raw -LiteralPath $identityPath | ConvertFrom-Json
+          if ($identity.sha -cne $env:RELEASE_SHA) { throw 'Candidate commit changed.' }
+          python scripts/release-bundle.py verify --directory $bundle --identity $identityPath --digest $env:HANDOFF_DIGEST
+          if ($LASTEXITCODE -ne 0) { throw 'Downloaded handoff did not verify.' }
+
+          # Fail closed on an existing draft or published release, or if the
+          # inventory cannot be read. Never update/delete existing assets.
+          $pages = gh api --hostname github.com --paginate --slurp 'repos/bruceblink/flash-shot/releases?per_page=100'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect existing releases.' }
+          $existing = ($pages | Out-String | ConvertFrom-Json -NoEnumerate)
+          foreach ($page in $existing) {
+            foreach ($release in $page) {
+              if ($release.tag_name -ceq $tag) { throw 'Release already exists; inspect it manually.' }
+            }
+          }
+          $version = $tag.Substring(1)
+          $assetNames = @(
+            "FlashShot-$version-windows-x86_64.zip",
+            "FlashShot-$version-windows-x86_64.zip.sha256",
+            "FlashShot-$version-windows-setup.exe",
+            "FlashShot-$version-windows-setup.exe.sha256",
+            "release-manifest.json"
+          )
+          $assets = @($assetNames | ForEach-Object { Join-Path $bundle $_ })
+          $notes = Join-Path $bundle 'RELEASE_NOTES.md'
+          gh release create $tag @assets --repo bruceblink/flash-shot --draft --verify-tag --title "Flash Shot $tag" --notes-file $notes
+          if ($LASTEXITCODE -ne 0) { throw 'Draft creation/upload failed; do not retry by overwriting assets.' }
+          $draft = gh release view $tag --repo bruceblink/flash-shot --json tagName,isDraft,isPrerelease,assets,url
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect uploaded draft.' }
+          $draft = $draft | ConvertFrom-Json
+          if ($draft.tagName -cne $tag -or -not $draft.isDraft -or $draft.isPrerelease) {
+            throw 'Unexpected draft release state.'
+          }
+          $names = @($draft.assets | ForEach-Object name | Sort-Object)
+          if (($names -join [Environment]::NewLine) -cne (($assetNames | Sort-Object) -join [Environment]::NewLine)) {
+            throw 'Uploaded draft asset inventory differs.'
+          }
+          $readback = Join-Path $env:RUNNER_TEMP 'flash-shot-draft-readback'
+          New-Item -ItemType Directory -Path $readback | Out-Null
+          $downloadArgs = @('release','download',$tag,'--repo','bruceblink/flash-shot','--dir',$readback)
+          foreach ($name in $assetNames) { $downloadArgs += @('--pattern',$name) }
+          gh @downloadArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Draft asset download failed.' }
+          python scripts/release-bundle.py readback --directory $readback --bundle $bundle --identity $identityPath --digest $env:HANDOFF_DIGEST
+          if ($LASTEXITCODE -ne 0) { throw 'Uploaded draft bytes do not match the handoff.' }
+          $postIdentity = Join-Path $env:RUNNER_TEMP 'flash-shot-draft-post-identity.json'
+          python scripts/verify-release-ready.py --tag $tag --tagged --output $postIdentity
+          if ($LASTEXITCODE -ne 0) { throw 'Post-upload tag verification failed.' }
+          python scripts/release-bundle.py verify --directory $bundle --identity $postIdentity --digest $env:HANDOFF_DIGEST
+          if ($LASTEXITCODE -ne 0) { throw 'Post-upload source identity changed.' }
+          Write-Host "Verified draft: $($draft.url); publication remains manual."

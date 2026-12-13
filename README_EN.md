@@ -48,9 +48,9 @@ The [release policy](docs/release-policy.md) requires successful mainline CI for
 
 ## Run
 
-Requirements:
+Requirements (Windows: from the repository root, dot-source .\scripts\windows-build-environment.ps1 and call Initialize-FlashShotWindowsBuild in the same PowerShell process):
 
-- Rust 1.95 or newer;
+- Rust 1.100.1 pinned by rust-toolchain.toml;
 - Visual Studio 2022 MSVC toolchain and Windows SDK;
 - native build prerequisites required by GPUI on the target platform.
 
@@ -161,7 +161,8 @@ Set `FLASH_SHOT_UPDATE_ENDPOINT` to an HTTPS URL serving a verified `release-man
 cargo fmt --all -- --check
 cargo check --workspace --all-targets --all-features --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --locked -p flash-shot-domain -p flash-shot-image --all-features
+cargo test --workspace --locked
+cargo test --workspace --all-features --locked
 ```
 
 Q1a passed native acceptance, including Windows Session 0 ordinary tests. Real desktop tests require a separate explicit opt-in. Ordinary tests must not enable desktop authorization. Run the following only on an explicitly isolated interactive Windows desktop (screen reads, native hotkeys, and tray notifications):

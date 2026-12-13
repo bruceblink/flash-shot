@@ -18,13 +18,13 @@
 
 只有全部前提通过才创建带说明的 annotated Tag，明确指向已验收完整提交 SHA。推荐签名 Tag（具备可信签名密钥时）；已要求签名的 Tag 必须执行 git verify-tag 并核对可信身份。无密钥时记录未签名 Tag，不把 annotated 当作签名。检查本地与远程均无目标 Tag；禁止 force push、删除后重建或使用浮动 HEAD。推送前再次核对 main 和已验收 SHA，推送后解析远程 Tag 的 peeled commit。
 
-现有 Release 工作流由 Tag 推送或对既有 Tag 的 workflow_dispatch 触发，不能替代 Tag 前检查；目前没有仓库端自动禁止直接推送 Tag 的机制。仅经过本规范批准的操作者可创建 Tag。Q1b 继续将同一门禁接入 Release 构建。Tag 已存在但未发布时，只允许在同一提交上诊断或重试。
+现有 Release 工作流由 Tag 推送或对既有 Tag 的 workflow_dispatch 触发，不能替代 Tag 前检查；目前没有仓库端自动禁止直接推送 Tag 的机制。仅经过本规范批准的操作者可创建 Tag。Q1b 候选将同一准确主线 CI 门禁接入 Release 构建及 Draft 创建前后。它不能证明 Tag 推送时间，操作者仍须先执行 Tag 前门禁；尚未完成真实发布工作流验收。Tag 已存在但未发布时，只允许在同一提交上诊断或重试。
 
 ## 3. 构建与 Draft GitHub Release
 
 - 受控 Windows MSVC 环境检出 Tag 指向的准确提交，记录完整提交、源码树、Rust/MSVC/SDK 和构建 Run ID。不得用其他分支构建；使用锁定依赖及一致工具链。Q1b 完成前禁止正式稳定发布。
 - 构建 Release 可执行文件、便携 ZIP、安装器，完成实际启动、安装/卸载和适用功能烟测。核对 flash-shot.exe、安装器、清单、SHA-256 边车和文件名版本。不得使用旧构建或 dev-tools 二进制作为分发产物。
-- 产物校验后才创建 Draft GitHub Release，审核发布说明与 CHANGELOG；核对 Tag 提交、资产精确清单、大小与 SHA-256。不得覆盖已公开 Release 的资产。草稿重试不得混用不同构建。
+- 产物校验后才创建 Draft GitHub Release，审核发布说明与 CHANGELOG；核对 Tag 提交、资产精确清单、大小与 SHA-256。不得覆盖已公开 Release 的资产。草稿重试不得混用不同构建。Q1b 候选将只读构建与仅 Draft 作业的写权限分离，用完整文件清单、SHA-256 和准确源码/CI 身份交接；已存在的草稿或公开 Release 均拒绝自动修改，由操作者独立检查。
 - 工作流成功只表示 Draft 交付，不表示公开发布。
 
 ## 4. 签名与镜像

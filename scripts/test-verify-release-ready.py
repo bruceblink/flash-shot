@@ -35,6 +35,9 @@ class ReadyTests(unittest.TestCase):
         self.steps = [
             {"name": name, "status": "completed", "conclusion": "success"}
             for name in [
+                "Install pinned Rust toolchain",
+                "Run python scripts/test-verify-release-ready.py",
+                "Run python scripts/test-release-bundle.py",
                 "Validate native Windows MSVC and export regressions",
                 "Upload native validation evidence",
                 "Run .\\scripts\\package-installer.ps1 -ValidateOnly",
@@ -156,6 +159,44 @@ class ReadyTests(unittest.TestCase):
         (self.root / "CHANGELOG.md").write_text("## Unreleased\n", encoding="utf-8")
         with self.assertRaises(gate.GateError):
             self.verify()
+
+    def test_existing_tagged_source(self):
+        tag_sha = "e" * 40
+        with patch.object(gate, "tagged_identity", return_value=(tag_sha, HEAD)), \
+             patch.object(gate, "api_object", return_value={
+                 "ref": "refs/heads/main", "object": {"type": "commit", "sha": HEAD}
+             }), patch.object(gate, "verify_main_ci", return_value=self.ci):
+            def command(root, *args):
+                if args == ("git", "merge-base", "--is-ancestor", HEAD, HEAD):
+                    return ""
+                return self.fake_run(root, *args)
+            with patch.object(gate, "run", side_effect=command):
+                self.assertEqual(gate.verify_tagged(self.root, TAG)["tag_sha"], tag_sha)
+            with patch.object(gate, "run", side_effect=lambda root,*args:
+                "d"*40 if args == ("git", "rev-parse", "HEAD") else command(root,*args)):
+                with self.assertRaises(gate.GateError):
+                    gate.verify_tagged(self.root, TAG)
+            with patch.object(gate, "run", side_effect=lambda root,*args:
+                (_ for _ in ()).throw(gate.GateError("not on main"))
+                if args[:3] == ("git", "merge-base", "--is-ancestor") else command(root,*args)):
+                with self.assertRaises(gate.GateError):
+                    gate.verify_tagged(self.root, TAG)
+
+    def test_tag_identity_rejects_lightweight_and_moved_tags(self):
+        tag_sha = "e" * 40
+        remote = {"ref": "refs/tags/" + TAG, "object": {"type": "tag", "sha": tag_sha}}
+        annotation = {"sha": tag_sha, "tag": TAG, "object": {"type": "commit", "sha": HEAD}}
+        with patch.object(gate, "api_object", side_effect=[remote, annotation]), \
+             patch.object(gate, "run", side_effect=[tag_sha, HEAD]):
+            self.assertEqual(gate.tagged_identity(self.root, TAG), (tag_sha, HEAD))
+        with patch.object(gate, "api_object", side_effect=[remote, annotation]), \
+             patch.object(gate, "run", return_value="f"*40):
+            with self.assertRaises(gate.GateError):
+                gate.tagged_identity(self.root, TAG)
+        remote["object"]["type"] = "commit"
+        with patch.object(gate, "api_object", return_value=remote):
+            with self.assertRaises(gate.GateError):
+                gate.tagged_identity(self.root, TAG)
 
     def test_tag_format(self):
         for tag in ["v0.02.2", "0.2.2", "v0.2.2-rc1", "v0.2.2;echo", "v0.2.2\n"]:
