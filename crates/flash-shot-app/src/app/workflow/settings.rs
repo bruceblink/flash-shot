@@ -585,6 +585,9 @@ impl FlashShotApp {
             cx.notify();
             return;
         }
+        let cancellation = crate::ocr::OcrCancellationSource::default();
+        let token = cancellation.token();
+        self.ocr_support_cancellation = Some(cancellation);
         let language = self.settings.ocr_language.clone();
         self.ocr_support_check_generation = self.ocr_support_check_generation.wrapping_add(1);
         let generation = self.ocr_support_check_generation;
@@ -600,13 +603,16 @@ impl FlashShotApp {
             async move {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { crate::ocr::check_support(language.as_deref()) })
+                    .spawn(async move {
+                        crate::ocr::check_support_cancellable(language.as_deref(), &token)
+                    })
                     .await;
                 if let Some(this) = this.upgrade() {
                     this.update(&mut cx, |this, cx| {
                         if this.ocr_support_check_generation != generation {
                             return;
                         }
+                        this.ocr_support_cancellation = None;
                         this.ocr_support_check_in_flight = false;
                         this.status = ocr_support_status(this.settings.locale, result.as_ref());
                         cx.notify();

@@ -540,18 +540,26 @@ pub(in crate::app) fn translate_selected_frame(
     selection: PhysicalRect,
     config: crate::translation::TranslationConfig,
     ocr_language: Option<String>,
+    cancellation: &crate::ocr::OcrCancellation,
 ) -> TranslationOutcome {
+    if let Err(error) = cancellation.check() {
+        return TranslationOutcome::OcrFailed(error.to_string());
+    }
     let frame = match prepare_selection_frame(&frame, &document, selection) {
         Ok(frame) => frame,
         Err(error) => return TranslationOutcome::PreparationFailed(error.to_string()),
     };
-    let text = match crate::ocr::recognize_with_language(&frame, ocr_language.as_deref()) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return TranslationOutcome::OcrUnavailable;
-        }
-        Err(error) => return TranslationOutcome::OcrFailed(error.to_string()),
-    };
+    let text =
+        match crate::ocr::recognize_cancellable(&frame, ocr_language.as_deref(), cancellation) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return TranslationOutcome::OcrUnavailable;
+            }
+            Err(error) => return TranslationOutcome::OcrFailed(error.to_string()),
+        };
+    if let Err(error) = cancellation.check() {
+        return TranslationOutcome::OcrFailed(error.to_string());
+    }
     match crate::translation::translate(&config, &text) {
         Ok(text) => TranslationOutcome::Completed(text),
         Err(error) => TranslationOutcome::ServiceFailed(error.to_string()),
