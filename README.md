@@ -113,7 +113,7 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --locked -p flash-shot-domain -p flash-shot-image --all-features
 ```
 
-Q1a 正在验收：真实桌面测试已迁移至显式授权入口。普通测试不应启用桌面权限；在 Q1a 完成原生验证前仍按开发计划限制运行环境。仅在明确隔离的 Windows 交互环境中执行以下原生测试（会读取屏幕、注册热键、创建托盘通知）：
+Q1a 已完成验收：普通工作区测试与原生桌面测试隔离，已通过 Windows Session 0 非交互验证。普通测试不得启用桌面权限。仅在明确隔离的 Windows 交互环境中执行以下原生测试（会读取屏幕、注册热键、创建托盘通知）：
 
 ```powershell
 .\scripts\test-native-desktop.ps1 -EvidenceRoot target\native-desktop-tests -AllowDesktopAccess

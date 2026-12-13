@@ -164,7 +164,7 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --locked -p flash-shot-domain -p flash-shot-image --all-features
 ```
 
-Q1a is pending native acceptance. Real desktop tests now require a separate explicit opt-in. Ordinary tests must not enable desktop authorization; until native acceptance is complete, follow the development plan's environment restrictions. Run the following only on an explicitly isolated interactive Windows desktop (screen reads, native hotkeys, and tray notifications):
+Q1a passed native acceptance, including Windows Session 0 ordinary tests. Real desktop tests require a separate explicit opt-in. Ordinary tests must not enable desktop authorization. Run the following only on an explicitly isolated interactive Windows desktop (screen reads, native hotkeys, and tray notifications):
 
 ```powershell
 .\scripts\test-native-desktop.ps1 -EvidenceRoot target\native-desktop-tests -AllowDesktopAccess
