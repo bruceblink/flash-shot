@@ -388,7 +388,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         height: expected_stitched_height,
         stride: row_bytes,
         format: PixelFormat::Bgra8,
-        pixels: Arc::from(expected_pixels),
+        pixels: expected_pixels.into(),
         capture_duration: Duration::ZERO,
         cpu_copy_count: 1,
     };
