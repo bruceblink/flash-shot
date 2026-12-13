@@ -166,7 +166,7 @@ fn history_b9_cleanup_index_failure_preserves_registration_and_retries() {
         .record_with_source_using(new.clone(), HistorySource::Scrolling, |history, paths| {
             fixture.assert_index(history, &[&new, &old]);
             let deleted = history.delete_managed_paths(paths);
-            assert_eq!(deleted.deleted, [old.clone()]);
+            assert_eq!(deleted.deleted.as_slice(), std::slice::from_ref(&old));
             fs::create_dir(&blocker).unwrap();
             deleted
         })
@@ -329,7 +329,7 @@ fn history_b9_windows_locked_cleanup_index_preserves_committed_registration() {
         .record_with_source_using(new.clone(), HistorySource::FullScreen, |history, paths| {
             fixture.assert_index(history, &[&new, &old]);
             let deleted = history.delete_managed_paths(paths);
-            assert_eq!(deleted.deleted, [old.clone()]);
+            assert_eq!(deleted.deleted.as_slice(), std::slice::from_ref(&old));
             assert!(deleted.failures.is_empty());
             lock = Some(lock_without_delete(&index));
             deleted
