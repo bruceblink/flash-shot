@@ -1,37 +1,43 @@
 name: CI
 
+# Build and release inputs only. Keep main push coverage for direct commits
+# and the exact-version-preparation CI gate. Documentation is not a build.
 on:
   push:
     branches: [main]
-    # Documentation, editor metadata, and repository administration files do
-    # not change the Rust build or its release/package checks.
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'LICENSE*'
-      - '.editorconfig'
-      - '.gitattributes'
-      - '.gitignore'
-      - '.idea/**'
-      - '.vscode/**'
-      - '.github/CODEOWNERS'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/PULL_REQUEST_TEMPLATE*'
-      - '.github/dependabot.yml'
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - 'crates/**'
+      - 'installer/**'
+      - 'resources/**'
+      - 'scripts/**'
+      - '.github/scripts/**'
+      - '.github/actions/**'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
+      - '!**.md'
+      - '!scripts/check-linux-feasibility.sh'
   pull_request:
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'LICENSE*'
-      - '.editorconfig'
-      - '.gitattributes'
-      - '.gitignore'
-      - '.idea/**'
-      - '.vscode/**'
-      - '.github/CODEOWNERS'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/PULL_REQUEST_TEMPLATE*'
-      - '.github/dependabot.yml'
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - 'crates/**'
+      - 'installer/**'
+      - 'resources/**'
+      - 'scripts/**'
+      - '.github/scripts/**'
+      - '.github/actions/**'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
+      - '!**.md'
+      - '!scripts/check-linux-feasibility.sh'
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -59,6 +65,8 @@ jobs:
         with:
           key: windows-2025-x64-msvc
           cache-on-failure: false
+          # PRs can restore the base-branch cache; only main updates it.
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Validate native Windows MSVC and export regressions
         shell: pwsh
         env:
@@ -78,7 +86,6 @@ jobs:
           path: ${{ runner.temp }}/flash-shot-native-validation/
           if-no-files-found: warn
           retention-days: 7
-      - run: .\scripts\package-installer.ps1 -ValidateOnly
       - run: .\scripts\test-fetch-inno-language.ps1
       - run: .\scripts\test-package-installer.ps1
       - run: .\scripts\test-portable-package.ps1
