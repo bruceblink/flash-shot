@@ -446,7 +446,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires explicit native desktop permission"]
     fn system_inspector_finds_a_real_desktop_target() {
+        crate::native_desktop_tests::require_permission();
         use crate::display::{DisplayProvider, SystemDisplayProvider, virtual_desktop_bounds};
 
         let displays = SystemDisplayProvider.displays().unwrap();

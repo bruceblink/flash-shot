@@ -69,7 +69,9 @@ mod platform {
 mod tests {
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires explicit native desktop permission"]
     fn system_cursor_has_a_physical_position() {
+        crate::native_desktop_tests::require_permission();
         super::position().unwrap();
     }
 }

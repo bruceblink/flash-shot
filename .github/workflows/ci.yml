@@ -51,6 +51,7 @@ jobs:
       - name: Validate native Windows MSVC and export regressions
         shell: pwsh
         env:
+          FLASH_SHOT_Q1A_NONINTERACTIVE_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/q1a-') }}
           FLASH_SHOT_B8_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/b8-') }}
           FLASH_SHOT_B3_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/b3-') }}
           FLASH_SHOT_GPUI_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/gpui-') }}
@@ -120,8 +121,33 @@ jobs:
           Assert-ExecutedTest -LogName 'app-history_b9_' -TestName 'history_b9_windows_direct_limit_retains_locked_entry_and_previous_limit'
           Assert-ExecutedTest -LogName 'app-history_b9_' -TestName 'history_b9_windows_direct_remove_retains_locked_entry_for_retry'
           Assert-ExecutedTest -LogName 'app-history_b9_' -TestName 'history_b9_all_save_sources_keep_success_and_report_retention_warning'
-          # Retain the existing default-feature workspace test gate on the isolated hosted VM.
+          # Ordinary tests must not inherit native desktop authorization.
+          Remove-Item Env:FLASH_SHOT_ALLOW_NATIVE_DESKTOP_TESTS -ErrorAction SilentlyContinue
           Invoke-CheckedCargo -Name 'workspace-tests' -CargoArgs @('test','--workspace','--locked','--target','x86_64-pc-windows-msvc')
+          # Keep native system regressions, but execute them through a separately
+          # authorized isolated desktop entry. The script verifies the default
+          # test log, the complete ignored inventory, and all denial guards.
+          $nativeDesktopEvidence = Join-Path $evidence 'native-desktop-tests'
+          $refused = $false
+          try {
+            & .\scripts\test-native-desktop.ps1 -EvidenceRoot $nativeDesktopEvidence
+          } catch {
+            if ($_.Exception.Message -notlike 'Native desktop tests require explicit -AllowDesktopAccess*') { throw }
+            $refused = $true
+          }
+          if (-not $refused) { throw 'Native desktop runner accepted an unauthorized invocation.' }
+          & .\scripts\test-native-desktop.ps1 -EvidenceRoot $nativeDesktopEvidence -AllowDesktopAccess -RequireHostedRunner -OrdinaryTestLog (Join-Path $evidence 'workspace-tests.log')
+          if ($env:FLASH_SHOT_Q1A_NONINTERACTIVE_REQUIRED -eq 'true') {
+            $noninteractiveRefused = $false
+            try {
+              & .\scripts\test-noninteractive-workspace.ps1 -EvidenceRoot (Join-Path $evidence 'noninteractive-workspace')
+            } catch {
+              if ($_.Exception.Message -notlike 'Noninteractive workspace tests require explicit authorization*') { throw }
+              $noninteractiveRefused = $true
+            }
+            if (-not $noninteractiveRefused) { throw 'Noninteractive runner accepted an unauthorized invocation.' }
+            & .\scripts\test-noninteractive-workspace.ps1 -EvidenceRoot (Join-Path $evidence 'noninteractive-workspace') -OrdinaryTestLog (Join-Path $evidence 'workspace-tests.log') -AllowNoninteractive
+          }
           if ($env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
             Invoke-CheckedCargo -Name 'gpui-upgrade-tests' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','gpui_upgrade_')
             Assert-ExecutedTest -LogName 'gpui-upgrade-tests' -TestName 'gpui_upgrade_live_result_buttons_follow_expanded_toolbar'

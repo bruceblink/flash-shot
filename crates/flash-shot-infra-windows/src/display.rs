@@ -218,7 +218,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires explicit native desktop permission"]
     fn system_has_at_least_one_valid_physical_display() {
+        crate::native_desktop_tests::require_permission();
         let displays = SystemDisplayProvider.displays().unwrap();
 
         assert!(!displays.is_empty());

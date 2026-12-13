@@ -458,7 +458,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires explicit native desktop permission"]
     fn captures_an_immutable_virtual_desktop_frame() {
+        crate::native_desktop_tests::require_permission();
         let displays = SystemDisplayProvider.displays().unwrap();
         let bounds = virtual_desktop_bounds(&displays).unwrap();
 
@@ -474,7 +476,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires explicit native desktop permission"]
     fn captures_a_valid_frame_when_cursor_compositing_is_enabled() {
+        crate::native_desktop_tests::require_permission();
         let displays = SystemDisplayProvider.displays().unwrap();
         let bounds = virtual_desktop_bounds(&displays).unwrap();
 
@@ -492,7 +496,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires explicit native desktop permission"]
     fn captures_one_immutable_frame_for_each_display() {
+        crate::native_desktop_tests::require_permission();
         let expected = SystemDisplayProvider.displays().unwrap();
 
         let captures = super::capture_displays().unwrap();

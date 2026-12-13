@@ -9,7 +9,7 @@
 - CI 检出提交：6abf2c1834dfa8608396895c34a032e91bab0551。
 - 候选、CI 检出、合并提交的源码树：8a64b8176f69ca466342762daef1c5bbbbf9fbee。
 - [PR #5](https://github.com/bruceblink/flash-shot/pull/5) 已 squash 合并，[main 提交 b7264a7](https://github.com/bruceblink/flash-shot/commit/b7264a76dc3ef3714e0198ee8cd3f6004965600d) 已复核；验收分支已删除。
-- [最终 CI #49065637818](https://github.com/bruceblink/flash-shot/actions/runs/49065637818) 全部成功；[合并后 main CI #49066133805](https://github.com/bruceblink/flash-shot/actions/runs/49066133805) 归档时尚未结束。
+- [最终 CI #49065637818](https://github.com/bruceblink/flash-shot/actions/runs/49065637818) 全部成功；[合并后 main CI #49066133805](https://github.com/bruceblink/flash-shot/actions/runs/49066133805) 随后执行完成且 conclusion=success。
 - 首轮 [CI #49056231462](https://github.com/bruceblink/flash-shot/actions/runs/49056231462) 因两处测试断言冗余 clone 被严格 Clippy 拒绝。修复后在最终完整源码树复验，无 lint 抑制。
 
 ## 验收证据

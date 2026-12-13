@@ -390,7 +390,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires explicit native desktop permission"]
     fn capture_hotkey_registers_and_stops_cleanly() {
+        crate::native_desktop_tests::require_permission();
         let _guard = HOTKEY_TEST_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -407,7 +409,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires explicit native desktop permission"]
     fn multiple_hotkeys_register_and_stop_on_one_listener_thread() {
+        crate::native_desktop_tests::require_permission();
         let _guard = HOTKEY_TEST_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -432,7 +436,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires explicit native desktop permission"]
     fn native_conflict_releases_prior_registrations_for_retry() {
+        crate::native_desktop_tests::require_permission();
         let _guard = HOTKEY_TEST_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
