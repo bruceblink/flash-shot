@@ -188,6 +188,40 @@ pub(crate) struct HistoryFileDeletion {
     pub(crate) failures: Vec<(PathBuf, String)>,
 }
 
+/// A committed screenshot can still have retryable retention failures.
+/// Keep this separate from failure to register the new screenshot.
+#[derive(Debug)]
+pub(crate) struct HistoryRetentionReport {
+    failures: Vec<(PathBuf, String)>,
+    index_error: Option<io::Error>,
+}
+
+impl HistoryRetentionReport {
+    fn deletion_error(&self) -> Option<io::Error> {
+        self.failures.first().map(|(path, error)| {
+            io::Error::other(format!(
+                "failed to delete {} excess history file(s); {}: {error}",
+                self.failures.len(),
+                path.display(),
+            ))
+        })
+    }
+
+    pub(crate) fn into_result(self) -> io::Result<()> {
+        let deletion_error = self.deletion_error();
+        match (self.index_error, deletion_error) {
+            (None, None) => Ok(()),
+            (None, Some(error)) => Err(error),
+            (Some(error), None) => Err(io::Error::other(format!(
+                "history cleanup index update failed: {error}"
+            ))),
+            (Some(index_error), Some(delete_error)) => Err(io::Error::other(format!(
+                "{delete_error}; history cleanup index update failed: {index_error}"
+            ))),
+        }
+    }
+}
+
 impl ScreenshotHistory {
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         Self::open_with_limit(root, DEFAULT_LIMIT)
@@ -202,7 +236,18 @@ impl ScreenshotHistory {
         root: impl Into<PathBuf>,
         limit: usize,
     ) -> Result<Self, HistoryOpenError> {
-        let root = root.into();
+        let mut history = Self::open_loaded(root.into(), limit)?;
+        history.prune()?;
+        Ok(history)
+    }
+
+    /// Open a fallback history for a newly saved screenshot without pruning it
+    /// first. The new capture must be registered before retention can fail.
+    pub(crate) fn open_for_recording(root: impl Into<PathBuf>, limit: usize) -> io::Result<Self> {
+        Self::open_loaded(root.into(), limit).map_err(|error| error.source)
+    }
+
+    fn open_loaded(root: PathBuf, limit: usize) -> Result<Self, HistoryOpenError> {
         if limit == 0 {
             return Err(HistoryOpenError {
                 root,
@@ -248,8 +293,8 @@ impl ScreenshotHistory {
         &self.root
     }
 
-    /// Applies a new retention limit immediately so the managed directory and
-    /// its index cannot temporarily disagree about what history retains.
+    /// A failed deletion keeps its entry retryable; the previous limit stays
+    /// active until the requested cleanup and index update have both succeeded.
     pub fn set_limit(&mut self, limit: usize) -> io::Result<()> {
         if limit == 0 {
             return Err(io::Error::new(
@@ -257,26 +302,11 @@ impl ScreenshotHistory {
                 "screenshot history limit must be greater than zero",
             ));
         }
-        let mut entries = self.entries.clone();
-        let pruned = entries
-            .iter()
-            .skip(limit)
-            .map(|entry| entry.path.clone())
-            .collect::<Vec<_>>();
-        entries.truncate(limit);
-
-        // Commit the index before pruning files so a failed index write leaves the current
-        // history and every screenshot available for another attempt.
-        self.write_index_entries(&entries)?;
+        // Establish a complete durable index before touching any file.
+        self.write_index()?;
+        let deletion = self.delete_managed_paths(self.retention_candidates(limit));
+        self.finish_retention(deletion).into_result()?;
         self.limit = limit;
-        self.entries = entries;
-        for path in pruned {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
         Ok(())
     }
 
@@ -308,9 +338,32 @@ impl ScreenshotHistory {
         self.record_with_source(path, HistorySource::Unknown)
     }
 
-    /// Adds a file only after its producer has completed, retaining enough context for later reuse.
+    /// Adds a file after its producer completes. The public compatibility
+    /// entry point reports cleanup errors even if registration has succeeded.
     pub fn record_with_source(&mut self, path: PathBuf, source: HistorySource) -> io::Result<()> {
-        let path = path.canonicalize().unwrap_or(path);
+        self.record_with_source_report(path, source)?.into_result()
+    }
+
+    /// An Err means registration failed before deletion. An Ok report means the
+    /// complete index (including the new screenshot) was committed, even if
+    /// retention could not finish. Never truncate the index before deletion.
+    pub(crate) fn record_with_source_report(
+        &mut self,
+        path: PathBuf,
+        source: HistorySource,
+    ) -> io::Result<HistoryRetentionReport> {
+        self.record_with_source_using(path, source, |history, paths| {
+            history.delete_managed_paths(paths)
+        })
+    }
+
+    fn record_with_source_using(
+        &mut self,
+        path: PathBuf,
+        source: HistorySource,
+        delete: impl FnOnce(&Self, Vec<PathBuf>) -> HistoryFileDeletion,
+    ) -> io::Result<HistoryRetentionReport> {
+        let path = path.canonicalize()?;
         if !path.starts_with(&self.root) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -330,25 +383,28 @@ impl ScreenshotHistory {
             created_at_ms: unix_timestamp_ms(),
             source,
         });
-        let pruned = entries
-            .iter()
-            .skip(self.limit)
-            .map(|entry| entry.path.clone())
-            .collect::<Vec<_>>();
-        entries.truncate(self.limit);
 
-        // Persist the new index before deleting an older capture. A read-only or conflicted
-        // index therefore keeps the in-memory list and all files unchanged for a retry.
+        // Registration must be durable before deletion. If it fails, neither
+        // the previous index nor any screenshot is changed by retention.
         self.write_index_entries(&entries)?;
         self.entries = entries;
-        for path in pruned {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+        let candidates = self.retention_candidates(self.limit);
+        let deletion = delete(self, candidates);
+        Ok(self.finish_retention(deletion))
+    }
+
+    /// Forget only confirmed deletions. If that index write fails, the full
+    /// index remains available and missing paths can be retried on load.
+    fn finish_retention(&mut self, deletion: HistoryFileDeletion) -> HistoryRetentionReport {
+        let index_error = if deletion.deleted.is_empty() {
+            None
+        } else {
+            self.forget_deleted(&deletion.deleted).err()
+        };
+        HistoryRetentionReport {
+            failures: deletion.failures,
+            index_error,
         }
-        Ok(())
     }
 
     pub fn clear(&mut self) -> io::Result<()> {
@@ -428,15 +484,15 @@ impl ScreenshotHistory {
                 "history only manages files inside its own directory",
             ));
         }
-        let mut entries = self.entries.clone();
-        entries.remove(index);
-        self.write_index_entries(&entries)?;
-        self.entries = entries;
+        // Preflight the full index, then delete, then forget only the path
+        // whose deletion (or absence) was confirmed.
+        self.write_index()?;
         let removed_file = match fs::remove_file(&entry.path) {
             Ok(()) => true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(error),
         };
+        self.forget_deleted(&[entry.path])?;
         Ok(removed_file)
     }
 
@@ -452,65 +508,62 @@ impl ScreenshotHistory {
         let values: Vec<serde_json::Value> = serde_json::from_str(&contents)
             .map_err(io::Error::other)
             .map_err(|source| self.open_error(HistoryOpenStage::IndexRead, source, 0))?;
-        self.entries = values
-            .into_iter()
-            .filter_map(|value| {
-                Some(HistoryEntry {
-                    path: PathBuf::from(value.get("path")?.as_str()?),
-                    created_at_ms: value.get("created_at_ms")?.as_u64()? as u128,
-                    source: value
-                        .get("source")
-                        .and_then(|source| serde_json::from_value(source.clone()).ok())
-                        .unwrap_or_default(),
-                })
+        let mut entries = VecDeque::new();
+        for entry in values.into_iter().filter_map(|value| {
+            Some(HistoryEntry {
+                path: PathBuf::from(value.get("path")?.as_str()?),
+                created_at_ms: value.get("created_at_ms")?.as_u64()? as u128,
+                source: value
+                    .get("source")
+                    .and_then(|source| serde_json::from_value(source.clone()).ok())
+                    .unwrap_or_default(),
             })
-            .filter_map(|entry| {
-                self.managed_existing_path(&entry.path)
-                    .map(|path| HistoryEntry {
-                        path,
-                        created_at_ms: entry.created_at_ms,
-                        source: entry.source,
-                    })
-            })
-            .collect();
+        }) {
+            // A failed path inspection is not proof that the file is absent.
+            // Stop before rewriting the index if the entry cannot be resolved.
+            let path = self
+                .managed_existing_path(&entry.path)
+                .map_err(|source| self.open_error(HistoryOpenStage::IndexRead, source, 0))?;
+            if let Some(path) = path {
+                entries.push_back(HistoryEntry { path, ..entry });
+            }
+        }
+        self.entries = entries;
         // Persist the normalized index before deleting excess captures. If this
         // write fails, every existing image remains available for a retry.
         self.write_index()
-            .map_err(|source| self.open_error(HistoryOpenStage::IndexWrite, source, 0))?;
-        self.prune()
+            .map_err(|source| self.open_error(HistoryOpenStage::IndexWrite, source, 0))
     }
 
     /// Resolves an index entry before trusting it so `..` segments and links
     /// cannot make a user-editable history index refer to files outside this store.
-    fn managed_existing_path(&self, path: &Path) -> Option<PathBuf> {
-        let path = path.canonicalize().ok()?;
-        (path.starts_with(&self.root) && path.is_file()).then_some(path)
+    fn managed_existing_path(&self, path: &Path) -> io::Result<Option<PathBuf>> {
+        let path = match path.canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !path.starts_with(&self.root) {
+            return Ok(None);
+        }
+        match fs::metadata(&path) {
+            Ok(metadata) => Ok(metadata.is_file().then_some(path)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn prune(&mut self) -> Result<(), HistoryOpenError> {
         let candidates = self.retention_candidates(self.limit);
         let deletion = self.delete_managed_paths(candidates);
-        if !deletion.deleted.is_empty() {
-            self.forget_deleted(&deletion.deleted).map_err(|source| {
-                self.open_error(
-                    HistoryOpenStage::RetentionIndexWrite,
-                    source,
-                    deletion.failures.len(),
-                )
-            })?;
+        let cleanup = self.finish_retention(deletion);
+        let failed = cleanup.failures.len();
+        let deletion_error = cleanup.deletion_error();
+        if let Some(source) = cleanup.index_error {
+            return Err(self.open_error(HistoryOpenStage::RetentionIndexWrite, source, failed));
         }
-        if !deletion.failures.is_empty() {
-            let (path, error) = &deletion.failures[0];
-            let source = io::Error::other(format!(
-                "failed to delete {} excess history file(s); {}: {error}",
-                deletion.failures.len(),
-                path.display(),
-            ));
-            return Err(self.open_error(
-                HistoryOpenStage::Retention,
-                source,
-                deletion.failures.len(),
-            ));
+        if let Some(source) = deletion_error {
+            return Err(self.open_error(HistoryOpenStage::Retention, source, failed));
         }
         Ok(())
     }
@@ -577,6 +630,10 @@ fn unix_timestamp_ms() -> u128 {
         .unwrap_or_default()
         .as_millis()
 }
+
+#[cfg(test)]
+#[path = "history/b9_tests.rs"]
+mod b9_tests;
 
 #[cfg(test)]
 mod tests {

@@ -851,6 +851,24 @@ impl FlashShotApp {
         cx.notify();
     }
 
+    /// Only a registration error prevents the newly saved file from being
+    /// indexed. Retention warnings keep the committed history usable.
+    fn record_saved_history(
+        history: &mut crate::history::ScreenshotHistory,
+        path: &Path,
+        source: crate::history::HistorySource,
+        locale: Locale,
+    ) -> std::io::Result<Option<String>> {
+        let cleanup = history.record_with_source_report(path.to_owned(), source)?;
+        Ok(cleanup.into_result().err().map(|error| {
+            log::warn!(target: "flash_shot::history", "history_retention_incomplete error={error}");
+            locale.format_template(
+                UiText::HistoryRecordCleanupIncomplete,
+                &[("error", &error.to_string())],
+            )
+        }))
+    }
+
     /// Records a managed save and adopts its parent when a configured history root became stale.
     /// The image is already safe on disk; this keeps the history index and future quick saves
     /// aligned with the recovery directory instead of reporting a false save failure.
@@ -859,16 +877,18 @@ impl FlashShotApp {
         path: &Path,
         source: crate::history::HistorySource,
     ) -> Option<String> {
+        let locale = self.settings.locale;
         if path.starts_with(self.history.root()) {
-            if let Err(error) = self.history.record_with_source(path.to_owned(), source) {
-                log::warn!(target: "flash_shot::history", "history_record_failed error={error}");
-                let error_detail = error.to_string();
-                return Some(self.settings.locale.format_template(
-                    crate::i18n::UiText::HistoryRecordFailed,
-                    &[("error", &error_detail)],
-                ));
-            }
-            return None;
+            return match Self::record_saved_history(&mut self.history, path, source, locale) {
+                Ok(note) => note,
+                Err(error) => {
+                    log::warn!(target: "flash_shot::history", "history_record_failed error={error}");
+                    Some(locale.format_template(
+                        UiText::HistoryRecordFailed,
+                        &[("error", &error.to_string())],
+                    ))
+                }
+            };
         }
 
         let Some(parent) = path.parent() else {
@@ -879,7 +899,7 @@ impl FlashShotApp {
                     .to_owned(),
             );
         };
-        let mut recovered = match crate::history::ScreenshotHistory::open_with_limit(
+        let mut recovered = match crate::history::ScreenshotHistory::open_for_recording(
             parent,
             self.history.limit(),
         ) {
@@ -893,14 +913,18 @@ impl FlashShotApp {
                 ));
             }
         };
-        if let Err(error) = recovered.record_with_source(path.to_owned(), source) {
-            log::warn!(target: "flash_shot::history", "history_recovery_record_failed error={error}");
-            let error_detail = error.to_string();
-            return Some(self.settings.locale.format_template(
-                crate::i18n::UiText::HistoryRecordFailed,
-                &[("error", &error_detail)],
-            ));
-        }
+        let cleanup_note = match Self::record_saved_history(&mut recovered, path, source, locale) {
+            Ok(note) => note,
+            Err(error) => {
+                log::warn!(target: "flash_shot::history", "history_recovery_record_failed error={error}");
+                return Some(locale.format_template(
+                    UiText::HistoryRecordFailed,
+                    &[("error", &error.to_string())],
+                ));
+            }
+        };
+        // A failed retention delete does not undo registration or prevent the
+        // recovered root from being adopted.
         self.history = recovered;
 
         let fallback_path = self.history.root().display().to_string();
@@ -917,6 +941,9 @@ impl FlashShotApp {
                 crate::i18n::UiText::HistoryFallbackPreferenceFailed,
                 &[("error", &error_detail)],
             ));
+        }
+        if let Some(cleanup_note) = cleanup_note {
+            note.push_str(&cleanup_note);
         }
         Some(note)
     }
@@ -1516,6 +1543,66 @@ mod tests {
         assert!(!finish_capture_teardown(&mut pending, first_id));
         assert!(finish_capture_teardown(&mut pending, second_id));
         assert!(pending.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn history_b9_all_save_sources_keep_success_and_report_retention_warning() {
+        use crate::history::{HistorySource, ScreenshotHistory};
+        use std::{fs, os::windows::fs::OpenOptionsExt};
+
+        for source in [
+            HistorySource::Selection,
+            HistorySource::FullScreen,
+            HistorySource::Scrolling,
+            HistorySource::Pinned,
+        ] {
+            let root = std::env::temp_dir()
+                .join(format!("flash-shot-b9-feedback-{}", uuid::Uuid::now_v7()));
+            fs::create_dir(&root).unwrap();
+            let root = root.canonicalize().unwrap();
+            let old = root.join("old.png");
+            let new = root.join("new.png");
+            fs::write(&old, b"old").unwrap();
+            fs::write(&new, b"new").unwrap();
+            let mut history = ScreenshotHistory::open_with_limit(&root, 1).unwrap();
+            history.record(old.clone()).unwrap();
+            let locked = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&old)
+                .unwrap();
+            assert!(fs::remove_file(&old).is_err());
+            let note = super::FlashShotApp::record_saved_history(
+                &mut history,
+                &new,
+                source,
+                Locale::English,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(note.contains("image saved and registered; history cleanup incomplete:"));
+            assert_eq!(history.entries().len(), 2);
+            assert_eq!(history.entries()[0].source, source);
+            assert_eq!(history.entries()[1].path, old);
+            assert_eq!(fs::read(&new).unwrap(), b"new");
+            assert_eq!(fs::read(&old).unwrap(), b"old");
+            drop(locked);
+            assert!(
+                super::FlashShotApp::record_saved_history(
+                    &mut history,
+                    &new,
+                    source,
+                    Locale::English
+                )
+                .unwrap()
+                .is_none()
+            );
+            assert_eq!(history.entries().len(), 1);
+            assert_eq!(history.entries()[0].source, source);
+            assert!(!old.exists());
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 
     #[test]
