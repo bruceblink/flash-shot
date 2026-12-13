@@ -67,6 +67,10 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b4_tests::b4_historical_native_fixture_preserves_all_668_rows'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b4_tests::b4_repeating_pattern_has_multiple_informative_alignments'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b4_tests::b4_rejected_frame_preserves_session_and_allows_retry'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11a_tests::b11a_worker_checks_without_mutating_and_commit_reuses_verified_joins'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11a_tests::b11a_cancelled_worker_cannot_mutate_new_session_or_release_its_lease'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11a_tests::b11a_changed_finish_options_revalidate_previously_tolerated_noise'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'app::workflow::scrolling::tests::b11a_append_completion_requires_current_generation_busy_collecting'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.

@@ -178,7 +178,8 @@ impl Render for ManualScrollControl {
         let frame_count = app.manual_scroll.frame_count();
         let capture_in_flight = app.manual_scroll_capture_in_flight;
         let auto_capture_pending = app.manual_scroll_auto_capture.is_some();
-        let controls_busy = capture_in_flight || auto_capture_pending;
+        let controls_busy =
+            capture_in_flight || auto_capture_pending || app.manual_scroll_finish_in_flight;
         let retry_available = app.manual_scroll.failure().is_some();
         let can_finish = app.manual_scroll.can_finish();
         let frame_count_label = manual_scroll_frame_count_label(locale, frame_count, can_finish);
