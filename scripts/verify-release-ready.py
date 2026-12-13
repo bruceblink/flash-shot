@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only pre-tag release gate. Requires Python 3.11+, Git and authenticated gh."""
+"""Read-only pre-tag and tagged-source release gates (Python 3.11+, Git, gh)."""
 from __future__ import annotations
 
 import argparse
@@ -110,6 +110,9 @@ def verify_jobs(info: dict, sha: str, run_id: int) -> None:
     steps = rust[0].get("steps")
     require(isinstance(steps, list), "Missing required CI step evidence.")
     required = {
+        "Install pinned Rust toolchain",
+        "Run python scripts/test-verify-release-ready.py",
+        "Run python scripts/test-release-bundle.py",
         "Validate native Windows MSVC and export regressions",
         "Upload native validation evidence",
         "Run .\\scripts\\package-installer.ps1 -ValidateOnly",
@@ -127,6 +130,81 @@ def verify_jobs(info: dict, sha: str, run_id: int) -> None:
         require(len(matching) == 1 and matching[0].get("status") == "completed"
                 and matching[0].get("conclusion") == "success",
                 f"Required CI step did not pass: {name}")
+
+
+def verify_main_ci(root: Path, sha: str) -> dict:
+    latest = json.loads(run(
+        root, "gh", "run", "list", "--repo", REPOSITORY, "--workflow", "ci.yml",
+        "--branch", "main", "--commit", sha, "--event", "push", "--limit", "1", "--json", FIELDS,
+    ))
+    ci = verify_ci(latest, sha)
+    detail = json.loads(run(
+        root, "gh", "run", "view", str(ci["databaseId"]), "--repo", REPOSITORY,
+        "--json", FIELDS + ",jobs",
+    ))
+    verify_jobs(detail, sha, ci["databaseId"])
+    return ci
+
+
+def api_object(root: Path, endpoint: str) -> dict:
+    value = json.loads(run(root, "gh", "api", "--hostname", "github.com", endpoint))
+    require(isinstance(value, dict), "Invalid GitHub reference response.")
+    return value
+
+
+def tagged_identity(root: Path, tag: str) -> tuple[str, str]:
+    """Resolve an annotated tag using authenticated read-only API calls."""
+    version_tuple(tag)
+    ref = f"refs/tags/{tag}"
+    remote = api_object(root, f"repos/{REPOSITORY}/git/ref/tags/{tag}")
+    obj = remote.get("object", {})
+    require(remote.get("ref") == ref and obj.get("type") == "tag",
+            "Remote release tag must be an annotated tag.")
+    tag_sha = obj.get("sha", "")
+    require(isinstance(tag_sha, str) and SHA.fullmatch(tag_sha) is not None, "Invalid tag object SHA.")
+    annotation = api_object(root, f"repos/{REPOSITORY}/git/tags/{tag_sha}")
+    target = annotation.get("object", {})
+    sha = target.get("sha", "")
+    require(annotation.get("sha") == tag_sha and annotation.get("tag") == tag
+            and target.get("type") == "commit" and isinstance(sha, str)
+            and SHA.fullmatch(sha) is not None, "Tag does not directly identify a commit.")
+    require(run(root, "git", "rev-parse", ref) == tag_sha
+            and run(root, "git", "rev-parse", ref + "^{commit}") == sha,
+            "Local and remote release tags differ.")
+    return tag_sha, sha
+
+
+def verify_tagged(root: Path, tag: str) -> dict:
+    """Before packaging or draft creation, recheck the existing exact tag/CI.
+
+    This gate cannot prove when a tag was pushed. The operator must still run
+    the pre-tag gate before creating it; no tag or release is created here.
+    """
+    version_tuple(tag)
+    verify_origin(run(root, "git", "remote", "get-url", "origin"))
+    require(not run(root, "git", "status", "--porcelain=v1", "--untracked-files=all"),
+            "Worktree is not clean.")
+    tag_sha, sha = tagged_identity(root, tag)
+    require(run(root, "git", "rev-parse", "HEAD") == sha, "Checkout does not equal the tagged commit.")
+    tree = run(root, "git", "rev-parse", "HEAD^{tree}")
+    require(SHA.fullmatch(tree) is not None, "Invalid Git tree identity.")
+    main = api_object(root, f"repos/{REPOSITORY}/git/ref/heads/main")
+    obj = main.get("object", {})
+    main_sha = obj.get("sha", "")
+    require(main.get("ref") == "refs/heads/main" and obj.get("type") == "commit"
+            and isinstance(main_sha, str) and SHA.fullmatch(main_sha) is not None,
+            "Invalid remote main identity.")
+    # Full checkout is required. An unavailable main object or non-ancestor
+    # candidate fails; never fetch/execute a different source automatically.
+    run(root, "git", "merge-base", "--is-ancestor", sha, main_sha)
+    verify_versions(root, tag)
+    ci = verify_main_ci(root, sha)
+    require(tagged_identity(root, tag) == (tag_sha, sha)
+            and run(root, "git", "rev-parse", "HEAD") == sha
+            and not run(root, "git", "status", "--porcelain=v1", "--untracked-files=all"),
+            "Release tag or checkout changed during verification.")
+    return {"tag": tag, "tag_sha": tag_sha, "sha": sha, "tree": tree,
+            "ci_run_id": ci["databaseId"], "ci_url": ci["url"]}
 
 
 def verify(root: Path, tag: str) -> dict:
@@ -150,16 +228,7 @@ def verify(root: Path, tag: str) -> dict:
         if ref.startswith("refs/tags/") and TAG.fullmatch(ref.removeprefix("refs/tags/"))
     ]
     require(all(requested > old for old in stable), "Version must exceed every existing stable tag.")
-    latest = json.loads(run(
-        root, "gh", "run", "list", "--repo", REPOSITORY, "--workflow", "ci.yml",
-        "--branch", "main", "--commit", sha, "--event", "push", "--limit", "1", "--json", FIELDS,
-    ))
-    ci = verify_ci(latest, sha)
-    detail = json.loads(run(
-        root, "gh", "run", "view", str(ci["databaseId"]), "--repo", REPOSITORY,
-        "--json", FIELDS + ",jobs",
-    ))
-    verify_jobs(detail, sha, ci["databaseId"])
+    ci = verify_main_ci(root, sha)
     # Recheck after the API query. This is not a distributed release lock;
     # repeat the gate immediately before creating the approved tag.
     require(run(root, "git", "rev-parse", "HEAD") == sha
@@ -176,14 +245,21 @@ def verify(root: Path, tag: str) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--tagged", action="store_true", help="verify an existing annotated release tag")
+    parser.add_argument("--output", type=Path, help="write the evidence JSON to a new file")
     args = parser.parse_args()
     try:
-        evidence = verify(ROOT, args.tag)
+        evidence = (verify_tagged if args.tagged else verify)(ROOT, args.tag)
+        if args.output is not None:
+            with args.output.open("x", encoding="utf-8", newline="\n") as f:
+                json.dump(evidence, f, indent=2)
+                f.write("\n")
     except (GateError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(f"BLOCKED: {error}", file=sys.stderr)
         return 1
     print(json.dumps(evidence, indent=2))
-    print("Pre-tag technical gate passed. Verify release scope and signing approval before tagging.")
+    print("Tagged source gate passed." if args.tagged else
+          "Pre-tag technical gate passed. Verify release scope and signing approval before tagging.")
     return 0
 
 

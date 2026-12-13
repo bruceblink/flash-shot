@@ -46,9 +46,9 @@ Windows 可能显示 SmartScreen 或“未知发布者”警告；请只从上�
 
 ## 运行
 
-环境要求：
+环境要求（Windows 本地构建从仓库根目录执行，先在同一 PowerShell 进程运行 . .\scripts\windows-build-environment.ps1，再运行 Initialize-FlashShotWindowsBuild）：
 
-- Rust 1.95 或更高版本；
+- 由 rust-toolchain.toml 固定的 Rust 1.100.1；
 - Visual Studio 2022 MSVC 工具链与 Windows SDK；
 - GPUI 在目标平台所需的原生构建环境。
 
@@ -110,7 +110,8 @@ Record 页的 `Video folder` 会显示当前 MP4 目录，并提供选择、恢�
 cargo fmt --all -- --check
 cargo check --workspace --all-targets --all-features --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --locked -p flash-shot-domain -p flash-shot-image --all-features
+cargo test --workspace --locked
+cargo test --workspace --all-features --locked
 ```
 
 Q1a 已完成验收：普通工作区测试与原生桌面测试隔离，已通过 Windows Session 0 非交互验证。普通测试不得启用桌面权限。仅在明确隔离的 Windows 交互环境中执行以下原生测试（会读取屏幕、注册热键、创建托盘通知）：

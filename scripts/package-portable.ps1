@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$metadata = & cargo metadata --no-deps --format-version 1 --manifest-path (Join-Path $root "Cargo.toml") | ConvertFrom-Json
+$metadata = & cargo metadata --locked --no-deps --format-version 1 --manifest-path (Join-Path $root "Cargo.toml") | ConvertFrom-Json
 $package = $metadata.packages | Where-Object { $_.name -eq "flash-shot" } | Select-Object -First 1
 if ($null -eq $package) {
     throw "Cargo metadata did not contain the flash-shot package."
@@ -20,7 +20,7 @@ if ($rustHost -notmatch "-pc-windows-msvc$") {
 $releaseDirectory = Join-Path $metadata.target_directory (Join-Path $rustHost "release")
 $executable = Join-Path $releaseDirectory "flash-shot.exe"
 if (-not $SkipBuild) {
-    & cargo build --release --bin flash-shot --target $rustHost --manifest-path $package.manifest_path
+    & cargo build --release --locked --bin flash-shot --target $rustHost --manifest-path $package.manifest_path
     if ($LASTEXITCODE -ne 0) {
         throw "Release build failed with exit code $LASTEXITCODE."
     }
