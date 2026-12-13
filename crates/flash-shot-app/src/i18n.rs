@@ -515,6 +515,7 @@ pub enum UiText {
     SaveFailedKeepSelection,
     SaveFailedNeedsNewCapture,
     HistoryRecordFailed,
+    HistoryRecordCleanupIncomplete,
     HistoryFilesRemovedIndexFailed,
     HistoryRetentionUpdateFailed,
     HistoryRetentionUpdating,
@@ -1324,6 +1325,9 @@ impl UiText {
             Self::HistoryRecordFailed => {
                 " (history unavailable: {error}; the image was saved and can be used normally)"
             }
+            Self::HistoryRecordCleanupIncomplete => {
+                " (image saved and registered; history cleanup incomplete: {error}. Retry cleanup.)"
+            }
             Self::HistoryFilesRemovedIndexFailed => {
                 "Capture files were removed, but history could not be updated: {error}. Reopen Library to refresh."
             }
@@ -2129,6 +2133,9 @@ impl UiText {
                 "保存失败：{error}；当前截图无法继续编辑，请开始新的截图。"
             }
             Self::HistoryRecordFailed => "（历史记录不可用：{error}；图片已保存，仍可正常使用）",
+            Self::HistoryRecordCleanupIncomplete => {
+                "（图片已保存并登记；历史清理未完成：{error}。请重试清理。）"
+            }
             Self::HistoryFilesRemovedIndexFailed => {
                 "截图文件已移除，但历史记录未能更新：{error}。请重新打开图库刷新。"
             }
@@ -3828,6 +3835,13 @@ mod tests {
                 &[("error", "index is read-only")],
                 " (history unavailable: index is read-only; the image was saved and can be used normally)",
                 "（历史记录不可用：index is read-only；图片已保存，仍可正常使用）",
+            ),
+            (
+                UiText::HistoryRecordCleanupIncomplete,
+                &[("error", "file is locked")],
+                &[("error", "file is locked")],
+                " (image saved and registered; history cleanup incomplete: file is locked. Retry cleanup.)",
+                "（图片已保存并登记；历史清理未完成：file is locked。请重试清理。）",
             ),
             (
                 UiText::HistoryFilesRemovedIndexFailed,
