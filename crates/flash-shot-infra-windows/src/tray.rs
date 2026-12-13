@@ -1126,7 +1126,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires explicit native desktop permission"]
     fn tray_starts_and_stops_cleanly() {
+        crate::native_desktop_tests::require_permission();
         let (tray, _events) = TrayService::start().unwrap();
         assert!(tray.is_active());
         tray.notify(TrayNotification::new("Flash Shot", "Notification test"))

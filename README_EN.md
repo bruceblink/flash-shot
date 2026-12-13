@@ -164,7 +164,13 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --locked -p flash-shot-domain -p flash-shot-image --all-features
 ```
 
-Until Q1a is complete, full workspace tests may capture a real desktop or register system hotkeys. Run them only in an explicitly isolated Windows interactive environment; see the development plan.
+Q1a is pending native acceptance. Real desktop tests now require a separate explicit opt-in. Ordinary tests must not enable desktop authorization; until native acceptance is complete, follow the development plan's environment restrictions. Run the following only on an explicitly isolated interactive Windows desktop (screen reads, native hotkeys, and tray notifications):
+
+```powershell
+.\scripts\test-native-desktop.ps1 -EvidenceRoot target\native-desktop-tests -AllowDesktopAccess
+```
+
+Omitting -AllowDesktopAccess refuses execution. CI records ordinary tests, authorization denials, and actual native tests separately.
 
 Current work, deferred items, and acceptance conditions are maintained in the
 [mainline development plan](docs/01-development-plan.md). Historical results are kept in the

@@ -36,7 +36,14 @@ jobs:
           cargo fmt --all -- --check
           cargo check --workspace --all-targets
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          # Preserve the native desktop gate after ordinary tests are isolated.
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          Remove-Item Env:FLASH_SHOT_ALLOW_NATIVE_DESKTOP_TESTS -ErrorAction SilentlyContinue
+          $ordinaryLog = Join-Path $env:RUNNER_TEMP 'flash-shot-release-workspace-tests.log'
+          cargo test --workspace --locked --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath $ordinaryLog
+          if ($LASTEXITCODE -ne 0) { throw 'Ordinary release workspace tests failed.' }
+          .\scripts\test-native-desktop.ps1 -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'flash-shot-release-desktop-tests') -AllowDesktopAccess -RequireHostedRunner -OrdinaryTestLog $ordinaryLog
       - name: Install Inno Setup
         shell: pwsh
         run: choco install innosetup --no-progress --yes

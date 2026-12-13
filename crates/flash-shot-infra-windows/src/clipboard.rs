@@ -463,7 +463,9 @@ mod platform {
         use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
 
         #[test]
+        #[ignore = "requires explicit native desktop permission"]
         fn clipboard_owner_is_a_hidden_thread_window_with_bounded_lifetime() {
+            crate::native_desktop_tests::require_permission();
             let owner = ClipboardOwnerWindow::new().unwrap();
             let handle = owner.handle;
             // SAFETY: the handle belongs to the owner that is alive in this scope.
