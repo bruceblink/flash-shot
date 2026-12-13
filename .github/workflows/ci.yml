@@ -51,6 +51,7 @@ jobs:
       - name: Validate native Windows MSVC and export regressions
         shell: pwsh
         env:
+          FLASH_SHOT_B8_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/b8-') }}
           FLASH_SHOT_B3_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/b3-') }}
           FLASH_SHOT_GPUI_UI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/gpui-') }}
         run: |
@@ -105,13 +106,15 @@ jobs:
           Invoke-CheckedCargo -Name 'check' -CargoArgs @('check','--workspace','--all-targets','--all-features','--locked','--target','x86_64-pc-windows-msvc')
           Invoke-CheckedCargo -Name 'clippy' -CargoArgs @('clippy','--workspace','--all-targets','--all-features','--locked','--target','x86_64-pc-windows-msvc','--','-D','warnings')
           Invoke-CheckedCargo -Name 'domain-image-tests' -CargoArgs @('test','--locked','-p','flash-shot-domain','-p','flash-shot-image','--all-features','--target','x86_64-pc-windows-msvc')
-          foreach ($filter in @('annotation_document','quick_save','editable_project','open_image_project','annotation_project')) {
+          foreach ($filter in @('annotation_document','quick_save','editable_project','open_image_project','annotation_project','final_save_')) {
             Invoke-CheckedCargo -Name "app-$filter" -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc',$filter)
           }
           Assert-ExecutedTest -LogName 'domain-image-tests' -TestName 'windows_destination_without_delete_sharing_is_preserved_and_retryable'
           Assert-ExecutedTest -LogName 'domain-image-tests' -TestName 'windows_image_exports_preserve_locked_destination_and_retry'
           Assert-ExecutedTest -LogName 'app-annotation_document' -TestName 'annotation_document_save_preserves_locked_destination_and_retry'
           Assert-ExecutedTest -LogName 'app-editable_project' -TestName 'editable_project_windows_locked_sidecar_restores_png_and_retries'
+          Assert-ExecutedTest -LogName 'app-final_save_' -TestName 'final_save_project_requires_group_consent_for_pair_and_orphan_sidecar'
+          Assert-ExecutedTest -LogName 'app-final_save_' -TestName 'final_save_rechecks_members_after_authorization'
           # Retain the existing default-feature workspace test gate on the isolated hosted VM.
           Invoke-CheckedCargo -Name 'workspace-tests' -CargoArgs @('test','--workspace','--locked','--target','x86_64-pc-windows-msvc')
           if ($env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
@@ -124,7 +127,7 @@ jobs:
             Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll_wheel_delta_rejects_overflow_and_preserves_direction'
             Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'wheel_message_preserves_signed_delta_and_screen_coordinates'
           }
-          if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
+          if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B8_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
             $uiEvidence = Join-Path $evidence 'b3-native-ui'
             New-Item -ItemType Directory -Path $uiEvidence -Force | Out-Null
             $sessionId = (Get-Process -Id $PID).SessionId

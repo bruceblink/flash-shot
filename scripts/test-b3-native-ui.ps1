@@ -92,7 +92,8 @@ try {
         throw 'Native project-save report is incomplete or failed.'
     }
     foreach ($field in @('cancelled_unchanged','overwrite_refused_unchanged','locked_sidecar_unchanged',
-            'same_editor_retry','saved_annotations_match','reopened_annotations_match','no_staging_residue','input_released')) {
+            'same_editor_retry','normalized_project_refusals_unchanged','orphan_sidecar_refusal_unchanged',
+            'normalized_image_refusal_unchanged','normalized_annotations_refusal_unchanged','saved_annotations_match','reopened_annotations_match','no_staging_residue','input_released')) {
         if ($project.$field -ne $true) { throw "Required project result failed: $field" }
     }
     if ($project.saved_pixels.exact_match -ne $true -or $project.reopened_pixels.exact_match -ne $true -or
@@ -105,13 +106,16 @@ try {
     foreach ($name in @('01-project-editor.png','02-project-cancel-dialog.png','03-project-cancelled.png',
             '04-project-refuse-dialog.png','05-project-refuse-confirm.png','06-project-refused.png',
             '07-project-locked-dialog.png','08-project-locked-confirm.png','09-project-rollback.png',
-            '10-project-retry-dialog.png','11-project-retry-confirm.png','12-project-saved.png','13-project-reopened.png')) {
+            '10-project-retry-dialog.png','11-project-retry-confirm.png','12-project-saved.png','13-project-reopened.png',
+            'b8-project-missing-suffix-refused.png','b8-project-changed-suffix-refused.png',
+            'b8-orphan-refused.png','b8-image-refused.png','b8-image-refusal-unchanged.png','b8-annotations-refused.png',
+            '08-project-locked-confirm-final.png','11-project-retry-confirm-final.png')) {
         $path = Join-Path $screenshots $name
         if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -le 8) {
             throw "Missing native screenshot: $name"
         }
     }
-    'PASS: actual Save dialog cancel/refusal/confirmation, locked-sidecar recovery, same-editor retry, reopened pixels/annotations, process exit and cleanup' |
+    'PASS: actual Save dialog cancel/refusal/confirmation, final-path and orphan-sidecar refusals, locked-sidecar recovery, same-editor retry, reopened pixels/annotations, process exit and cleanup' |
         Set-Content -LiteralPath $statusPath
     Write-Host (Get-Content -Raw -LiteralPath $statusPath)
 } catch {

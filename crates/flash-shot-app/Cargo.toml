@@ -17,7 +17,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
-dev-tools = ["dep:qrcode"]
+dev-tools = ["dep:qrcode", "dep:windows"]
 
 [dependencies]
 flash-shot-domain.workspace = true
@@ -40,4 +40,5 @@ ureq.workspace = true
 uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows = { workspace = true, optional = true }
 windows-sys.workspace = true
