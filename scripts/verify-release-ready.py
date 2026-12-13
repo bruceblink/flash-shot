@@ -115,7 +115,6 @@ def verify_jobs(info: dict, sha: str, run_id: int) -> None:
         "Run python scripts/test-release-bundle.py",
         "Validate native Windows MSVC and export regressions",
         "Upload native validation evidence",
-        "Run .\\scripts\\package-installer.ps1 -ValidateOnly",
         "Run .\\scripts\\test-fetch-inno-language.ps1",
         "Run .\\scripts\\test-package-installer.ps1",
         "Run .\\scripts\\test-portable-package.ps1",

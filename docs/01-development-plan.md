@@ -176,6 +176,8 @@ cargo test --workspace --locked
 cargo test --workspace --all-features --locked
 ```
 
+CI 优化候选：仅 main 推送和以 main 为目标的 PR（opened/synchronize/reopened）在构建输入白名单命中时运行；文档、仓库管理及 Linux 专用可行性脚本不触发 Windows CI。默认/全特性普通测试各运行一次，原领域/图像及七组应用专项由全特性完整测试覆盖，在同一日志上强制核对原有关键回归；保留原生桌面、按切片触发的真实 UI 和 Release 构建。移除被安装器回归覆盖的独立 ValidateOnly 步骤，Tag 前准确主线 CI 门禁同步要求完整安装器回归。PR 只恢复缓存，成功 main push 才保存缓存；初次依赖变化的 PR 仍可能冷编译。候选实际 Windows CI 通过前不宣称耗时节省已实现。新增构建输入目录时必须同步白名单。
+
 普通工作区测试与真实桌面验收分别记录结果。任一部分未执行时不得写成完整验收通过。
 2026-12-11 的历史静态审查见 [审查报告](04-code-review-2026-12-11.md)。B10/B3 后续实际 Windows CI 和独立 Linux 验收见 [B10 原生验收记录](05-b10-native-acceptance-2026-12-12.md) 和 [B3 原生验收记录](06-b3-native-acceptance-2026-12-12.md)。2026-11-14 的历史隔离测试见 [旧审查验证结果](03-code-review-2026-11-14.md#4-本轮验证结果与限制)，不沿用旧日志替代当前验证。
 

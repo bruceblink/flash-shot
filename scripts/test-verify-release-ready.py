@@ -40,7 +40,6 @@ class ReadyTests(unittest.TestCase):
                 "Run python scripts/test-release-bundle.py",
                 "Validate native Windows MSVC and export regressions",
                 "Upload native validation evidence",
-                "Run .\\scripts\\package-installer.ps1 -ValidateOnly",
                 "Run .\\scripts\\test-fetch-inno-language.ps1",
                 "Run .\\scripts\\test-package-installer.ps1",
                 "Run .\\scripts\\test-portable-package.ps1",
@@ -139,6 +138,18 @@ class ReadyTests(unittest.TestCase):
             self.verify()
         self.steps.pop(0)
         with self.assertRaises(gate.GateError):
+            self.verify()
+
+    def test_installer_fixture_step_cannot_be_replaced_by_preflight(self):
+        # The consolidated installer fixture includes unsigned ValidateOnly
+        # and additional negative cases. A standalone preflight is not a substitute.
+        for step in self.steps:
+            if step["name"] == "Run .\\scripts\\test-package-installer.ps1":
+                step["name"] = "Run .\\scripts\\package-installer.ps1 -ValidateOnly"
+                break
+        else:
+            self.fail("Missing installer fixture in the required steps.")
+        with self.assertRaisesRegex(gate.GateError, "Required CI step did not pass"):
             self.verify()
 
     def test_missing_or_failed_job(self):
