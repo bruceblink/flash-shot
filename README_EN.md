@@ -16,6 +16,9 @@ The current mainline implements native Windows capture, annotation, scrolling ca
 
 The current `gpui` dependency uses the published `gpui-kit 0.13.0` package, and `gpui_platform` uses `gpui-pre-platform 0.3.16`. See the root `Cargo.toml` for the version configuration.
 
+The source version remains `0.2.1`. Published versions are identified by published GitHub Releases. Post-`v0.2.1` mainline changes appear under Unreleased in [CHANGELOG](CHANGELOG.md), not as a new release.
+B10, B3 and B8 save protection and the GPUI Kit 0.13.0 upgrade have been merged with native Windows acceptance. B9 history retention protection and the known B4 scrolling-stitch row-loss defect remain open; see the [mainline development plan](docs/01-development-plan.md).
+
 The repository currently includes:
 
 - virtual-desktop capture, physical-pixel and mixed-DPI handling paths, window/control inspection, magnification, and keyboard nudging on Windows; real multi-display and 150%/200% matrices remain in D1 acceptance;
@@ -35,11 +38,13 @@ the real-environment matrix.
 ## Download and security notice
 
 Prebuilt binaries are distributed only through [GitHub Releases](https://github.com/bruceblink/flash-shot/releases).
-The Windows installer and portable build are intentionally unsigned, so the GitHub Release workflow
+The existing Windows installer and portable release policy explicitly allows unsigned assets, so the GitHub Release workflow
 does not require or use `WINDOWS_SIGNING_CERTIFICATE_BASE64` or
 `WINDOWS_SIGNING_CERTIFICATE_PASSWORD`. Windows may show a SmartScreen or unknown-publisher warning.
 Download only from the page above, verify the accompanying SHA-256 sidecar and release manifest, and
-continue only if you accept that risk.
+continue only if you accept that risk. SHA-256 integrity checks are not digital signatures. Signed releases must pass Authenticode verification; a signing failure must never silently fall back to unsigned distribution.
+
+The [release policy](docs/release-policy.md) requires successful mainline CI for the exact version-preparation commit before creating the formal tag. Verify downloaded draft assets, signature status and install/startup behavior before publication, then verify the published GitHub Release again. No container image is distributed by this desktop project; image verification is not applicable.
 
 ## Run
 
@@ -155,9 +160,11 @@ Set `FLASH_SHOT_UPDATE_ENDPOINT` to an HTTPS URL serving a verified `release-man
 ```powershell
 cargo fmt --all -- --check
 cargo check --workspace --all-targets --all-features --locked
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --all-features --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --locked -p flash-shot-domain -p flash-shot-image --all-features
 ```
+
+Until Q1a is complete, full workspace tests may capture a real desktop or register system hotkeys. Run them only in an explicitly isolated Windows interactive environment; see the development plan.
 
 Current work, deferred items, and acceptance conditions are maintained in the
 [mainline development plan](docs/01-development-plan.md). Historical results are kept in the
@@ -365,6 +372,11 @@ It still injects no global input and does not write the system clipboard:
 ```
 
 ## Documentation
+
+- [CHANGELOG](CHANGELOG.md)
+- [Release policy (Chinese)](docs/release-policy.md)
+- [Windows distribution and deployment](docs/windows-distribution.md)
+- [B8 native acceptance record (Chinese)](docs/08-b8-native-acceptance-2026-12-13.md)
 
 - [Product requirements (Chinese)](docs/requirements.md)
 - [Development design (Chinese)](docs/architecture.md)

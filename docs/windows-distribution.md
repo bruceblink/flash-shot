@@ -1,4 +1,6 @@
-# Windows Distribution
+# Windows Distribution and Deployment
+
+The authoritative [Release policy](release-policy.md) governs version preparation, exact-mainline CI before tagging, signing/image decisions and post-publication checks. This manual provides operational commands; it does not authorize a new version by itself.
 
 ## Portable package
 
@@ -126,16 +128,28 @@ The application makes no update network request until the user clicks the button
 
 ## GitHub release workflow
 
-The repository packages a Windows release when a `v<major>.<minor>.<patch>` tag is pushed, or when the `Release` workflow is manually run for an existing tag. The tag must exactly match the Cargo package version; for example, `Cargo.toml` version `0.2.0` requires tag `v0.2.0`:
+The repository packages a Windows release when a `v<major>.<minor>.<patch>` tag is pushed, or when the `Release` workflow is manually run for an existing tag. Never create the formal tag before the exact version-preparation commit on main has passed its mainline CI. Complete the [Release policy](release-policy.md) gates first. On a clean synchronized main checkout, use Python 3.11+, Git and authenticated GitHub CLI.
 
 ```powershell
-git tag v0.2.0
-git push origin v0.2.0
+$tag = Read-Host "Approved new vMAJOR.MINOR.PATCH tag"
+$sha = (git rev-parse HEAD).Trim()
+python scripts/verify-release-ready.py --tag $tag
+if ($LASTEXITCODE -ne 0) { throw "Pre-tag release gate failed; do not create the tag." }
+# Review CI, release approval, signature mode and the absence of another publisher.
+# Repeat immediately before tagging; use the exact accepted SHA, not floating HEAD.
+if ((git rev-parse HEAD).Trim() -ne $sha) { throw "Version preparation changed." }
+python scripts/verify-release-ready.py --tag $tag
+if ($LASTEXITCODE -ne 0) { throw "Pre-tag release gate failed." }
+git tag -a $tag $sha -m "Flash Shot $tag"
+if ($LASTEXITCODE -ne 0) { throw "Tag creation failed." }
+git push origin "refs/tags/$tag"
+if ($LASTEXITCODE -ne 0) { throw "Tag push failed; inspect the existing tag before retrying." }
+git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}"
 ```
 
-No signing secrets are required for the current GitHub workflow. Flash Shot is open source, so the
-default release deliberately publishes unsigned Windows assets and accepts the normal SmartScreen and
-publisher-trust warning as an explicit project risk. Users can inspect the source, SHA-256 sidecars, and
+If signed tags are required, use `git tag -s` instead of `-a` and verify the expected signing identity with `git verify-tag $tag` before push. Compare the remote peeled commit to $sha. Do not force-push a release tag. The read-only check does not create tags, and the existing workflow still starts after tag creation; this is an operator gate, not a server-side push restriction.
+
+No signing secrets are required for the current GitHub workflow. The existing approved default deliberately builds unsigned Windows assets and accepts the normal SmartScreen and publisher-trust warning as an explicit project risk. Record the signing mode for every release; a signing failure must not silently fall back to unsigned mode. Users can inspect the source, SHA-256 sidecars, and
 release manifest before running an asset.
 
 `package-github-release.ps1` packages unsigned assets by default. The optional `-RequireSignature` mode
@@ -152,22 +166,55 @@ downloading and verifying the uploaded assets.
 
 ## Release checks
 
+Use the checked-out tagged source and its exact Cargo version. Verify the remote tag commit and the pre-tag CI evidence before publication. Retain downloaded files in a fresh empty directory when inspecting assets; never combine files from different builds.
+
 Before publishing a draft, download and verify every uploaded asset, its SHA-256 sidecar, and `release-manifest.json`; the command also performs the portable startup preflight:
 
 ```powershell
-$tag = "v0.2.0" # Replace with the actual new draft tag.
+$tag = Read-Host "Existing approved draft tag"
 .\scripts\verify-github-release.ps1 -Tag $tag -RequireDraft
 ```
 
 With `-RequireDraft`, it also rejects a release that has already been published, keeping this check as an explicit pre-publish gate. It deletes its temporary download directory after a successful or failed check. Pass `-OutputDirectory target\release-v0.2.0` to retain the downloaded assets for manual inspection. The GitHub runner proves the unsigned setup, install, startup, and uninstall path on its fresh account; the operator still manually checks screenshot capture, annotation, save/copy, and the FFmpeg recording path before publishing the draft.
 
-After those checks pass, publish the verified draft, explicitly make it the latest release, and then
-repeat the downloaded-asset verification without the draft guard:
+### Signature and artifact inspection
+
+Before publishing, record the actual Authenticode status of the setup EXE, the extracted portable EXE and the installed EXE, and the approved signature mode. First use the existing verifier to download the draft to a new directory and validate its exact asset set, manifest, checksums and portable startup.
 
 ```powershell
-gh release edit $tag --draft=false --latest
-.\scripts\verify-github-release.ps1 -Tag $tag
+$evidence = Join-Path "target" ("release-verification-" + [guid]::NewGuid())
+.\scripts\verify-github-release.ps1 -Tag $tag -RequireDraft -OutputDirectory $evidence
+$setup = @(Get-ChildItem -LiteralPath $evidence -Filter "*-windows-setup.exe" -File)
+$zip = @(Get-ChildItem -LiteralPath $evidence -Filter "*-windows-*.zip" -File)
+if ($setup.Count -ne 1 -or $zip.Count -ne 1) { throw "Unexpected asset inventory." }
+$extract = Join-Path $evidence "portable-inspection"
+Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $extract
+$exe = @(Get-ChildItem -LiteralPath $extract -Filter "flash-shot.exe" -File -Recurse)
+if ($exe.Count -ne 1) { throw "Unexpected portable executable inventory." }
+Get-AuthenticodeSignature -LiteralPath $setup[0].FullName, $exe[0].FullName |
+    Select-Object Path, Status, SignerCertificate, TimeStamperCertificate
+.\scripts\smoke-installer.ps1 -InstallerPath $setup[0].FullName
 ```
+
+The installer smoke test runs and cleans an isolated installation. In addition, on a disposable Windows account or VM, install the verified installer into an isolated directory, read the installed flash-shot.exe signature before uninstalling, and record the result. In approved unsigned mode all three EXEs must be NotSigned; retain the publisher-trust warning. For signed mode, require Valid, expected certificate identity/thumbprint and timestamp for all three EXEs; pass -RequireSignature to verify-github-release.ps1 and smoke-installer.ps1. SHA-256 is not a signature. Unexpected or unverifiable status blocks publication. Do not use signing secrets in ordinary unsigned runs.
+
+No container image is distributed by Flash Shot; record N/A. If the approved release scope later includes a container, follow the Release policy for digest-bound smoke tests, SBOM, provenance and Cosign verification.
+
+### Publish and verify again
+
+Only after all policy checks pass and the release is approved, publish the same verified draft, explicitly make it the latest stable release, and repeat the download verification:
+
+```powershell
+gh release edit $tag --repo bruceblink/flash-shot --draft=false --latest
+if ($LASTEXITCODE -ne 0) { throw "Release publication failed." }
+.\scripts\verify-github-release.ps1 -Tag $tag
+gh release view $tag --repo bruceblink/flash-shot --json tagName,isDraft,isPrerelease,url,assets,publishedAt
+git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}"
+```
+
+For signed releases, repeat with -RequireSignature. Confirm the release is public and not prerelease, the peeled tag commit has not changed, and the actual downloaded asset SHA-256 values and signature results match the pre-publication record. Retain the evidence required by the Release policy.
 
 Publishing changes only the GitHub Release state. It must not move the existing tag or regenerate assets
 from a different commit.
+
+Failed verification never authorizes moving a tag or replacing public assets.

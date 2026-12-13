@@ -16,6 +16,9 @@ Flash Shot 是一款使用 Rust 和 [GPUI](https://www.gpui.rs/) 构建的高性
 
 当前 `gpui` 使用发布版 `gpui-kit 0.13.0`，`gpui_platform` 使用 `gpui-pre-platform 0.3.16`，版本配置见根目录 `Cargo.toml`。
 
+当前源码版本为 `0.2.1`；正式版本以 GitHub Releases 上的已发布记录为准。自 `v0.2.1` 以来的主线变更记入 [CHANGELOG](CHANGELOG.md) 的 Unreleased 段，不视为已发布内容。
+B10、B3、B8 的保存保护及 GPUI Kit 0.13.0 升级已合并并通过各自的 Windows 验收。B9 历史清理保护与 B4 滚动拼接少行问题仍待处理，见 [主线开发计划](docs/01-development-plan.md)。
+
 当前已包含：
 
 - Windows 虚拟桌面截图、物理像素坐标与混合 DPI 处理路径、窗口/控件识别、放大镜和键盘微调；真实多屏与 150%/200% 矩阵仍按 D1 验收；
@@ -34,10 +37,12 @@ Flash Shot 是一款使用 Rust 和 [GPUI](https://www.gpui.rs/) 构建的高性
 ## 下载与安全提示
 
 预编译版本只通过 [GitHub Releases](https://github.com/bruceblink/flash-shot/releases) 发布。
-当前 Windows 安装器和便携版有意保持未签名，因此项目不需要、也不会在 GitHub Release 工作流中
+当前 Windows 安装器和便携版默认采用明确记录的未签名分发策略，因此现有 GitHub Release 工作流不需要
 配置 `WINDOWS_SIGNING_CERTIFICATE_BASE64` 或 `WINDOWS_SIGNING_CERTIFICATE_PASSWORD`。
 Windows 可能显示 SmartScreen 或“未知发布者”警告；请只从上述页面下载，核对随附的 SHA-256
-校验文件和发布清单，并仅在接受该风险后继续运行。
+校验文件和发布清单，并仅在接受该风险后继续运行。SHA-256 校验不等于数字签名；采用签名发布时必须实际核验 Authenticode，不允许失败后静默降级。
+
+正式发布遵循 [Release 规范](docs/release-policy.md)：先同步版本及文档，通过准确主线提交的 CI，再创建正式 Tag；验证 Draft Release 的实际产物、签名状态及安装/启动流程后公开，发布后重新下载核验。当前项目没有容器镜像发布，镜像检查为不适用。
 
 ## 运行
 
@@ -104,9 +109,11 @@ Record 页的 `Video folder` 会显示当前 MP4 目录，并提供选择、恢�
 ```powershell
 cargo fmt --all -- --check
 cargo check --workspace --all-targets --all-features --locked
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --all-features --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --locked -p flash-shot-domain -p flash-shot-image --all-features
 ```
+
+Q1a 完成前，完整 workspace tests 包含真实桌面采集及热键注册，仅在明确隔离的 Windows 交互环境运行；命令和范围见开发计划。
 
 当前待办、暂缓项和验收条件统一记录在
 [主线开发计划](docs/01-development-plan.md)，历史运行结果见 [Windows 手工验收记录](docs/windows-manual-acceptance.md)。
@@ -219,6 +226,10 @@ FFmpeg 能力快照：
 
 ## 文档
 
+- [CHANGELOG](CHANGELOG.md)
+- [Release 规范](docs/release-policy.md)
+- [B8 原生验收记录](docs/08-b8-native-acceptance-2026-12-13.md)
+
 - [产品需求](docs/requirements.md)
 - [开发设计思路](docs/architecture.md)
 - [主线开发计划](docs/01-development-plan.md)
@@ -226,7 +237,7 @@ FFmpeg 能力快照：
 - [2026-11-14 代码审查报告](docs/03-code-review-2026-11-14.md)
 - [开发工具说明](crates/flash-shot-app/src/dev_tools/README.md)
 - [Windows 手工验收记录](docs/windows-manual-acceptance.md)
-- [Windows 分发](docs/windows-distribution.md)
+- [Windows 分发与部署手册](docs/windows-distribution.md)
 - [Linux 平台可行性验证](docs/linux-platform-validation.md)
 
 ## 许可证
