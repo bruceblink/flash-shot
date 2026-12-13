@@ -3020,6 +3020,8 @@ struct ScrollRoundtripReport {
     ready_status: String,
     initial_frame: ScrollFrameReport,
     auto_capture_status: String,
+    auto_input_to_accepted_ms: f64,
+    finish_input_to_editor_ms: f64,
     second_frame: ScrollFrameReport,
     finish_status: String,
     stitched_selection: PhysicalRect,

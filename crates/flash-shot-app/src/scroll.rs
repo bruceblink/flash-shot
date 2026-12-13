@@ -1,6 +1,12 @@
 //! Pure physical-pixel overlap detection and vertical screenshot stitching.
 
-use std::{io, sync::Arc};
+use std::{
+    fmt, io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use crate::{
     domain::geometry::PhysicalRect,
@@ -25,6 +31,160 @@ impl Default for OverlapOptions {
             max_mean_abs_difference: 6,
         }
     }
+}
+
+/// Logical resource limits for one scrolling session. These bound accepted
+/// input storage, output bytes, geometry and conservative row-scan charges;
+/// they are not a process RSS or GPU-memory limit.
+#[derive(Clone, Copy, Debug)]
+struct ScrollBudget {
+    frame_bytes: usize,
+    input_bytes: usize,
+    output_bytes: usize,
+    frames: usize,
+    dimension: u32,
+    scan_bytes: u64,
+    rescan_bytes: u64,
+}
+
+impl Default for ScrollBudget {
+    fn default() -> Self {
+        const MIB: usize = 1024 * 1024;
+        Self {
+            frame_bytes: 64 * MIB,
+            input_bytes: 256 * MIB,
+            output_bytes: 128 * MIB,
+            frames: 128,
+            dimension: 16_384,
+            // Calibrated against the 4K sparse fixture: approximately
+            // 5.83 and 6.43 GiB of conservative row charges per pair.
+            scan_bytes: 8 * 1024 * 1024 * 1024,
+            rescan_bytes: 16 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ScrollLimit(&'static str);
+
+impl fmt::Display for ScrollLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for ScrollLimit {}
+
+fn limit(message: &'static str) -> io::Error {
+    io::Error::other(ScrollLimit(message))
+}
+
+pub(crate) fn is_scroll_limit(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|source| source.is::<ScrollLimit>())
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScrollCancellation(Arc<AtomicBool>);
+
+impl ScrollCancellation {
+    fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn check(&self) -> io::Result<()> {
+        if self.0.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "scroll operation cancelled",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Every row comparison charges its full visible byte length, even when it
+/// exits early. A tolerant comparison charges twice (equality + byte scan).
+/// Exhaustion never returns a partially evaluated candidate.
+struct ScanWork<'a> {
+    cancellation: &'a ScrollCancellation,
+    remaining: u64,
+}
+
+impl ScanWork<'_> {
+    fn charge(&mut self, bytes: usize, passes: u64) -> io::Result<()> {
+        self.cancellation.check()?;
+        let units = u64::try_from(bytes)
+            .ok()
+            .and_then(|n| n.checked_mul(passes))
+            .ok_or_else(|| limit("scroll scan budget overflow"))?;
+        self.remaining = self
+            .remaining
+            .checked_sub(units)
+            .ok_or_else(|| limit("scroll comparison budget exceeded"))?;
+        Ok(())
+    }
+}
+
+fn packed_bytes(width: u32, height: u32) -> io::Result<usize> {
+    (width as usize)
+        .checked_mul(4)
+        .and_then(|row| row.checked_mul(height as usize))
+        .ok_or_else(|| limit("scroll pixel byte count overflow"))
+}
+
+impl ScrollBudget {
+    fn viewport(&self, width: u32, height: u32, bytes: usize) -> io::Result<()> {
+        if width == 0 || height == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid scroll viewport",
+            ));
+        }
+        if width > self.dimension || height > self.dimension {
+            return Err(limit("scroll viewport dimensions exceed limit"));
+        }
+        if bytes > self.frame_bytes {
+            return Err(limit("scroll viewport byte limit exceeded"));
+        }
+        Ok(())
+    }
+
+    fn frame(&self, frame: &CaptureFrame) -> io::Result<()> {
+        frame.validate()?;
+        self.viewport(frame.width, frame.height, frame.pixels.len())
+    }
+
+    fn input(&self, count: usize, bytes: usize) -> io::Result<()> {
+        if count > self.frames {
+            return Err(limit("scroll frame count limit exceeded"));
+        }
+        if bytes > self.input_bytes {
+            return Err(limit("scroll retained input byte limit exceeded"));
+        }
+        Ok(())
+    }
+
+    fn output(&self, width: u32, height: u32) -> io::Result<usize> {
+        if width > self.dimension || height > self.dimension {
+            return Err(limit("scroll output dimensions exceed limit"));
+        }
+        let bytes = packed_bytes(width, height)?;
+        if bytes > self.output_bytes {
+            return Err(limit("scroll output byte limit exceeded"));
+        }
+        Ok(bytes)
+    }
+}
+
+/// Reject an oversized selected viewport before the application crops it.
+pub(crate) fn validate_scroll_viewport(width: u32, height: u32) -> io::Result<()> {
+    let budget = ScrollBudget::default();
+    let bytes = packed_bytes(width, height)?;
+    budget.viewport(width, height, bytes)?;
+    budget.input(1, bytes)?;
+    budget.output(width, height)?;
+    Ok(())
 }
 
 /// A stitched physical-pixel frame and the overlap removed before each appended frame.
@@ -55,6 +215,8 @@ pub struct ManualScrollAppend {
     previous: CaptureFrame,
     next: CaptureFrame,
     options: OverlapOptions,
+    cancellation: ScrollCancellation,
+    budget: ScrollBudget,
 }
 
 /// An opaque checked result; callers cannot manufacture a successful join.
@@ -72,16 +234,22 @@ struct VerifiedOverlap {
 
 impl ManualScrollAppend {
     pub fn check(self) -> CheckedScrollAppend {
+        let mut work = ScanWork {
+            cancellation: &self.cancellation,
+            remaining: self.budget.scan_bytes,
+        };
         let result =
-            detect_vertical_overlap(&self.previous, &self.next, self.options).map(|rows| {
-                (
-                    self.next,
-                    VerifiedOverlap {
-                        rows,
-                        options: self.options,
-                    },
-                )
-            });
+            detect_vertical_overlap_checked(&self.previous, &self.next, self.options, &mut work)
+                .map(|rows| {
+                    (
+                        self.next,
+                        VerifiedOverlap {
+                            rows,
+                            options: self.options,
+                        },
+                    )
+                });
+        let result = self.cancellation.check().and(result);
         CheckedScrollAppend {
             lease: self.lease,
             result,
@@ -94,35 +262,73 @@ impl ManualScrollAppend {
 pub struct ManualScrollFinish {
     frames: Vec<CaptureFrame>,
     joins: Vec<VerifiedOverlap>,
+    cancellation: ScrollCancellation,
+    budget: ScrollBudget,
 }
 
 impl ManualScrollFinish {
+    /// Share the session token with the preview preparation stage.
+    pub(crate) fn cancellation(&self) -> ScrollCancellation {
+        self.cancellation.clone()
+    }
+
     /// Reuse only joins checked with these exact options. A caller changing
     /// options must revalidate the sequence, never reuse weaker evidence.
     pub fn stitch(self, options: OverlapOptions) -> io::Result<StitchedCapture> {
+        self.cancellation.check()?;
         if self.joins.iter().any(|join| join.options != options) {
-            return stitch_vertical(&self.frames, options);
+            return stitch_vertical_checked(&self.frames, options, self.budget, &self.cancellation);
         }
         let mut overlaps = Vec::new();
         overlaps
             .try_reserve_exact(self.joins.len())
             .map_err(io::Error::other)?;
         overlaps.extend(self.joins.iter().map(|join| join.rows));
-        assemble_vertical(&self.frames, overlaps)
+        assemble_vertical_checked(&self.frames, overlaps, self.budget, &self.cancellation)
     }
 }
 
 /// Collects compatible viewport frames until the user finishes a manual scroll session.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ManualScrollCapture {
     state: ManualScrollState,
     frames: Vec<CaptureFrame>,
     joins: Vec<VerifiedOverlap>,
     pending_append: Option<Arc<()>>,
     failure: Option<String>,
+    budget: ScrollBudget,
+    retained_bytes: usize,
+    output_height: u32,
+    cancellation: ScrollCancellation,
+}
+
+impl Default for ManualScrollCapture {
+    fn default() -> Self {
+        Self::with_budget(ScrollBudget::default())
+    }
+}
+
+impl Drop for ManualScrollCapture {
+    fn drop(&mut self) {
+        self.cancellation.cancel();
+    }
 }
 
 impl ManualScrollCapture {
+    fn with_budget(budget: ScrollBudget) -> Self {
+        Self {
+            state: ManualScrollState::Idle,
+            frames: Vec::new(),
+            joins: Vec::new(),
+            pending_append: None,
+            failure: None,
+            budget,
+            retained_bytes: 0,
+            output_height: 0,
+            cancellation: ScrollCancellation::default(),
+        }
+    }
+
     pub const fn state(&self) -> ManualScrollState {
         self.state
     }
@@ -147,11 +353,51 @@ impl ManualScrollCapture {
 
     pub fn begin(&mut self, first: CaptureFrame) -> io::Result<()> {
         self.require(ManualScrollState::Idle, "begin")?;
-        first.validate()?;
-        self.frames = vec![first];
+        self.budget.frame(&first)?;
+        self.budget.input(1, first.pixels.len())?;
+        self.budget.output(first.width, first.height)?;
+        self.frames.try_reserve_exact(1).map_err(io::Error::other)?;
+        self.retained_bytes = first.pixels.len();
+        self.output_height = first.height;
+        self.frames.push(first);
         self.failure = None;
         self.state = ManualScrollState::Collecting;
         Ok(())
+    }
+
+    fn next_input_bytes(&self, bytes: usize) -> io::Result<usize> {
+        let total = self
+            .retained_bytes
+            .checked_add(bytes)
+            .ok_or_else(|| limit("scroll input byte count overflow"))?;
+        let count = self
+            .frames
+            .len()
+            .checked_add(1)
+            .ok_or_else(|| limit("scroll frame count overflow"))?;
+        self.budget.input(count, total)?;
+        Ok(total)
+    }
+
+    /// Check the tightly packed next viewport before invoking the OS capture.
+    /// The actual allocation/stride is checked again before background matching.
+    pub(crate) fn check_next_viewport(&mut self, width: u32, height: u32) -> io::Result<()> {
+        self.require(ManualScrollState::Collecting, "capture next viewport")?;
+        let outcome = packed_bytes(width, height).and_then(|bytes| {
+            self.budget.viewport(width, height, bytes)?;
+            self.next_input_bytes(bytes)?;
+            // A valid positive displacement adds at least one output row.
+            let height = self
+                .output_height
+                .checked_add(1)
+                .ok_or_else(|| limit("scroll output height overflow"))?;
+            self.budget.output(width, height)?;
+            Ok(())
+        });
+        if let Err(error) = &outcome {
+            self.failure = Some(error.to_string());
+        }
+        outcome
     }
 
     /// Claims a single append without scanning pixels on the caller's thread.
@@ -168,6 +414,14 @@ impl ManualScrollCapture {
                 "scroll append already in progress",
             ));
         }
+        let admission = self
+            .budget
+            .frame(&frame)
+            .and_then(|()| self.next_input_bytes(frame.pixels.len()));
+        if let Err(error) = admission {
+            self.failure = Some(error.to_string());
+            return Err(error);
+        }
         let previous = self
             .frames
             .last()
@@ -180,6 +434,8 @@ impl ManualScrollCapture {
             previous,
             next: frame,
             options,
+            cancellation: self.cancellation.clone(),
+            budget: self.budget,
         })
     }
 
@@ -209,10 +465,23 @@ impl ManualScrollCapture {
         }
         self.pending_append = None;
         let outcome = checked.result.and_then(|(frame, join)| {
+            self.cancellation.check()?;
+            let retained_bytes = self.next_input_bytes(frame.pixels.len())?;
+            let added = frame
+                .height
+                .checked_sub(join.rows)
+                .ok_or_else(|| limit("scroll overlap height overflow"))?;
+            let height = self
+                .output_height
+                .checked_add(added)
+                .ok_or_else(|| limit("scroll output height overflow"))?;
+            self.budget.output(frame.width, height)?;
             self.frames.try_reserve(1).map_err(io::Error::other)?;
             self.joins.try_reserve(1).map_err(io::Error::other)?;
             self.frames.push(frame);
             self.joins.push(join);
+            self.retained_bytes = retained_bytes;
+            self.output_height = height;
             Ok(join.rows)
         });
         self.failure = outcome.as_ref().err().map(ToString::to_string);
@@ -246,7 +515,12 @@ impl ManualScrollCapture {
         joins.extend_from_slice(&self.joins);
         self.state = ManualScrollState::Finishing;
         self.failure = None;
-        Ok(ManualScrollFinish { frames, joins })
+        Ok(ManualScrollFinish {
+            frames,
+            joins,
+            cancellation: self.cancellation.clone(),
+            budget: self.budget,
+        })
     }
 
     /// Returns the number of frames claimed by the current finish operation.
@@ -269,6 +543,15 @@ impl ManualScrollCapture {
         Ok(())
     }
 
+    /// Assembly/preview failure before editor installation is recoverable.
+    /// Keep the immutable accepted frames and allow Finish or Cancel again.
+    pub(crate) fn retry_finish(&mut self, error: &io::Error) -> io::Result<()> {
+        self.require(ManualScrollState::Finishing, "retry finish")?;
+        self.state = ManualScrollState::Collecting;
+        self.failure = Some(error.to_string());
+        Ok(())
+    }
+
     pub fn finish(&mut self, options: OverlapOptions) -> io::Result<StitchedCapture> {
         let work = self.begin_finish()?;
         match work.stitch(options) {
@@ -277,7 +560,7 @@ impl ManualScrollCapture {
                 Ok(stitched)
             }
             Err(error) => {
-                self.finish_failed(&error)?;
+                self.retry_finish(&error)?;
                 Err(error)
             }
         }
@@ -290,8 +573,11 @@ impl ManualScrollCapture {
         ) {
             return Err(invalid_transition(self.state, "cancel"));
         }
+        self.cancellation.cancel();
         self.frames.clear();
         self.joins.clear();
+        self.retained_bytes = 0;
+        self.output_height = 0;
         self.pending_append = None;
         self.state = ManualScrollState::Cancelled;
         Ok(())
@@ -304,7 +590,7 @@ impl ManualScrollCapture {
         ) {
             return Err(invalid_transition(self.state, "reset"));
         }
-        *self = Self::default();
+        *self = Self::with_budget(self.budget);
         Ok(())
     }
 
@@ -329,9 +615,27 @@ pub fn detect_vertical_overlap(
     lower: &CaptureFrame,
     options: OverlapOptions,
 ) -> io::Result<u32> {
+    let budget = ScrollBudget::default();
+    budget.frame(upper)?;
+    budget.frame(lower)?;
+    let cancellation = ScrollCancellation::default();
+    let mut work = ScanWork {
+        cancellation: &cancellation,
+        remaining: budget.scan_bytes,
+    };
+    detect_vertical_overlap_checked(upper, lower, options, &mut work)
+}
+
+fn detect_vertical_overlap_checked(
+    upper: &CaptureFrame,
+    lower: &CaptureFrame,
+    options: OverlapOptions,
+    work: &mut ScanWork<'_>,
+) -> io::Result<u32> {
+    work.cancellation.check()?;
     validate_pair(upper, lower, options)?;
     let tolerance = options.max_mean_abs_difference;
-    if same_visible_pixels(upper, lower) {
+    if same_visible_pixels(upper, lower, work)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "scroll frame did not reveal new content",
@@ -339,16 +643,17 @@ pub fn detect_vertical_overlap(
     }
     // A nearly unchanged viewport is not evidence of positive movement.
     // Unlike the exact unchanged case, do not claim the end of the page.
-    if upper.height == lower.height && overlap_matches(upper, lower, upper.height, tolerance) {
+    if upper.height == lower.height && overlap_matches(upper, lower, upper.height, tolerance, work)?
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "scroll displacement is indistinguishable from zero",
         ));
     }
-    let Some(upper_signal) = minimum_informative_rows(upper, true, tolerance) else {
+    let Some(upper_signal) = minimum_informative_rows(upper, true, tolerance, work)? else {
         return Err(no_reliable_overlap());
     };
-    let Some(lower_signal) = minimum_informative_rows(lower, false, tolerance) else {
+    let Some(lower_signal) = minimum_informative_rows(lower, false, tolerance, work)? else {
         return Err(no_reliable_overlap());
     };
     let minimum = options.minimum_rows.max(upper_signal).max(lower_signal);
@@ -356,7 +661,7 @@ pub fn detect_vertical_overlap(
     let maximum = upper.height.min(lower.height) - 1;
     let mut matched = None;
     for rows in minimum..=maximum {
-        if !overlap_matches(upper, lower, rows, tolerance) {
+        if !overlap_matches(upper, lower, rows, tolerance, work)? {
             continue;
         }
         if matched.is_some() {
@@ -367,6 +672,7 @@ pub fn detect_vertical_overlap(
         }
         matched = Some(rows);
     }
+    work.cancellation.check()?;
     matched.ok_or_else(no_reliable_overlap)
 }
 
@@ -380,7 +686,12 @@ fn no_reliable_overlap() -> io::Error {
 /// Finds the shortest suffix or prefix that contains observable vertical signal.
 /// Differences no greater than twice the per-channel noise bound are not enough
 /// to distinguish two row contents. Ignore any stride padding.
-fn minimum_informative_rows(frame: &CaptureFrame, suffix: bool, tolerance: u8) -> Option<u32> {
+fn minimum_informative_rows(
+    frame: &CaptureFrame,
+    suffix: bool,
+    tolerance: u8,
+    work: &mut ScanWork<'_>,
+) -> io::Result<Option<u32>> {
     let row_bytes = frame.width as usize * 4;
     let row_at = |index: u32| {
         let start = index as usize * frame.stride;
@@ -388,47 +699,58 @@ fn minimum_informative_rows(frame: &CaptureFrame, suffix: bool, tolerance: u8) -
     };
     let boundary = row_at(if suffix { frame.height - 1 } else { 0 });
     let signal_floor = u16::from(tolerance) * 2;
-    (1..frame.height)
-        .find(|&distance| {
-            let index = if suffix {
-                frame.height - 1 - distance
-            } else {
-                distance
-            };
-            row_at(index)
-                .iter()
-                .zip(boundary)
-                .any(|(&a, &b)| u16::from(a.abs_diff(b)) > signal_floor)
-        })
-        .map(|distance| distance + 1)
+    for distance in 1..frame.height {
+        work.charge(row_bytes, 1)?;
+        let index = if suffix {
+            frame.height - 1 - distance
+        } else {
+            distance
+        };
+        if row_at(index)
+            .iter()
+            .zip(boundary)
+            .any(|(&a, &b)| u16::from(a.abs_diff(b)) > signal_floor)
+        {
+            return Ok(Some(distance + 1));
+        }
+    }
+    Ok(None)
 }
 
-/// Tests the actual visible bytes, short-circuiting on a displaced feature.
-/// No frame allocation, resampling, or discarded-pixel approximation.
-fn overlap_matches(upper: &CaptureFrame, lower: &CaptureFrame, rows: u32, tolerance: u8) -> bool {
+/// Match every visible byte; charge each inspected row and check cancellation.
+fn overlap_matches(
+    upper: &CaptureFrame,
+    lower: &CaptureFrame,
+    rows: u32,
+    tolerance: u8,
+    work: &mut ScanWork<'_>,
+) -> io::Result<bool> {
     let row_bytes = upper.width as usize * 4;
     let upper_start = (upper.height - rows) as usize * upper.stride;
-    upper.pixels[upper_start..]
+    for (a, b) in upper.pixels[upper_start..]
         .chunks_exact(upper.stride)
         .zip(lower.pixels.chunks_exact(lower.stride))
-        .all(|(a, b)| {
-            let a = &a[..row_bytes];
-            let b = &b[..row_bytes];
-            a == b || (tolerance != 0 && a.iter().zip(b).all(|(&x, &y)| x.abs_diff(y) <= tolerance))
-        })
+    {
+        work.charge(row_bytes, if tolerance == 0 { 1 } else { 2 })?;
+        let a = &a[..row_bytes];
+        let b = &b[..row_bytes];
+        if a != b && (tolerance == 0 || !a.iter().zip(b).all(|(&x, &y)| x.abs_diff(y) <= tolerance))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-/// Detects an unchanged viewport so a capture without user movement can be retried safely.
-fn same_visible_pixels(upper: &CaptureFrame, lower: &CaptureFrame) -> bool {
+fn same_visible_pixels(
+    upper: &CaptureFrame,
+    lower: &CaptureFrame,
+    work: &mut ScanWork<'_>,
+) -> io::Result<bool> {
     if upper.width != lower.width || upper.height != lower.height {
-        return false;
+        return Ok(false);
     }
-    let row_bytes = upper.width as usize * 4;
-    upper
-        .pixels
-        .chunks_exact(upper.stride)
-        .zip(lower.pixels.chunks_exact(lower.stride))
-        .all(|(upper_row, lower_row)| upper_row[..row_bytes] == lower_row[..row_bytes])
+    overlap_matches(upper, lower, upper.height, 0, work)
 }
 
 /// Stitches a sequence of manually captured, vertically scrolling frames.
@@ -436,20 +758,70 @@ pub fn stitch_vertical(
     frames: &[CaptureFrame],
     options: OverlapOptions,
 ) -> io::Result<StitchedCapture> {
+    stitch_vertical_checked(
+        frames,
+        options,
+        ScrollBudget::default(),
+        &ScrollCancellation::default(),
+    )
+}
+
+fn stitch_vertical_checked(
+    frames: &[CaptureFrame],
+    options: OverlapOptions,
+    budget: ScrollBudget,
+    cancellation: &ScrollCancellation,
+) -> io::Result<StitchedCapture> {
+    let mut input = 0_usize;
+    for frame in frames {
+        cancellation.check()?;
+        budget.frame(frame)?;
+        input = input
+            .checked_add(frame.pixels.len())
+            .ok_or_else(|| limit("scroll input byte count overflow"))?;
+        budget.input(frames.len(), input)?;
+    }
+    // Apply both per-pair and whole-operation limits when callers request
+    // a full rescan. A failure discards the entire tentative overlap list.
+    let mut remaining = budget.rescan_bytes;
     let mut overlaps = Vec::new();
     overlaps
         .try_reserve_exact(frames.len().saturating_sub(1))
         .map_err(io::Error::other)?;
     for pair in frames.windows(2) {
-        overlaps.push(detect_vertical_overlap(&pair[0], &pair[1], options)?);
+        let allowed = remaining.min(budget.scan_bytes);
+        let mut work = ScanWork {
+            cancellation,
+            remaining: allowed,
+        };
+        overlaps.push(detect_vertical_overlap_checked(
+            &pair[0], &pair[1], options, &mut work,
+        )?);
+        remaining -= allowed - work.remaining;
     }
-    assemble_vertical(frames, overlaps)
+    assemble_vertical_checked(frames, overlaps, budget, cancellation)
 }
 
 /// Private: only the detector or the checked session can supply these joins.
 /// Check all dimensions and output size before allocating; copy visible rows
 /// directly into one output vector instead of allocating a vector per viewport.
+#[cfg(test)]
 fn assemble_vertical(frames: &[CaptureFrame], overlaps: Vec<u32>) -> io::Result<StitchedCapture> {
+    assemble_vertical_checked(
+        frames,
+        overlaps,
+        ScrollBudget::default(),
+        &ScrollCancellation::default(),
+    )
+}
+
+fn assemble_vertical_checked(
+    frames: &[CaptureFrame],
+    overlaps: Vec<u32>,
+    budget: ScrollBudget,
+    cancellation: &ScrollCancellation,
+) -> io::Result<StitchedCapture> {
+    cancellation.check()?;
     let first = frames.first().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -466,8 +838,14 @@ fn assemble_vertical(frames: &[CaptureFrame], overlaps: Vec<u32>) -> io::Result<
     let mut height = 0_u32;
     let mut capture_duration = first.capture_duration;
     let mut cpu_copy_count = 0_u32;
+    let mut input = 0_usize;
     for (index, frame) in frames.iter().enumerate() {
-        frame.validate()?;
+        cancellation.check()?;
+        budget.frame(frame)?;
+        input = input
+            .checked_add(frame.pixels.len())
+            .ok_or_else(|| limit("scroll input byte count overflow"))?;
+        budget.input(frames.len(), input)?;
         if frame.format != PixelFormat::Bgra8 {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -504,12 +882,8 @@ fn assemble_vertical(frames: &[CaptureFrame], overlaps: Vec<u32>) -> io::Result<
             "stitched screenshot row overflow",
         )
     })?;
-    let output_bytes = row_bytes.checked_mul(height as usize).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "stitched screenshot byte size overflow",
-        )
-    })?;
+    let output_bytes = budget.output(width, height)?;
+    cancellation.check()?;
     let mut pixels = Vec::new();
     pixels
         .try_reserve_exact(output_bytes)
@@ -521,9 +895,11 @@ fn assemble_vertical(frames: &[CaptureFrame], overlaps: Vec<u32>) -> io::Result<
             overlaps[index - 1] as usize
         };
         for row in frame.pixels.chunks_exact(frame.stride).skip(skip) {
+            cancellation.check()?;
             pixels.extend_from_slice(&row[..row_bytes]);
         }
     }
+    cancellation.check()?;
     let frame = CaptureFrame {
         bounds: PhysicalRect {
             left: 0,
@@ -540,6 +916,7 @@ fn assemble_vertical(frames: &[CaptureFrame], overlaps: Vec<u32>) -> io::Result<
         cpu_copy_count: cpu_copy_count.saturating_add(1),
     };
     frame.validate()?;
+    cancellation.check()?;
     Ok(StitchedCapture { frame, overlaps })
 }
 
@@ -736,8 +1113,10 @@ mod tests {
         capture.cancel().unwrap();
         assert_eq!(capture.state(), ManualScrollState::Cancelled);
         assert!(capture.finish_succeeded().is_err());
-        let stitched = work.stitch(options()).unwrap();
-        assert_eq!(stitched.frame.height, 16);
+        assert_eq!(
+            work.stitch(options()).unwrap_err().kind(),
+            std::io::ErrorKind::Interrupted
+        );
     }
 
     #[test]
@@ -842,3 +1221,7 @@ mod b4_tests;
 #[cfg(test)]
 #[path = "scroll/b11a_tests.rs"]
 mod b11a_tests;
+
+#[cfg(test)]
+#[path = "scroll/b11b_tests.rs"]
+mod b11b_tests;

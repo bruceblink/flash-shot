@@ -474,6 +474,9 @@ pub enum UiText {
     ScrollingWaitForFrame,
     ScrollingNeedAnotherFrame,
     ScrollingFinishFailed,
+    ScrollingFinishRetry,
+    ScrollingBudgetFinish,
+    ScrollingBudgetRetry,
     ScrollingStitching,
     ScrollingStitched,
     ScrollingOpenFailed,
@@ -1267,6 +1270,15 @@ impl UiText {
             Self::ScrollingWaitForFrame => "Wait for the current scroll frame capture to finish",
             Self::ScrollingNeedAnotherFrame => "Capture another scroll frame before finishing",
             Self::ScrollingFinishFailed => "Could not finish scrolling screenshot: {error}",
+            Self::ScrollingFinishRetry => {
+                "Could not finish: {error}. Captured frames kept. Retry Finish or Cancel."
+            }
+            Self::ScrollingBudgetFinish => {
+                "Scroll limit: {error}. Finish with existing frames or Cancel."
+            }
+            Self::ScrollingBudgetRetry => {
+                "Scroll limit: {error}. Adjust scroll position and retry, or Cancel and select a smaller area."
+            }
             Self::ScrollingStitching => "Stitching scrolling screenshot",
             Self::ScrollingStitched => {
                 "Scrolling screenshot stitched {frames} frames with {joins} overlap joins"
@@ -2086,6 +2098,11 @@ impl UiText {
             Self::ScrollingWaitForFrame => "请等待当前滚动视口捕获完成",
             Self::ScrollingNeedAnotherFrame => "完成前请再捕获一个滚动视口",
             Self::ScrollingFinishFailed => "无法完成长截图：{error}",
+            Self::ScrollingFinishRetry => "无法完成：{error}。已保留视口，请重试完成或取消。",
+            Self::ScrollingBudgetFinish => "达到滚动限制：{error}。请使用已有视口完成，或取消。",
+            Self::ScrollingBudgetRetry => {
+                "达到滚动限制：{error}。请调整滚动位置重试，或取消并缩小选区。"
+            }
             Self::ScrollingStitching => "正在拼接长截图",
             Self::ScrollingStitched => "长截图已拼接：{frames} 个视口，{joins} 个重叠连接",
             Self::ScrollingOpenFailed => "无法打开拼接后的截图：{error}",

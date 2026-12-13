@@ -16,15 +16,28 @@ pub(super) struct CaptureRenderImage {
 }
 
 pub(super) fn render_image_from_capture(frame: &CaptureFrame) -> io::Result<CaptureRenderImage> {
+    render_image_from_capture_checked(frame, || Ok(()))
+}
+
+pub(super) fn render_image_from_capture_checked(
+    frame: &CaptureFrame,
+    mut checkpoint: impl FnMut() -> io::Result<()>,
+) -> io::Result<CaptureRenderImage> {
+    checkpoint()?;
     frame.validate()?;
     let row_bytes = frame.width as usize * 4;
     let upload_bytes = row_bytes
         .checked_mul(frame.height as usize)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "render image size overflow"))?;
-    let mut pixels = Vec::with_capacity(upload_bytes);
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(upload_bytes)
+        .map_err(io::Error::other)?;
     for row in frame.pixels.chunks_exact(frame.stride) {
+        checkpoint()?;
         pixels.extend_from_slice(&row[..row_bytes]);
     }
+    checkpoint()?;
     let pixels = RgbaImage::from_raw(frame.width, frame.height, pixels)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid render image pixels"))?;
 
@@ -150,6 +163,39 @@ mod tests {
             rendered.image.as_bytes(0),
             Some(&[1, 2, 3, 255, 4, 5, 6, 255][..])
         );
+    }
+
+    #[test]
+    fn b11b_preview_copy_observes_cancellation_between_rows() {
+        let frame = CaptureFrame {
+            bounds: PhysicalRect {
+                left: 0,
+                top: 0,
+                right: 1,
+                bottom: 2,
+            },
+            width: 1,
+            height: 2,
+            stride: 4,
+            format: PixelFormat::Bgra8,
+            pixels: Arc::from([1, 2, 3, 255, 4, 5, 6, 255]),
+            capture_duration: Duration::ZERO,
+            cpu_copy_count: 1,
+        };
+        let mut checks = 0;
+        let result = super::render_image_from_capture_checked(&frame, || {
+            checks += 1;
+            if checks == 3 {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "cancelled",
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::Interrupted));
+        assert_eq!(checks, 3);
     }
 
     #[test]

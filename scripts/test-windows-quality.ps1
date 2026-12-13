@@ -71,6 +71,16 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11a_tests::b11a_cancelled_worker_cannot_mutate_new_session_or_release_its_lease'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11a_tests::b11a_changed_finish_options_revalidate_previously_tolerated_noise'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'app::workflow::scrolling::tests::b11a_append_completion_requires_current_generation_busy_collecting'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11b_tests::b11b_frame_limit_counts_actual_stride_and_rejects_before_claim'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11b_tests::b11b_frame_and_retained_input_limits_preserve_finishable_session'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11b_tests::b11b_output_limits_are_checked_after_exact_join_before_commit'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11b_tests::b11b_scan_budget_cannot_return_partial_or_unchecked_alignment'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11b_tests::b11b_full_rescan_has_per_pair_and_aggregate_limits'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11b_tests::b11b_cancel_and_drop_signal_pending_workers_and_release_pixel_storage'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11b_tests::b11b_cancelled_finish_and_scan_checkpoints_fail_closed'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11b_tests::b11b_finish_rejection_is_recoverable_without_losing_accepted_rows'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'app::workflow::scrolling::tests::b11b_budget_feedback_preserves_finish_and_retry_choices'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'app::render_image::tests::b11b_preview_copy_observes_cancellation_between_rows'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.

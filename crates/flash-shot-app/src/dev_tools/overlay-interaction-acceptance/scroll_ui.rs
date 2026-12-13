@@ -252,6 +252,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             "scroll fixture was not at its initial offset",
         ));
     }
+    let auto_started = Instant::now();
     let foreground = inject_scroll_auto_capture(scroll_control.handle)?;
     record_step(
         report,
@@ -288,6 +289,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
             && !state.manual_scroll_finish_in_flight
             && (state.manual_scroll_frame_count >= 2 || state.status != ready.status)
     });
+    let auto_input_to_accepted_ms = auto_started.elapsed().as_secs_f64() * 1000.0;
     thread::sleep(context.settle_delay);
     let offset_after = fixture.offset()?;
     let wheel_count = fixture.wheel_count()?;
@@ -407,6 +409,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         Some(&control_ready),
     )?;
     let finish_point = scroll_finish_button_screen_point(scroll_control.bounds)?;
+    let finish_started = Instant::now();
     let foreground = inject_settled_mouse_click(
         scroll_control.handle,
         finish_point,
@@ -456,6 +459,7 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     )?;
     let stitched_overlay =
         wait_for_finished_image_overlay(controller.handle, scroll_control.handle, context.timeout)?;
+    let finish_input_to_editor_ms = finish_started.elapsed().as_secs_f64() * 1000.0;
     focus_owned_window(stitched_overlay, context.timeout)?;
     let stitched_evidence =
         capture_evidence(context, "04-scroll-stitched-overlay.png", stitched_overlay)?;
@@ -546,6 +550,8 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         ready_status: ready.status,
         initial_frame: initial_frame_report,
         auto_capture_status: auto.status,
+        auto_input_to_accepted_ms,
+        finish_input_to_editor_ms,
         second_frame: second_frame_report,
         finish_status: finished.status,
         stitched_selection,
