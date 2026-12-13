@@ -47,27 +47,78 @@ pub enum ManualScrollState {
     Failed,
 }
 
-/// Owns the captured viewports after a Finish request has claimed the session.
-///
-/// Keeping this work separate lets the GPUI entity remain in `Finishing` while the expensive
-/// overlap scan and output allocation run on the background executor.
+/// One immutable, background-safe append request. Its identity is valid
+/// only for the collecting session that created it.
+#[derive(Debug)]
+pub struct ManualScrollAppend {
+    lease: Arc<()>,
+    previous: CaptureFrame,
+    next: CaptureFrame,
+    options: OverlapOptions,
+}
+
+/// An opaque checked result; callers cannot manufacture a successful join.
+#[derive(Debug)]
+pub struct CheckedScrollAppend {
+    lease: Arc<()>,
+    result: io::Result<(CaptureFrame, VerifiedOverlap)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VerifiedOverlap {
+    rows: u32,
+    options: OverlapOptions,
+}
+
+impl ManualScrollAppend {
+    pub fn check(self) -> CheckedScrollAppend {
+        let result =
+            detect_vertical_overlap(&self.previous, &self.next, self.options).map(|rows| {
+                (
+                    self.next,
+                    VerifiedOverlap {
+                        rows,
+                        options: self.options,
+                    },
+                )
+            });
+        CheckedScrollAppend {
+            lease: self.lease,
+            result,
+        }
+    }
+}
+
+/// Owns the immutable viewports and checked joins claimed by Finish.
 #[derive(Debug)]
 pub struct ManualScrollFinish {
     frames: Vec<CaptureFrame>,
+    joins: Vec<VerifiedOverlap>,
 }
 
 impl ManualScrollFinish {
-    /// Stitches the claimed frames without touching the UI-owned session state.
+    /// Reuse only joins checked with these exact options. A caller changing
+    /// options must revalidate the sequence, never reuse weaker evidence.
     pub fn stitch(self, options: OverlapOptions) -> io::Result<StitchedCapture> {
-        stitch_vertical(&self.frames, options)
+        if self.joins.iter().any(|join| join.options != options) {
+            return stitch_vertical(&self.frames, options);
+        }
+        let mut overlaps = Vec::new();
+        overlaps
+            .try_reserve_exact(self.joins.len())
+            .map_err(io::Error::other)?;
+        overlaps.extend(self.joins.iter().map(|join| join.rows));
+        assemble_vertical(&self.frames, overlaps)
     }
 }
 
 /// Collects compatible viewport frames until the user finishes a manual scroll session.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct ManualScrollCapture {
     state: ManualScrollState,
     frames: Vec<CaptureFrame>,
+    joins: Vec<VerifiedOverlap>,
+    pending_append: Option<Arc<()>>,
     failure: Option<String>,
 }
 
@@ -85,7 +136,9 @@ impl ManualScrollCapture {
     /// The initial viewport establishes the capture area; one later viewport is required to
     /// prove an overlap and add newly revealed content.
     pub fn can_finish(&self) -> bool {
-        self.state == ManualScrollState::Collecting && self.frames.len() >= 2
+        self.state == ManualScrollState::Collecting
+            && self.frames.len() >= 2
+            && self.pending_append.is_none()
     }
 
     pub fn failure(&self) -> Option<&str> {
@@ -101,38 +154,99 @@ impl ManualScrollCapture {
         Ok(())
     }
 
-    /// Adds a frame only when it has a reliable overlap with the latest viewport frame.
-    ///
-    /// A rejected frame never joins the session. Previously accepted frames remain available so
-    /// the controller can ask the user to adjust the scroll position and try again.
-    pub fn append(&mut self, frame: CaptureFrame, options: OverlapOptions) -> io::Result<u32> {
+    /// Claims a single append without scanning pixels on the caller's thread.
+    /// The caller must commit the checked result or cancel the session.
+    pub fn prepare_append(
+        &mut self,
+        frame: CaptureFrame,
+        options: OverlapOptions,
+    ) -> io::Result<ManualScrollAppend> {
         self.require(ManualScrollState::Collecting, "append")?;
+        if self.pending_append.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "scroll append already in progress",
+            ));
+        }
         let previous = self
             .frames
             .last()
-            .expect("collecting sessions have a first frame");
-        let overlap = match detect_vertical_overlap(previous, &frame, options) {
-            Ok(overlap) => overlap,
-            Err(error) => {
-                self.failure = Some(error.to_string());
-                return Err(error);
-            }
-        };
-        self.frames.push(frame);
-        self.failure = None;
-        Ok(overlap)
+            .expect("collecting sessions have a first frame")
+            .clone();
+        let lease = Arc::new(());
+        self.pending_append = Some(lease.clone());
+        Ok(ManualScrollAppend {
+            lease,
+            previous,
+            next: frame,
+            options,
+        })
+    }
+
+    pub fn append_pending(&self) -> bool {
+        self.pending_append.is_some()
+    }
+
+    /// Check the opaque completion identity before touching any session state.
+    pub fn owns_append(&self, checked: &CheckedScrollAppend) -> bool {
+        self.state == ManualScrollState::Collecting
+            && self
+                .pending_append
+                .as_ref()
+                .is_some_and(|lease| Arc::ptr_eq(lease, &checked.lease))
+    }
+
+    /// Accept only the currently claimed result, including failure outcomes.
+    /// Cancel/reset invalidates the lease even if a later session has the same
+    /// number of frames or reuses the same immutable first viewport.
+    pub fn commit_append(&mut self, checked: CheckedScrollAppend) -> io::Result<u32> {
+        self.require(ManualScrollState::Collecting, "commit append")?;
+        if !self.owns_append(&checked) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "stale scroll append result",
+            ));
+        }
+        self.pending_append = None;
+        let outcome = checked.result.and_then(|(frame, join)| {
+            self.frames.try_reserve(1).map_err(io::Error::other)?;
+            self.joins.try_reserve(1).map_err(io::Error::other)?;
+            self.frames.push(frame);
+            self.joins.push(join);
+            Ok(join.rows)
+        });
+        self.failure = outcome.as_ref().err().map(ToString::to_string);
+        outcome
+    }
+
+    /// Synchronous entry for non-UI callers; shares the same checked-join path.
+    pub fn append(&mut self, frame: CaptureFrame, options: OverlapOptions) -> io::Result<u32> {
+        let checked = self.prepare_append(frame, options)?.check();
+        self.commit_append(checked)
     }
 
     /// Claims the current frames for one Finish operation and prevents duplicate requests.
     pub fn begin_finish(&mut self) -> io::Result<ManualScrollFinish> {
         self.require(ManualScrollState::Collecting, "finish")?;
+        if self.pending_append.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "scroll append already in progress",
+            ));
+        }
+        let mut frames = Vec::new();
+        frames
+            .try_reserve_exact(self.frames.len())
+            .map_err(io::Error::other)?;
+        frames.extend(self.frames.iter().cloned());
+        let mut joins = Vec::new();
+        joins
+            .try_reserve_exact(self.joins.len())
+            .map_err(io::Error::other)?;
+        joins.extend_from_slice(&self.joins);
         self.state = ManualScrollState::Finishing;
         self.failure = None;
-        Ok(ManualScrollFinish {
-            // CaptureFrame clones share immutable pixel storage, so the executor can own a
-            // lightweight snapshot while the UI retains the frame count and lifecycle state.
-            frames: self.frames.clone(),
-        })
+        Ok(ManualScrollFinish { frames, joins })
     }
 
     /// Returns the number of frames claimed by the current finish operation.
@@ -177,6 +291,8 @@ impl ManualScrollCapture {
             return Err(invalid_transition(self.state, "cancel"));
         }
         self.frames.clear();
+        self.joins.clear();
+        self.pending_append = None;
         self.state = ManualScrollState::Cancelled;
         Ok(())
     }
@@ -320,59 +436,102 @@ pub fn stitch_vertical(
     frames: &[CaptureFrame],
     options: OverlapOptions,
 ) -> io::Result<StitchedCapture> {
-    let Some(first) = frames.first() else {
-        return Err(io::Error::new(
+    let mut overlaps = Vec::new();
+    overlaps
+        .try_reserve_exact(frames.len().saturating_sub(1))
+        .map_err(io::Error::other)?;
+    for pair in frames.windows(2) {
+        overlaps.push(detect_vertical_overlap(&pair[0], &pair[1], options)?);
+    }
+    assemble_vertical(frames, overlaps)
+}
+
+/// Private: only the detector or the checked session can supply these joins.
+/// Check all dimensions and output size before allocating; copy visible rows
+/// directly into one output vector instead of allocating a vector per viewport.
+fn assemble_vertical(frames: &[CaptureFrame], overlaps: Vec<u32>) -> io::Result<StitchedCapture> {
+    let first = frames.first().ok_or_else(|| {
+        io::Error::new(
             io::ErrorKind::InvalidInput,
             "at least one scroll frame is required",
-        ));
-    };
-    first.validate()?;
-    if first.format != PixelFormat::Bgra8 {
+        )
+    })?;
+    if overlaps.len() != frames.len() - 1 {
         return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported pixel format",
+            io::ErrorKind::InvalidData,
+            "scroll overlap count mismatch",
         ));
     }
-
-    let row_bytes = first.width as usize * 4;
-    let mut pixels = frame_rows(first, 0)?;
-    let mut height = first.height;
-    let mut overlaps = Vec::with_capacity(frames.len().saturating_sub(1));
+    let width = first.width;
+    let mut height = 0_u32;
     let mut capture_duration = first.capture_duration;
-    let mut cpu_copy_count = first.cpu_copy_count;
-
-    for pair in frames.windows(2) {
-        let upper = &pair[0];
-        let lower = &pair[1];
-        let overlap = detect_vertical_overlap(upper, lower, options)?;
-        let remaining_rows = lower.height.checked_sub(overlap).ok_or_else(|| {
-            io::Error::new(
+    let mut cpu_copy_count = 0_u32;
+    for (index, frame) in frames.iter().enumerate() {
+        frame.validate()?;
+        if frame.format != PixelFormat::Bgra8 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "unsupported pixel format",
+            ));
+        }
+        if frame.width != width {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scroll frames must have the same width",
+            ));
+        }
+        let skip = if index == 0 { 0 } else { overlaps[index - 1] };
+        if skip >= frame.height || (index > 0 && (skip == 0 || skip >= frames[index - 1].height)) {
+            return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "scroll overlap exceeds frame height",
-            )
-        })?;
-        let additional_bytes = remaining_rows as usize * row_bytes;
-        pixels.reserve(additional_bytes);
-        pixels.extend(frame_rows(lower, overlap)?);
-        height = height.checked_add(remaining_rows).ok_or_else(|| {
+                "invalid checked scroll overlap",
+            ));
+        }
+        height = height.checked_add(frame.height - skip).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 "stitched screenshot height overflow",
             )
         })?;
-        overlaps.push(overlap);
-        capture_duration = capture_duration.max(lower.capture_duration);
-        cpu_copy_count = cpu_copy_count.saturating_add(lower.cpu_copy_count);
+        capture_duration = capture_duration.max(frame.capture_duration);
+        cpu_copy_count = cpu_copy_count.saturating_add(frame.cpu_copy_count);
     }
-
+    let right = i32::try_from(width).map_err(io::Error::other)?;
+    let bottom = i32::try_from(height).map_err(io::Error::other)?;
+    let row_bytes = (width as usize).checked_mul(4).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stitched screenshot row overflow",
+        )
+    })?;
+    let output_bytes = row_bytes.checked_mul(height as usize).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stitched screenshot byte size overflow",
+        )
+    })?;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(output_bytes)
+        .map_err(io::Error::other)?;
+    for (index, frame) in frames.iter().enumerate() {
+        let skip = if index == 0 {
+            0
+        } else {
+            overlaps[index - 1] as usize
+        };
+        for row in frame.pixels.chunks_exact(frame.stride).skip(skip) {
+            pixels.extend_from_slice(&row[..row_bytes]);
+        }
+    }
     let frame = CaptureFrame {
         bounds: PhysicalRect {
             left: 0,
             top: 0,
-            right: first.width as i32,
-            bottom: height as i32,
+            right,
+            bottom,
         },
-        width: first.width,
+        width,
         height,
         stride: row_bytes,
         format: PixelFormat::Bgra8,
@@ -410,19 +569,6 @@ fn validate_pair(
         ));
     }
     Ok(())
-}
-
-fn frame_rows(frame: &CaptureFrame, start_row: u32) -> io::Result<Vec<u8>> {
-    let row_bytes = frame.width as usize * 4;
-    let mut output = Vec::with_capacity((frame.height - start_row) as usize * row_bytes);
-    for row in frame
-        .pixels
-        .chunks_exact(frame.stride)
-        .skip(start_row as usize)
-    {
-        output.extend_from_slice(&row[..row_bytes]);
-    }
-    Ok(output)
 }
 
 fn invalid_transition(state: ManualScrollState, operation: &'static str) -> io::Error {
@@ -692,3 +838,7 @@ mod tests {
 #[cfg(test)]
 #[path = "scroll/b4_tests.rs"]
 mod b4_tests;
+
+#[cfg(test)]
+#[path = "scroll/b11a_tests.rs"]
+mod b11a_tests;

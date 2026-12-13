@@ -231,34 +231,94 @@ impl FlashShotApp {
         generation: u64,
         cx: &mut Context<Self>,
     ) {
-        if !is_current_operation(self.operation_generation, generation) {
+        if !scroll_append_completion_is_current(
+            self.operation_generation,
+            generation,
+            self.manual_scroll_capture_in_flight,
+            self.manual_scroll.state(),
+        ) || self.manual_scroll.append_pending()
+        {
             return;
         }
         let locale = self.settings.locale;
-        self.manual_scroll_capture_in_flight = false;
+        // Only capture needs the controller hidden. While matching in the
+        // background, keep Cancel accessible and other commands busy.
         self.set_scroll_control_visibility(true, cx);
-        self.status = match result {
-            Ok(frame) => match self.manual_scroll.append(frame, Default::default()) {
-                Ok(overlap) => {
-                    let frame_count = self.manual_scroll.frame_count().to_string();
-                    let overlap = overlap.to_string();
-                    locale.format_template(
-                        crate::i18n::UiText::ScrollingFrameCaptured,
-                        &[("count", &frame_count), ("overlap", &overlap)],
-                    )
+        let job = match result {
+            Ok(frame) => match self.manual_scroll.prepare_append(frame, Default::default()) {
+                Ok(job) => job,
+                Err(error) => {
+                    self.manual_scroll_capture_in_flight = false;
+                    self.status = scroll_frame_append_failure_status(
+                        locale,
+                        &error,
+                        self.manual_scroll.can_finish(),
+                    );
+                    cx.notify();
+                    return;
                 }
-                Err(error) => scroll_frame_append_failure_status(
-                    locale,
-                    &error,
-                    self.manual_scroll.can_finish(),
-                ),
             },
             Err(error) => {
+                self.manual_scroll_capture_in_flight = false;
                 let error_detail = error.to_string();
-                locale.format_template(
+                self.status = locale.format_template(
                     crate::i18n::UiText::ScrollingFrameCaptureFailed,
                     &[("error", &error_detail)],
+                );
+                cx.notify();
+                return;
+            }
+        };
+        self.status = locale
+            .text(crate::i18n::UiText::ScrollingMatchingFrame)
+            .to_owned();
+        cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let checked = cx
+                    .background_executor()
+                    .spawn(async move { job.check() })
+                    .await;
+                if let Some(this) = this.upgrade() {
+                    this.update(&mut cx, |this, cx| {
+                        this.finish_manual_scroll_match(checked, generation, cx)
+                    });
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_manual_scroll_match(
+        &mut self,
+        checked: crate::scroll::CheckedScrollAppend,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if !scroll_append_completion_is_current(
+            self.operation_generation,
+            generation,
+            self.manual_scroll_capture_in_flight,
+            self.manual_scroll.state(),
+        ) || !self.manual_scroll.owns_append(&checked)
+        {
+            return;
+        }
+        let locale = self.settings.locale;
+        let result = self.manual_scroll.commit_append(checked);
+        self.manual_scroll_capture_in_flight = false;
+        self.status = match result {
+            Ok(overlap) => {
+                let frame_count = self.manual_scroll.frame_count().to_string();
+                let overlap = overlap.to_string();
+                locale.format_template(
+                    crate::i18n::UiText::ScrollingFrameCaptured,
+                    &[("count", &frame_count), ("overlap", &overlap)],
                 )
+            }
+            Err(error) => {
+                scroll_frame_append_failure_status(locale, &error, self.manual_scroll.can_finish())
             }
         };
         cx.notify();
@@ -477,6 +537,18 @@ impl FlashShotApp {
     }
 }
 
+/// Gate both background completion stages on the same live scroll operation.
+fn scroll_append_completion_is_current(
+    current: u64,
+    completed: u64,
+    in_flight: bool,
+    state: crate::scroll::ManualScrollState,
+) -> bool {
+    is_current_operation(current, completed)
+        && in_flight
+        && state == crate::scroll::ManualScrollState::Collecting
+}
+
 /// Advances the operation token so a completion from a cancelled scroll session cannot apply.
 pub(super) fn next_operation_generation(generation: u64) -> u64 {
     generation.wrapping_add(1)
@@ -533,11 +605,57 @@ fn scroll_target(selection: PhysicalRect) -> PhysicalPoint {
 #[cfg(test)]
 mod tests {
     use super::{
-        scroll_frame_append_failure_status, scroll_target, should_cancel_manual_scroll_for_close,
+        scroll_append_completion_is_current, scroll_frame_append_failure_status, scroll_target,
+        should_cancel_manual_scroll_for_close,
     };
     use crate::domain::geometry::PhysicalRect;
     use crate::i18n::Locale;
     use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn b11a_append_completion_requires_current_generation_busy_collecting() {
+        use crate::scroll::ManualScrollState;
+        assert!(scroll_append_completion_is_current(
+            42,
+            42,
+            true,
+            ManualScrollState::Collecting
+        ));
+        assert!(!scroll_append_completion_is_current(
+            43,
+            42,
+            true,
+            ManualScrollState::Collecting
+        ));
+        assert!(!scroll_append_completion_is_current(
+            42,
+            42,
+            false,
+            ManualScrollState::Collecting
+        ));
+        for state in [
+            ManualScrollState::Idle,
+            ManualScrollState::Finishing,
+            ManualScrollState::Completed,
+            ManualScrollState::Cancelled,
+            ManualScrollState::Failed,
+        ] {
+            assert!(!scroll_append_completion_is_current(42, 42, true, state));
+        }
+    }
+
+    #[test]
+    fn b11a_matching_status_is_localized() {
+        use crate::i18n::UiText;
+        assert_eq!(
+            Locale::English.text(UiText::ScrollingMatchingFrame),
+            "Matching scroll frame..."
+        );
+        assert_eq!(
+            Locale::SimplifiedChinese.text(UiText::ScrollingMatchingFrame),
+            "正在匹配滚动视口..."
+        );
+    }
 
     #[test]
     fn scroll_target_uses_the_selected_viewport_center() {
