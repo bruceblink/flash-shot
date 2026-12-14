@@ -270,7 +270,7 @@ fn run_without_event_consumer(
     output: PathBuf,
     staging: PathBuf,
     stop_timeout: Duration,
-) -> (RecordingCompletion, async_channel::Receiver<RecordingEvent>) {
+) -> (RecordingCompletion, RecordingControl) {
     let commands = Arc::new(RecordingCommands::new());
     let worker_commands = Arc::clone(&commands);
     let (events, receiver) = async_channel::bounded(1);
@@ -305,7 +305,13 @@ fn run_without_event_consumer(
         thread::sleep(Duration::from_millis(2));
     }
     worker.join().unwrap();
-    (completion, receiver)
+    let control = RecordingControl {
+        commands,
+        events: receiver,
+        target: target(),
+        worker: Arc::new(Mutex::new(None)),
+    };
+    (completion, control)
 }
 
 #[test]
@@ -314,7 +320,7 @@ fn b6a_published_receipt_survives_full_event_queue() {
     let output = dir.path("final.mp4");
     let staging = dir.path(".current.part.mp4");
     fs::write(&staging, b"completed-fixture").unwrap();
-    let (completion, receiver) = run_without_event_consumer(
+    let (completion, control) = run_without_event_consumer(
         graceful_child(),
         output.clone(),
         staging.clone(),
@@ -326,7 +332,7 @@ fn b6a_published_receipt_survives_full_event_queue() {
             output: output.clone()
         }
     );
-    assert_eq!(receiver.try_recv().unwrap(), RecordingEvent::Started);
+    assert_eq!(control.events.try_recv().unwrap(), RecordingEvent::Started);
     assert_eq!(fs::read(&output).unwrap(), b"completed-fixture");
     assert!(!staging.exists());
 }
@@ -347,7 +353,7 @@ fn b6a_worker_stop_timeout_reports_abandonment_after_cleanup() {
         executable: PathBuf::from(program),
         arguments: args.into_iter().map(OsString::from).collect(),
     };
-    let (result, receiver) = run_without_event_consumer(
+    let (result, control) = run_without_event_consumer(
         command,
         output.clone(),
         staging.clone(),
@@ -367,7 +373,201 @@ fn b6a_worker_stop_timeout_reports_abandonment_after_cleanup() {
         }
         other => panic!("timeout must abandon the staging output: {other:?}"),
     }
-    assert_eq!(receiver.try_recv().unwrap(), RecordingEvent::Started);
+    assert_eq!(control.events.try_recv().unwrap(), RecordingEvent::Started);
     assert!(!staging.exists());
     assert!(!output.exists());
+}
+
+// Drive the same observer used by the production GPUI task, with an outer
+// deadline for the event stream; the independent receipt wait is also bounded.
+fn collect_ui_terminal(observer: &RecordingUiEvents) -> (Vec<RecordingEvent>, RecordingEvent) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let updates = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let mut updates = Vec::new();
+            while let Some(event) = observer.next_update().await {
+                assert!(updates.len() < 64, "fixture emitted too many updates");
+                updates.push(event);
+            }
+            updates
+        })
+        .await
+        .expect("UI did not observe the end of the event stream")
+    });
+    (updates, observer.terminal_waiter()())
+}
+
+#[test]
+fn b7_ui_recovers_published_terminal_when_queue_is_full() {
+    let dir = FixtureDir::new();
+    let output = dir.path("published.mp4");
+    let staging = dir.path(".current.part.mp4");
+    fs::write(&staging, b"completed-fixture").unwrap();
+    let (completion, control) = run_without_event_consumer(
+        graceful_child(),
+        output.clone(),
+        staging.clone(),
+        Duration::from_secs(2),
+    );
+    assert_eq!(
+        completion,
+        RecordingCompletion::Published {
+            output: output.clone()
+        }
+    );
+    // The worker has finished; the only slot still contains Started.
+    assert!(control.events.is_full() && control.events.is_closed());
+    let observer = control.ui_events();
+    let (updates, terminal) = collect_ui_terminal(&observer);
+    assert_eq!(updates, [RecordingEvent::Started]);
+    assert_eq!(
+        terminal,
+        RecordingEvent::Finished {
+            output: output.clone()
+        }
+    );
+    assert_eq!(fs::read(output).unwrap(), b"completed-fixture");
+    assert!(!staging.exists());
+}
+
+#[test]
+fn b7_ui_recovers_failed_terminal_when_queue_is_full() {
+    let dir = FixtureDir::new();
+    let output = dir.path("never-published.mp4");
+    let staging = dir.path(".current.part.mp4");
+    fs::write(&staging, b"partial").unwrap();
+    let commands = Arc::new(RecordingCommands::new());
+    let worker_commands = Arc::clone(&commands);
+    let (sender, receiver) = async_channel::bounded(1);
+    let progress = RecordingEvent::Progress(RecordingProgress::default());
+    sender.try_send(progress.clone()).unwrap();
+    let worker_staging = staging.clone();
+    let worker_output = output.clone();
+    let missing = dir.path("missing-ffmpeg");
+    let worker = thread::spawn(move || {
+        recording_worker(
+            FfmpegCommand {
+                executable: missing,
+                arguments: Vec::new(),
+            },
+            worker_output,
+            worker_staging,
+            worker_commands,
+            sender,
+            GRACEFUL_STOP_TIMEOUT,
+        );
+    });
+    let mut control = RecordingControl {
+        commands,
+        events: receiver,
+        target: target(),
+        worker: Arc::new(Mutex::new(Some(worker))),
+    };
+    let completion = control.wait_for_completion(Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        &completion,
+        RecordingCompletion::Abandoned {
+            staging_removed: true,
+            resources_released: true,
+            ..
+        }
+    ));
+    assert!(control.events.is_full() && control.events.is_closed());
+    let (updates, terminal) = collect_ui_terminal(&control.ui_events());
+    assert_eq!(updates, [progress]);
+    assert_eq!(terminal, completion_event(&completion));
+    assert!(matches!(terminal, RecordingEvent::Failed { .. }));
+    assert!(!output.exists() && !staging.exists());
+}
+
+#[test]
+fn b7_ui_receiver_closure_stops_live_worker_and_observes_receipt() {
+    let dir = FixtureDir::new();
+    let output = dir.path("closed-receiver.mp4");
+    let staging = dir.path(".current.part.mp4");
+    fs::write(&staging, b"completed-fixture").unwrap();
+    let control =
+        launch_recording_worker(graceful_child(), output.clone(), staging.clone(), target())
+            .unwrap();
+    await_event(&control, RecordingEvent::Started);
+    assert!(!control.commands.stop_requested());
+    assert!(control.commands.running.load(Ordering::Acquire));
+    assert!(control.events.close());
+    let observer = control.ui_events();
+    let (_, terminal) = collect_ui_terminal(&observer);
+    assert!(control.commands.stop_requested());
+    assert_eq!(
+        terminal,
+        RecordingEvent::Finished {
+            output: output.clone()
+        }
+    );
+    assert!(control.worker.lock().unwrap().is_none());
+    assert_eq!(fs::read(output).unwrap(), b"completed-fixture");
+    assert!(!staging.exists());
+}
+
+#[test]
+fn b7_ui_uses_authoritative_receipt_and_rejects_stale_worker_identity() {
+    let dir = FixtureDir::new();
+    let output = dir.path("must-not-publish.mp4");
+    let staging = dir.path(".current.part.mp4");
+    let commands = Arc::new(RecordingCommands::new());
+    let (sender, receiver) = async_channel::bounded(1);
+    sender
+        .try_send(RecordingEvent::Finished {
+            output: output.clone(),
+        })
+        .unwrap();
+    let control = RecordingControl {
+        commands: Arc::clone(&commands),
+        events: receiver,
+        target: target(),
+        worker: Arc::new(Mutex::new(None)),
+    };
+    let observer = control.ui_events();
+    let (_, replacement_receiver) = async_channel::bounded(1);
+    let replacement = RecordingControl {
+        commands: Arc::new(RecordingCommands::new()),
+        events: replacement_receiver,
+        target: target(),
+        worker: Arc::new(Mutex::new(None)),
+    };
+    assert!(observer.belongs_to(&control));
+    assert!(!observer.belongs_to(&replacement));
+    // Unexpected lifecycle exit publishes an unconfirmed failure, even
+    // when a contradictory legacy event was already buffered.
+    drop(RecordingWorkerLifecycle {
+        commands,
+        staging,
+        reported: false,
+    });
+    let (updates, terminal) = collect_ui_terminal(&observer);
+    assert!(updates.is_empty());
+    assert!(
+        matches!(terminal, RecordingEvent::Failed { message } if message.contains("before reporting verified cleanup"))
+    );
+    assert!(!output.exists());
+}
+
+#[test]
+fn b7_ui_missing_receipt_is_failure_not_idle_success() {
+    let commands = Arc::new(RecordingCommands::new());
+    let (_, receiver) = async_channel::bounded(1);
+    let control = RecordingControl {
+        commands,
+        events: receiver,
+        target: target(),
+        worker: Arc::new(Mutex::new(None)),
+    };
+    let observer = control.ui_events();
+    // A closed event stream is not proof of a successful recording.
+    let terminal = terminal_event_with_timeout(&observer.wait, Duration::ZERO);
+    assert!(
+        matches!(terminal, RecordingEvent::Failed { message } if message.contains("cleanup not yet confirmed"))
+    );
+    assert!(control.commands.running.load(Ordering::Acquire));
 }

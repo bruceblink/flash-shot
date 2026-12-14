@@ -430,6 +430,13 @@ impl RecordingControl {
         self.events.clone()
     }
 
+    pub(crate) fn ui_events(&self) -> RecordingUiEvents {
+        RecordingUiEvents {
+            events: self.events(),
+            wait: self.wait_handle(),
+        }
+    }
+
     #[cfg(feature = "dev-tools")]
     pub(crate) fn is_running_for_acceptance(&self) -> bool {
         self.commands.running.load(Ordering::Acquire)
@@ -511,6 +518,62 @@ impl RecordingWaitHandle {
             }
             thread::sleep(remaining.min(Duration::from_millis(2)));
         }
+    }
+}
+
+/// The UI consumes only nonterminal updates from the lossy bounded queue.
+/// Its terminal state is derived exactly once from the independent worker
+/// receipt, even if a legacy terminal event was never enqueued.
+pub(crate) struct RecordingUiEvents {
+    events: async_channel::Receiver<RecordingEvent>,
+    wait: RecordingWaitHandle,
+}
+
+impl RecordingUiEvents {
+    pub(crate) fn belongs_to(&self, control: &RecordingControl) -> bool {
+        Arc::ptr_eq(&self.wait.commands, &control.commands)
+    }
+
+    pub(crate) async fn next_update(&self) -> Option<RecordingEvent> {
+        match self.events.recv().await {
+            Ok(RecordingEvent::Finished { .. } | RecordingEvent::Failed { .. }) => None,
+            Ok(event) => Some(event),
+            Err(_) => {
+                // A receiver can close while a worker is still recording.
+                // Stop gracefully rather than lose control of a live worker.
+                // If the worker already completed this is a harmless no-op.
+                let _ = self.wait.commands.request_stop();
+                None
+            }
+        }
+    }
+
+    /// Invoke only on a background executor after the lossy stream ends.
+    /// Reuse the B6 completion cell and the existing overall observation
+    /// budget; a missing receipt or thread exit becomes a visible failure.
+    pub(crate) fn terminal_waiter(&self) -> impl FnOnce() -> RecordingEvent + Send + 'static {
+        let wait = self.wait.clone();
+        move || terminal_event_with_timeout(&wait, RECORDING_QUIT_WAIT)
+    }
+}
+
+fn terminal_event_with_timeout(wait: &RecordingWaitHandle, timeout: Duration) -> RecordingEvent {
+    match wait.wait_for_completion(timeout) {
+        Ok(completion) => completion_event(&completion),
+        Err(error) => RecordingEvent::Failed {
+            message: error.to_string(),
+        },
+    }
+}
+
+fn completion_event(completion: &RecordingCompletion) -> RecordingEvent {
+    match completion {
+        RecordingCompletion::Published { output } => RecordingEvent::Finished {
+            output: output.clone(),
+        },
+        RecordingCompletion::Abandoned { message, .. } => RecordingEvent::Failed {
+            message: message.clone(),
+        },
     }
 }
 
@@ -716,17 +779,21 @@ fn recording_worker(
         &events,
         stop_timeout,
     );
-    // Keep existing best-effort UI events for B7, but retain an authoritative
-    // terminal outcome even when the event channel is full or closed.
-    let event = match &completion {
-        RecordingCompletion::Published { output } => RecordingEvent::Finished {
-            output: output.clone(),
-        },
-        RecordingCompletion::Abandoned { message, .. } => RecordingEvent::Failed {
-            message: message.clone(),
-        },
-    };
-    let _ = events.try_send(event);
+    // Preserve the public best-effort event stream for non-UI callers.
+    // The application UI consumes the independent authoritative receipt.
+    #[cfg(feature = "dev-tools")]
+    if std::env::var("FLASH_SHOT_DEV_TOOL").as_deref() == Ok("overlay-interaction-acceptance")
+        && std::env::var("FLASH_SHOT_B7_DROP_LEGACY_TERMINAL").as_deref() == Ok("1")
+    {
+        let outcome = match &completion {
+            RecordingCompletion::Published { .. } => "published",
+            RecordingCompletion::Abandoned { .. } => "abandoned",
+        };
+        println!("B7_LEGACY_TERMINAL_SUPPRESSED outcome={outcome}");
+        lifecycle.finish(completion);
+        return;
+    }
+    let _ = events.try_send(completion_event(&completion));
     lifecycle.finish(completion);
 }
 

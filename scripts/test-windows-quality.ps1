@@ -249,6 +249,16 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_retry_reaps_all_retained_jobs_before_quit'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_retry_does_not_clear_an_unrelated_unknown_fault'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_startup_probe_retry_preserves_ownership_after_permit_drop'
+    Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'recording::completion_tests::b7_ui_recovers_published_terminal_when_queue_is_full'
+    Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'recording::completion_tests::b7_ui_recovers_failed_terminal_when_queue_is_full'
+    Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'recording::completion_tests::b7_ui_receiver_closure_stops_live_worker_and_observes_receipt'
+    Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'recording::completion_tests::b7_ui_uses_authoritative_receipt_and_rejects_stale_worker_identity'
+    Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'recording::completion_tests::b7_ui_missing_receipt_is_failure_not_idle_success'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b7_ui_recovers_published_terminal_when_queue_is_full'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b7_ui_recovers_failed_terminal_when_queue_is_full'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b7_ui_receiver_closure_stops_live_worker_and_observes_receipt'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b7_ui_uses_authoritative_receipt_and_rejects_stale_worker_identity'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b7_ui_missing_receipt_is_failure_not_idle_success'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.
@@ -308,7 +318,7 @@ try {
         if (-not $ffmpeg -or -not (Test-Path -LiteralPath $ffmpeg -PathType Leaf)) {
           throw 'Recording Quit gate requires the actual previously verified FFmpeg executable.'
         }
-        & .\scripts\test-recording-quit-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'b6b2-quit-native-ui') -Executable $exe -Ffmpeg $ffmpeg
+        & .\scripts\test-recording-quit-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'b6b2-quit-native-ui') -Executable $exe -Ffmpeg $ffmpeg -VerifyTerminalRecovery:($env:FLASH_SHOT_B7_REQUIRED -eq 'true')
       }
       if ($env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
         & .\scripts\test-gpui-upgrade-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'gpui-native-ui') -Executable $exe
