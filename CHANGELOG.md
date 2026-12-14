@@ -32,9 +32,11 @@
 
 - B5-Probe：FFmpeg 探测双管道有界读取与取消回收；保留 DirectShow 列举语义；实际 FFmpeg 和 Tesseract 只读支持检查通过。
 
+- B6a：保留独立录屏完成凭据、工作线程限时等待和暂停恢复后停止；超时不冒充清理成功，Windows 八项回归通过。
+
 ### 已知未完成事项
 
-- B6 录屏退出收尾、B7 终止状态及后续音频验收仍待完成。
+- B6b 应用退出协调、B7 终止状态及后续音频验收仍待完成。
 - 此段不构成正式版本发布声明。
 
 [自 v0.2.1 以来的提交](https://github.com/bruceblink/flash-shot/compare/v0.2.1...main)
