@@ -604,6 +604,38 @@ fn move_and_click(window: NativeWindow, x: i32, y: i32) -> io::Result<()> {
 }
 
 #[cfg(windows)]
+/// Converts a measured GPUI client point to the current screen position and checks ownership.
+pub(super) fn click_gain_target(window: NativeWindow, point: (i32, i32)) -> io::Result<()> {
+    use windows_sys::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetClientRect, WindowFromPoint},
+    };
+    guard_foreground(window)?;
+    let mut rect = RECT::default();
+    if unsafe { GetClientRect(window.handle, &mut rect) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if point.0 < rect.left || point.0 >= rect.right || point.1 < rect.top || point.1 >= rect.bottom
+    {
+        return Err(io::Error::other("gain target is outside the client area"));
+    }
+    let mut screen = POINT {
+        x: point.0,
+        y: point.1,
+    };
+    if unsafe { ClientToScreen(window.handle, &mut screen) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { GetAncestor(WindowFromPoint(screen), GA_ROOT) } != window.handle {
+        return Err(io::Error::other(
+            "gain target is not owned by the settings window",
+        ));
+    }
+    move_and_click(window, screen.x, screen.y)
+}
+
+#[cfg(windows)]
 /// Aborts global input if another desktop window took focus after the acceptance window was raised.
 fn guard_foreground(window: NativeWindow) -> io::Result<()> {
     let foreground = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };

@@ -22,7 +22,8 @@ use super::native::{
 use super::{
     ActionStepReport, CleanupReport, INPUT_SETTLE_DELAY, LibraryOpenCopyReport, LibraryPinReport,
     LibraryRetentionReport, LibrarySearchSelectionReport, LibrarySingleDeleteReport,
-    PinAppearanceReport, RecordingSuccessReport, Report, StepReport, WindowBounds,
+    PinAppearanceReport, RecordingGainReport, RecordingGainStep, RecordingSuccessReport, Report,
+    StepReport, WindowBounds,
 };
 use flash_shot::{
     SettingsInteractionAcceptanceCommand, SettingsInteractionState,
@@ -44,6 +45,7 @@ pub(super) struct WorkerOptions {
     pub(super) exercise_record_support: bool,
     pub(super) exercise_record_start: bool,
     pub(super) exercise_record_success: bool,
+    pub(super) exercise_record_gain: bool,
     pub(super) exercise_library_format: bool,
     pub(super) exercise_library_search_selection: bool,
     pub(super) exercise_library_single_delete: bool,
@@ -230,6 +232,11 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
             ],
         });
     }
+    let recording_gain = if options.exercise_record_gain {
+        Some(exercise_recording_gain(window, compact, &options)?)
+    } else {
+        None
+    };
     let mut action_steps = Vec::new();
     if options.exercise_app_update {
         focus_window(window)?;
@@ -573,7 +580,9 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
     .all(|key| unsafe { GetAsyncKeyState(key as i32) >= 0 });
     let window_demoted = window_z_order.restore();
     let report = Report {
-        schema: if options.exercise_pin_appearance {
+        schema: if options.exercise_record_gain {
+            10
+        } else if options.exercise_pin_appearance {
             4
         } else if options.exercise_app_update
             || options.exercise_record_support
@@ -687,6 +696,7 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
         keyboard_steps,
         action_steps,
         recording_success,
+        recording_gain,
         library_search_selection,
         library_single_delete,
         library_open_copy,
@@ -712,6 +722,140 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
     } else {
         Err(io::Error::other("one or more settings input steps failed").into())
     }
+}
+
+#[cfg(windows)]
+/// Uses only real mouse/keyboard input and a disposable settings target. No audio is opened.
+fn exercise_recording_gain(
+    window: NativeWindow,
+    compact: bool,
+    options: &WorkerOptions,
+) -> Result<RecordingGainReport, Box<dyn std::error::Error>> {
+    use super::native::click_gain_target;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::{
+        Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE},
+        UI::Input::KeyboardAndMouse::{VK_LEFT, VK_PRIOR},
+    };
+    let microphone =
+        std::env::var("FLASH_SHOT_RECORDING_MICROPHONE").as_deref() == Ok("S2a fixture microphone");
+    let (label, source, index) = if microphone {
+        (UiText::RecordingAudioMicrophoneGain, "microphone", 0)
+    } else {
+        (UiText::RecordingAudioSystemGain, "system", 1)
+    };
+    let label = options.locale.text(label);
+    let path = options.output_dir.join("settings.json");
+    let expected_values = |gain| {
+        let mut values = [-6; 2];
+        values[index] = gain;
+        values
+    };
+    focus_window(window)?;
+    click_navigation_item(window, compact, 2)?;
+    let initial = wait_for_settings_state(&options.commands, options.timeout, |state| {
+        state.section == "record"
+            && state.recording_gain_targets.is_some()
+            && state
+                .recording_gain
+                .as_ref()
+                .is_some_and(|(name, gain)| name == label && *gain == 0)
+            && state.recording_gain_values == expected_values(0)
+    })?;
+    let target = |index: usize| -> Result<(i32, i32), Box<dyn std::error::Error>> {
+        let state = snapshot(&options.commands)?;
+        if state.section != "record" {
+            return Err(io::Error::other("Record page is no longer active").into());
+        }
+        state
+            .recording_gain_targets
+            .map(|points| points[index])
+            .ok_or_else(|| io::Error::other("gain control is not visible").into())
+    };
+    let mut steps = Vec::new();
+    let mut verify = |action, gain, failed: bool| -> Result<(), Box<dyn std::error::Error>> {
+        let status = if failed {
+            options
+                .locale
+                .text(UiText::RecordingAudioGainSaveFailed)
+                .split("{error}")
+                .next()
+                .unwrap()
+                .to_owned()
+        } else {
+            let value = if gain > 0 {
+                format!("+{gain} dB")
+            } else {
+                format!("{gain} dB")
+            };
+            options.locale.format_template(
+                UiText::RecordingAudioGainChanged,
+                &[("source", label), ("gain", &value)],
+            )
+        };
+        let state = wait_for_settings_state(&options.commands, options.timeout, |state| {
+            state.section == "record"
+                && state
+                    .recording_gain
+                    .as_ref()
+                    .is_some_and(|(name, value)| name == label && *value == gain)
+                && state.recording_gain_values == expected_values(gain)
+                && if failed {
+                    state.status.starts_with(&status) && state.status.len() > status.len()
+                } else {
+                    state.status == status
+                }
+        })?;
+        let (saved, saved_path) = flash_shot::settings::UserSettings::load(&options.output_dir)?;
+        if saved_path != path
+            || [
+                saved.recording_microphone_gain_db,
+                saved.recording_system_audio_gain_db,
+            ] != expected_values(gain)
+        {
+            return Err(io::Error::other("saved gains do not match the observed controls").into());
+        }
+        thread::sleep(INPUT_SETTLE_DELAY);
+        let screenshot = capture_step(&window, &options.output_dir, action)?;
+        steps.push(RecordingGainStep {
+            action,
+            observed_gain: gain,
+            observed_status: state.status,
+            screenshot,
+        });
+        Ok(())
+    };
+    capture_step(&window, &options.output_dir, "gain-initial")?;
+    click_gain_target(window, initial.recording_gain_targets.unwrap()[1])?;
+    verify("gain-mouse-increase", 1, false)?;
+    // Mouse focus must route keyboard events to the production gain-control container.
+    send_key(window, VK_PRIOR)?;
+    verify("gain-keyboard-coarse", 7, false)?;
+    send_key(window, VK_LEFT)?;
+    verify("gain-keyboard-fine", 6, false)?;
+    click_gain_target(window, target(0)?)?;
+    verify("gain-mouse-decrease", 5, false)?;
+    click_gain_target(window, target(2)?)?;
+    verify("gain-mouse-reset", 0, false)?;
+    let bytes = fs::read(&path)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&path)?;
+    click_gain_target(window, target(1)?)?;
+    verify("gain-locked-save", 0, true)?;
+    if fs::read(&path)? != bytes {
+        return Err(io::Error::other("locked settings target changed").into());
+    }
+    drop(lock);
+    click_gain_target(window, target(1)?)?;
+    verify("gain-retry", 1, false)?;
+    Ok(RecordingGainReport {
+        source: source.to_owned(),
+        steps,
+        locked_save_preserved_bytes: true,
+        saved_values: expected_values(1),
+    })
 }
 
 #[cfg(windows)]

@@ -18,6 +18,41 @@ use crate::{
     theme::ThemeMetrics,
 };
 
+// Read-only coordinates for the isolated native input runner, never used for product input.
+#[cfg(feature = "dev-tools")]
+thread_local! {
+    static GAIN_ACCEPTANCE_TARGETS: std::cell::Cell<Option<[(i32, i32); 3]>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(feature = "dev-tools")]
+pub(super) fn recording_gain_acceptance_targets() -> Option<[(i32, i32); 3]> {
+    GAIN_ACCEPTANCE_TARGETS.get()
+}
+
+#[cfg(feature = "dev-tools")]
+fn observe_gain_controls(
+    bounds: Vec<gpui::Bounds<gpui::Pixels>>,
+    window: &mut Window,
+    _: &mut gpui::App,
+) {
+    let mask = window.content_mask().bounds;
+    let scale = window.scale_factor();
+    let targets = (|| {
+        let point = |index: usize| {
+            let center = bounds.get(index)?.center();
+            mask.contains(&center).then(|| {
+                (
+                    (f32::from(center.x) * scale).round() as i32,
+                    (f32::from(center.y) * scale).round() as i32,
+                )
+            })
+        };
+        Some([point(0)?, point(2)?, point(3)?])
+    })();
+    GAIN_ACCEPTANCE_TARGETS.set(targets);
+}
+
 const HISTORY_PREVIEW_LIMIT: usize = 5;
 const SETTINGS_CONTENT_MAX_WIDTH: f32 = 960.0;
 const COMPACT_SETTINGS_NAVIGATION_BREAKPOINT: f32 = 640.0;
@@ -83,6 +118,8 @@ impl gpui::Render for FlashShotApp {
     /// Renders the tray service's settings workspace with a readable content column.
     /// Keeping the column bounded prevents wide windows from separating a preference label from its control.
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "dev-tools")]
+        GAIN_ACCEPTANCE_TARGETS.set(None);
         let colors = self.colors;
         let metrics = ThemeMetrics::default();
         let locale = self.settings.locale;
@@ -1055,6 +1092,15 @@ fn recording_audio_gain_control(
 ) -> gpui::Div {
     let metrics = ThemeMetrics::default();
     let keyboard_app = app.clone();
+    let controls = div();
+    #[cfg(feature = "dev-tools")]
+    let controls = if std::env::var("FLASH_SHOT_DEV_TOOL").as_deref()
+        == Ok("settings-interaction-acceptance")
+    {
+        controls.on_children_prepainted(observe_gain_controls)
+    } else {
+        controls
+    };
     div()
         .w_full()
         .flex()
@@ -1067,7 +1113,7 @@ fn recording_audio_gain_control(
                 .child(label.to_owned()),
         )
         .child(
-            div()
+            controls
                 .id("settings-recording-gain-controls")
                 .flex()
                 .flex_wrap()

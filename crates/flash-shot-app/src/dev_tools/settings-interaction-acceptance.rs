@@ -45,6 +45,7 @@ struct Options {
     exercise_record_support: bool,
     exercise_record_start: bool,
     exercise_record_success: bool,
+    exercise_record_gain: bool,
     exercise_library_format: bool,
     exercise_library_search_selection: bool,
     exercise_library_single_delete: bool,
@@ -78,6 +79,7 @@ struct Report {
     keyboard_steps: Vec<StepReport>,
     action_steps: Vec<ActionStepReport>,
     recording_success: Option<RecordingSuccessReport>,
+    recording_gain: Option<RecordingGainReport>,
     library_search_selection: Option<LibrarySearchSelectionReport>,
     library_single_delete: Option<LibrarySingleDeleteReport>,
     library_open_copy: Option<LibraryOpenCopyReport>,
@@ -119,6 +121,24 @@ struct ActionStepReport {
     expected_status: String,
     observed_status: String,
     passed: bool,
+    screenshot: String,
+}
+
+#[cfg(windows)]
+#[derive(Serialize)]
+struct RecordingGainReport {
+    source: String,
+    steps: Vec<RecordingGainStep>,
+    locked_save_preserved_bytes: bool,
+    saved_values: [i8; 2],
+}
+
+#[cfg(windows)]
+#[derive(Serialize)]
+struct RecordingGainStep {
+    action: &'static str,
+    observed_gain: i8,
+    observed_status: String,
     screenshot: String,
 }
 
@@ -243,6 +263,7 @@ impl Options {
             exercise_record_support: false,
             exercise_record_start: false,
             exercise_record_success: false,
+            exercise_record_gain: false,
             exercise_library_format: false,
             exercise_library_search_selection: false,
             exercise_library_single_delete: false,
@@ -268,6 +289,7 @@ impl Options {
                 "--exercise-record-support" => options.exercise_record_support = true,
                 "--exercise-record-start" => options.exercise_record_start = true,
                 "--exercise-record-success" => options.exercise_record_success = true,
+                "--exercise-record-gain" => options.exercise_record_gain = true,
                 "--exercise-library-format" => options.exercise_library_format = true,
                 "--exercise-library-search-selection" => {
                     options.exercise_library_search_selection = true
@@ -329,6 +351,21 @@ impl Options {
         if library_exercise_count > 1 {
             return Err("Library interaction exercises must run separately".to_owned());
         }
+        if options.exercise_record_gain
+            && (options.width < 900
+                || options.height < 700
+                || options.exercise_record_support
+                || options.exercise_record_start
+                || options.exercise_record_success
+                || options.exercise_app_update
+                || options.exercise_library_format
+                || library_exercise_count > 0
+                || options.exercise_pin_appearance)
+        {
+            return Err(
+                "Record gain requires a separate wide input session (>=900x700)".to_owned(),
+            );
+        }
         if options.exercise_library_pin && options.exercise_pin_appearance {
             return Err("Library Pin and Pin appearance exercises must run separately".to_owned());
         }
@@ -337,7 +374,7 @@ impl Options {
 }
 
 fn usage() -> String {
-    "usage: settings-interaction-acceptance --allow-input [--exercise-app-update] [--exercise-record-support] [--exercise-record-start] [--exercise-record-success] [--exercise-library-format] [--exercise-library-search-selection] [--exercise-library-single-delete] [--exercise-library-open-copy] [--exercise-library-retention] [--exercise-library-pin] [--exercise-pin-appearance] [--output-dir <path>] [--width <px>] [--height <px>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
+    "usage: settings-interaction-acceptance --allow-input [--exercise-app-update] [--exercise-record-support] [--exercise-record-start] [--exercise-record-success] [--exercise-record-gain] [--exercise-library-format] [--exercise-library-search-selection] [--exercise-library-single-delete] [--exercise-library-open-copy] [--exercise-library-retention] [--exercise-library-pin] [--exercise-pin-appearance] [--output-dir <path>] [--width <px>] [--height <px>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
 }
 
 fn required_value(value: Option<std::ffi::OsString>, name: &str) -> Result<String, String> {
@@ -411,7 +448,12 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&options.output_dir)?;
     let output_dir = std::path::absolute(&options.output_dir)?;
     let session_dir = output_dir.join(format!("session-{}", std::process::id()));
-    fs::create_dir_all(&session_dir)?;
+    if options.exercise_record_gain {
+        // Never reuse or overwrite an existing profile.
+        fs::create_dir(&session_dir)?;
+    } else {
+        fs::create_dir_all(&session_dir)?;
+    }
     let history_dir = if options.exercise_library_format {
         PathBuf::from(format!(r"{ACCEPTANCE_LIBRARY_ROOT}\h-{}", process::id()))
     } else {
@@ -455,6 +497,18 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         settings.recording_directory = Some(recording_dir);
     }
     let settings_path = session_dir.join("settings.json");
+    if options.exercise_record_gain {
+        // A named device is only an Automatic-selection fixture. No device discovery or
+        // recording is requested. Require exactly one configured fixture before any input.
+        let mic = std::env::var("FLASH_SHOT_RECORDING_MICROPHONE").ok();
+        let system = std::env::var("FLASH_SHOT_RECORDING_SYSTEM_AUDIO").ok();
+        match (mic.as_deref(), system.as_deref()) {
+            (Some("S2a fixture microphone"), None) => settings.recording_system_audio_gain_db = -6,
+            (None, Some("S2a fixture system")) => settings.recording_microphone_gain_db = -6,
+            _ => return Err(io::Error::other("exactly one S2a fixture source is required").into()),
+        }
+        settings.save(&settings_path)?;
+    }
     if options.exercise_record_support || options.exercise_record_start {
         // SAFETY: the isolated runner sets this before starting GPUI or the input worker, and
         // the process exits after the single acceptance session completes.
@@ -479,6 +533,7 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         exercise_record_support: options.exercise_record_support,
         exercise_record_start: options.exercise_record_start,
         exercise_record_success: options.exercise_record_success,
+        exercise_record_gain: options.exercise_record_gain,
         exercise_library_format: options.exercise_library_format,
         exercise_library_search_selection: options.exercise_library_search_selection,
         exercise_library_single_delete: options.exercise_library_single_delete,
@@ -716,6 +771,34 @@ mod tests {
     }
 
     #[test]
+    fn s2a_gain_input_requires_separate_wide_opted_in_session() {
+        let parse = |args: &[&str]| Options::parse_args(args.iter().copied().map(OsString::from));
+        let valid = [
+            "--allow-input",
+            "--exercise-record-gain",
+            "--width",
+            "980",
+            "--height",
+            "700",
+        ];
+        assert!(parse(&valid).unwrap().exercise_record_gain);
+        assert!(parse(&valid[1..]).is_err());
+        assert!(parse(&valid[..2]).is_err());
+        for incompatible in [
+            "--exercise-record-start",
+            "--exercise-record-success",
+            "--exercise-record-support",
+            "--exercise-app-update",
+            "--exercise-library-format",
+            "--exercise-pin-appearance",
+        ] {
+            let mut args = valid.to_vec();
+            args.push(incompatible);
+            assert!(parse(&args).is_err(), "{incompatible}");
+        }
+    }
+
+    #[test]
     fn input_requires_the_explicit_opt_in_argument() {
         assert!(Options::parse_args(std::iter::empty()).is_err());
         let options = Options::parse_args([OsString::from("--allow-input")].into_iter()).unwrap();
@@ -724,6 +807,7 @@ mod tests {
         assert!(!options.exercise_record_support);
         assert!(!options.exercise_record_start);
         assert!(!options.exercise_record_success);
+        assert!(!options.exercise_record_gain);
         assert!(!options.exercise_library_format);
         assert!(!options.exercise_library_search_selection);
         assert!(!options.exercise_library_single_delete);
