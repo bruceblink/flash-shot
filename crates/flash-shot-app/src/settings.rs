@@ -146,6 +146,49 @@ impl UserSettings {
         fs::rename(temporary, path)
     }
 
+    /// Resolve the independently persisted gain for the selected source type.
+    pub(crate) fn recording_audio_gain_db(&self, source: &crate::recording::AudioSource) -> i8 {
+        match source {
+            crate::recording::AudioSource::Microphone { .. } => self.recording_microphone_gain_db,
+            crate::recording::AudioSource::SystemAudio { .. } => {
+                self.recording_system_audio_gain_db
+            }
+        }
+    }
+
+    /// Commit a source-specific gain change only after settings publication.
+    /// On failure, the live settings (including the other source) are unchanged.
+    /// A zero step or a clamped no-op never attempts to write settings.
+    pub(crate) fn adjust_recording_audio_gain(
+        &mut self,
+        path: &Path,
+        source: &crate::recording::AudioSource,
+        adjustment_db: i8,
+    ) -> io::Result<Option<i8>> {
+        if adjustment_db == 0 {
+            return Ok(None);
+        }
+        let previous = self.recording_audio_gain_db(source);
+        let next =
+            crate::recording::normalize_audio_gain_db(previous.saturating_add(adjustment_db));
+        if next == previous {
+            return Ok(None);
+        }
+
+        let mut candidate = self.clone();
+        match source {
+            crate::recording::AudioSource::Microphone { .. } => {
+                candidate.recording_microphone_gain_db = next;
+            }
+            crate::recording::AudioSource::SystemAudio { .. } => {
+                candidate.recording_system_audio_gain_db = next;
+            }
+        }
+        candidate.save(path)?;
+        *self = candidate;
+        Ok(Some(next))
+    }
+
     pub const fn normalize_capture_delay(seconds: u8) -> u8 {
         match seconds {
             0 | 3 | 5 | 10 => seconds,
@@ -511,6 +554,192 @@ mod tests {
         assert_eq!(settings.recording_microphone_gain_db, -24);
         assert_eq!(settings.recording_system_audio_gain_db, 24);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn gain_sources() -> (crate::recording::AudioSource, crate::recording::AudioSource) {
+        use crate::recording::AudioSource;
+        (
+            AudioSource::Microphone {
+                device: "fixture microphone".to_owned(),
+            },
+            AudioSource::SystemAudio {
+                device: "fixture loopback".to_owned(),
+            },
+        )
+    }
+
+    #[test]
+    fn s2a_audio_gain_commit_is_source_specific_and_reloads() {
+        let root = directory("s2a-gain-reload");
+        let (mut settings, path) = UserSettings::load(&root).unwrap();
+        settings.locale = Locale::English;
+        settings.recording_directory = Some(root.join("recordings"));
+        settings.save(&path).unwrap();
+        let (mic, system) = gain_sources();
+
+        assert_eq!(
+            settings
+                .adjust_recording_audio_gain(&path, &mic, 1)
+                .unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            settings
+                .adjust_recording_audio_gain(&path, &mic, 6)
+                .unwrap(),
+            Some(7)
+        );
+        assert_eq!(
+            settings
+                .adjust_recording_audio_gain(&path, &system, -6)
+                .unwrap(),
+            Some(-6)
+        );
+        assert_eq!(
+            settings
+                .adjust_recording_audio_gain(&path, &mic, 48)
+                .unwrap(),
+            Some(24)
+        );
+        assert_eq!(
+            settings
+                .adjust_recording_audio_gain(&path, &system, -48)
+                .unwrap(),
+            Some(-24)
+        );
+        assert_eq!(
+            settings
+                .adjust_recording_audio_gain(&path, &mic, 6)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            settings
+                .adjust_recording_audio_gain(&path, &system, -6)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            settings
+                .adjust_recording_audio_gain(&path, &mic, -24)
+                .unwrap(),
+            Some(0)
+        );
+        assert_eq!(settings.recording_audio_gain_db(&system), -24);
+        let (mut reopened, reopened_path) = UserSettings::load(&root).unwrap();
+        assert_eq!(reopened, settings);
+        assert_eq!(reopened_path, path);
+        assert_eq!(
+            reopened
+                .adjust_recording_audio_gain(&path, &system, 24)
+                .unwrap(),
+            Some(0)
+        );
+        assert_eq!(reopened.recording_audio_gain_db(&mic), 0);
+        assert_eq!(UserSettings::load(&root).unwrap().0, reopened);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn s2a_audio_gain_failed_write_preserves_both_values_and_saved_bytes() {
+        let root = directory("s2a-gain-write-failure");
+        let (mut settings, path) = UserSettings::load(&root).unwrap();
+        settings.recording_microphone_gain_db = 7;
+        settings.recording_system_audio_gain_db = -6;
+        settings.save(&path).unwrap();
+        let before = settings.clone();
+        let bytes = std::fs::read(&path).unwrap();
+        let blocked = path.with_extension("json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let (mic, system) = gain_sources();
+        for source in [&mic, &system] {
+            assert!(
+                settings
+                    .adjust_recording_audio_gain(&path, source, 1)
+                    .is_err()
+            );
+            assert_eq!(settings, before);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(UserSettings::load(&root).unwrap().0, before);
+        }
+        assert!(blocked.is_dir());
+        std::fs::remove_dir(&blocked).unwrap();
+        assert_eq!(
+            settings
+                .adjust_recording_audio_gain(&path, &mic, 1)
+                .unwrap(),
+            Some(8)
+        );
+        assert_eq!(settings.recording_audio_gain_db(&system), -6);
+        assert_eq!(UserSettings::load(&root).unwrap().0, settings);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn s2a_audio_gain_no_op_does_not_write() {
+        let root = directory("s2a-gain-noop");
+        let (mut settings, path) = UserSettings::load(&root).unwrap();
+        settings.recording_microphone_gain_db = 24;
+        settings.recording_system_audio_gain_db = -24;
+        settings.save(&path).unwrap();
+        let before = settings.clone();
+        let bytes = std::fs::read(&path).unwrap();
+        let blocked = path.with_extension("json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let (mic, system) = gain_sources();
+        for (source, step) in [(&mic, 0), (&mic, 6), (&system, -6)] {
+            assert_eq!(
+                settings
+                    .adjust_recording_audio_gain(&path, source, step)
+                    .unwrap(),
+                None
+            );
+        }
+        assert_eq!(settings, before);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(blocked.is_dir());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn s2a_audio_gain_locked_target_preserves_saved_bytes_and_allows_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let root = directory("s2a-gain-locked-target");
+        let (mut settings, path) = UserSettings::load(&root).unwrap();
+        settings.recording_microphone_gain_db = -3;
+        settings.recording_system_audio_gain_db = 6;
+        settings.save(&path).unwrap();
+        let before = settings.clone();
+        let bytes = std::fs::read(&path).unwrap();
+        // Allow reading/writing, but deny deletion/replacement of the actual
+        // settings target; unlike a synthetic error this exercises rename.
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+        let (mic, system) = gain_sources();
+        assert!(
+            settings
+                .adjust_recording_audio_gain(&path, &system, 6)
+                .is_err()
+        );
+        assert_eq!(settings, before);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(UserSettings::load(&root).unwrap().0, before);
+        drop(lock);
+        assert_eq!(
+            settings
+                .adjust_recording_audio_gain(&path, &system, 6)
+                .unwrap(),
+            Some(12)
+        );
+        assert_eq!(settings.recording_audio_gain_db(&mic), -3);
+        assert_eq!(UserSettings::load(&root).unwrap().0, settings);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

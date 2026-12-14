@@ -259,6 +259,14 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b7_ui_receiver_closure_stops_live_worker_and_observes_receipt'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b7_ui_uses_authoritative_receipt_and_rejects_stale_worker_identity'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b7_ui_missing_receipt_is_failure_not_idle_success'
+    Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'settings::tests::s2a_audio_gain_commit_is_source_specific_and_reloads'
+    Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'settings::tests::s2a_audio_gain_failed_write_preserves_both_values_and_saved_bytes'
+    Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'settings::tests::s2a_audio_gain_no_op_does_not_write'
+    Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'settings::tests::s2a_audio_gain_locked_target_preserves_saved_bytes_and_allows_retry'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'settings::tests::s2a_audio_gain_commit_is_source_specific_and_reloads'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'settings::tests::s2a_audio_gain_failed_write_preserves_both_values_and_saved_bytes'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'settings::tests::s2a_audio_gain_no_op_does_not_write'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'settings::tests::s2a_audio_gain_locked_target_preserves_saved_bytes_and_allows_retry'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.
