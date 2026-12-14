@@ -12,7 +12,7 @@ use std::{
 use flash_shot::{
     OverlayInteractionAcceptanceCommand, OverlayInteractionAcceptanceOptions,
     OverlayInteractionAnnotationState, OverlayInteractionCaptureContent,
-    OverlayInteractionCaptureState, OverlayInteractionRecordingState,
+    OverlayInteractionCaptureState, OverlayInteractionRecordingState, RecordingQuitPhase,
     app::overlay_toolbar::{
         WorkspaceAnnotationToolSpec, WorkspaceInlineAction, WorkspaceMoreAction,
         WorkspaceResultAction,
@@ -55,6 +55,9 @@ mod project_save_ui;
 #[cfg(windows)]
 #[path = "overlay-interaction-acceptance/recognition_ui.rs"]
 mod recognition_ui;
+#[cfg(any(windows, test))]
+#[path = "overlay-interaction-acceptance/recording_controls.rs"]
+mod recording_controls;
 #[cfg(windows)]
 #[path = "overlay-interaction-acceptance/recording_ui.rs"]
 mod recording_ui;
@@ -264,6 +267,7 @@ enum CaptureScenarioOption {
     CopyCancellationRace,
     ClipboardContentionRetry,
     RecordingFailureRetry,
+    RecordingQuit(RecordingQuitPhase),
     SaveFailureRetry,
     SavePermissionRetry,
     SaveDialogPermissionRetry,
@@ -289,6 +293,7 @@ impl CaptureScenarioOption {
             Self::CopyCancellationRace => "capture_copy_cancellation_race",
             Self::ClipboardContentionRetry => "capture_clipboard_contention_retry",
             Self::RecordingFailureRetry => "recording_failure_retry",
+            Self::RecordingQuit(_) => "recording_quit",
             Self::SaveFailureRetry => "capture_save_failure_retry",
             Self::SavePermissionRetry => "capture_save_permission_retry",
             Self::SaveDialogPermissionRetry => "capture_save_dialog_permission_retry",
@@ -312,6 +317,7 @@ impl CaptureScenarioOption {
                 | Self::ToolbarDrag
                 | Self::ClipboardContentionRetry
                 | Self::RecordingFailureRetry
+                | Self::RecordingQuit(_)
                 | Self::SaveFailureRetry
                 | Self::SavePermissionRetry
                 | Self::SaveDialogPermissionRetry
@@ -577,6 +583,18 @@ impl Options {
                             CaptureScenarioOption::ClipboardContentionRetry
                         }
                         "recording-failure-retry" => CaptureScenarioOption::RecordingFailureRetry,
+                        "recording-quit-active" => {
+                            CaptureScenarioOption::RecordingQuit(RecordingQuitPhase::Active)
+                        }
+                        "recording-quit-paused" => {
+                            CaptureScenarioOption::RecordingQuit(RecordingQuitPhase::Paused)
+                        }
+                        "recording-quit-starting" => {
+                            CaptureScenarioOption::RecordingQuit(RecordingQuitPhase::Starting)
+                        }
+                        "recording-quit-stopping" => {
+                            CaptureScenarioOption::RecordingQuit(RecordingQuitPhase::Stopping)
+                        }
                         "save-failure-retry" => CaptureScenarioOption::SaveFailureRetry,
                         "save-permission-retry" => CaptureScenarioOption::SavePermissionRetry,
                         "save-dialog-permission-retry" => {
@@ -587,7 +605,7 @@ impl Options {
                         "shortcut-actions" => CaptureScenarioOption::ShortcutActions,
                         _ => {
                             return Err(
-                                "capture scenario must be 'copy-only', 'copy-cancellation-race', 'clipboard-contention-retry', 'recording-failure-retry', 'narrow-edge', 'selection-boundary-matrix', 'pins-coexist', 'selection-transform', 'scroll-roundtrip', 'recognition', 'annotation-regression', 'tool-group', 'toolbar-drag', 'save-failure-retry', 'save-permission-retry', 'save-dialog-permission-retry', 'editable-project-save', 'smart-target', or 'shortcut-actions'"
+                                "capture scenario must be 'copy-only', 'copy-cancellation-race', 'clipboard-contention-retry', 'recording-failure-retry', 'recording-quit-active', 'recording-quit-paused', 'recording-quit-starting', 'recording-quit-stopping', 'narrow-edge', 'selection-boundary-matrix', 'pins-coexist', 'selection-transform', 'scroll-roundtrip', 'recognition', 'annotation-regression', 'tool-group', 'toolbar-drag', 'save-failure-retry', 'save-permission-retry', 'save-dialog-permission-retry', 'editable-project-save', 'smart-target', or 'shortcut-actions'"
                     .to_owned(),
                             );
                         }
@@ -769,7 +787,7 @@ fn parse_theme(value: Option<OsString>) -> Result<ThemeMode, String> {
 }
 
 fn usage() -> String {
-    "usage: overlay-interaction-acceptance --allow-input [--allow-system-clipboard] [--copy-trigger <toolbar|enter>] [--capture-scenario <copy-only|copy-cancellation-race|clipboard-contention-retry|recording-failure-retry|narrow-edge|selection-boundary-matrix|pins-coexist|selection-transform|scroll-roundtrip|recognition|annotation-regression|tool-group|toolbar-drag|save-failure-retry|save-permission-retry|save-dialog-permission-retry|editable-project-save|smart-target|shortcut-actions> [--scroll-export <cancel|copy|save> [--allow-system-clipboard]] | --record-target <area|window>] [--output-dir <path>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
+    "usage: overlay-interaction-acceptance --allow-input [--allow-system-clipboard] [--copy-trigger <toolbar|enter>] [--capture-scenario <copy-only|copy-cancellation-race|clipboard-contention-retry|recording-failure-retry|recording-quit-active|recording-quit-paused|recording-quit-starting|recording-quit-stopping|narrow-edge|selection-boundary-matrix|pins-coexist|selection-transform|scroll-roundtrip|recognition|annotation-regression|tool-group|toolbar-drag|save-failure-retry|save-permission-retry|save-dialog-permission-retry|editable-project-save|smart-target|shortcut-actions> [--scroll-export <cancel|copy|save> [--allow-system-clipboard]] | --record-target <area|window>] [--output-dir <path>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
 }
 
 /// Refuses before GPUI starts unless the caller explicitly authorizes global input injection.
@@ -889,50 +907,6 @@ struct SelectionTransformGesture {
     kind: SelectionTransformKind,
     start: PhysicalPoint,
     end: PhysicalPoint,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct RecordingControlPlan {
-    stop: PhysicalPoint,
-    pause_or_resume: PhysicalPoint,
-}
-
-/// Converts stable logical Record-page controls through the measured client-area DPI.
-fn recording_control_plan(
-    client_origin: PhysicalPoint,
-    client_width: u32,
-    client_height: u32,
-    scale: f32,
-    locale: Locale,
-) -> io::Result<RecordingControlPlan> {
-    if !scale.is_finite() || !(1.0..=4.0).contains(&scale) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "recording controller scale must be between 1.0 and 4.0",
-        ));
-    }
-    let logical_width = client_width as f32 / scale;
-    let logical_height = client_height as f32 / scale;
-    if logical_width < 640.0 || logical_height < 500.0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "recording controller did not retain the wide Record-page layout",
-        ));
-    }
-    let point = |x: f32, y: f32| PhysicalPoint {
-        x: client_origin.x + (x * scale).round() as i32,
-        y: client_origin.y + (y * scale).round() as i32,
-    };
-    let (record_x, pause_x) = match locale {
-        Locale::English => (386.0, 493.0),
-        Locale::SimplifiedChinese => (318.0, 402.0),
-    };
-    // The Record action row follows the folder controls in the current settings layout.
-    Ok(RecordingControlPlan {
-        stop: point(record_x, 468.0),
-        // Pause changes to the wider Resume label in place; this point stays inside both buttons.
-        pause_or_resume: point(pause_x, 468.0),
-    })
 }
 
 /// Validates an overlay client and returns its logical dimensions for deterministic input plans.
@@ -3582,6 +3556,18 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         &session_root,
         options.capture_scenario == CaptureScenarioOption::RecordingFailureRetry,
     );
+    let quit_phase = match options.capture_scenario {
+        CaptureScenarioOption::RecordingQuit(phase) => Some(phase),
+        _ => None,
+    };
+    // SAFETY: same pre-GPUI, pre-worker environment isolation boundary.
+    unsafe {
+        if let Some(phase) = quit_phase {
+            std::env::set_var("FLASH_SHOT_B6B2_QUIT_CASE", phase.label());
+        } else {
+            std::env::remove_var("FLASH_SHOT_B6B2_QUIT_CASE");
+        }
+    }
     let settings_path = session_root.join("settings.json");
     let mut settings = UserSettings::default();
     // Keep native acceptance deterministic while deriving visible text and colors from the
@@ -3618,6 +3604,7 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let (window_width, window_height) = match (options.record_target, options.capture_scenario) {
         (Some(_), _)
         | (None, CaptureScenarioOption::RecordingFailureRetry)
+        | (None, CaptureScenarioOption::RecordingQuit(_))
         | (None, CaptureScenarioOption::ToolGroup)
         | (None, CaptureScenarioOption::ToolbarDrag) => (980.0, 760.0),
         (None, CaptureScenarioOption::NarrowEdge) => (420.0, 420.0),
@@ -3662,7 +3649,7 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut report = initial_report(&worker_context);
     write_report(&worker_context.report_path, &report)?;
-    thread::Builder::new()
+    let worker = thread::Builder::new()
         .name("overlay-interaction-acceptance".to_owned())
         .spawn(move || {
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -3691,6 +3678,11 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     1
                 }
             };
+            if quit_phase.is_some() && exit_code == 0 {
+                // The app, not the acceptance worker, must perform a natural
+                // exit. The external test runner bounds a deferred quit.
+                return exit_code;
+            }
             process::exit(exit_code);
         })?;
 
@@ -3711,6 +3703,30 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         },
         app_copy_race,
     )?;
+    if let Some(phase) = quit_phase {
+        // The product's actual GPUI application loop returned. Join the
+        // finite observation worker so its report cannot be truncated.
+        let deadline = Instant::now() + options.timeout;
+        while !worker.is_finished() {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "quit observation worker did not finish",
+                )
+                .into());
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        if worker
+            .join()
+            .map_err(|_| io::Error::other("quit observation worker panicked"))?
+            != 0
+        {
+            return Err(io::Error::other("quit observation worker failed").into());
+        }
+        println!("B6B2_NATIVE_QUIT_RETURNED phase={}", phase.label());
+        return Ok(());
+    }
     Err(io::Error::other("GPUI exited before the interaction worker completed").into())
 }
 
@@ -5947,6 +5963,9 @@ fn run_interaction_sequence(
         }
         (None, CaptureScenarioOption::RecordingFailureRetry) => {
             recording_ui::execute_failure_retry(context, report)
+        }
+        (None, CaptureScenarioOption::RecordingQuit(phase)) => {
+            recording_ui::execute_quit(context, report, phase)
         }
         (None, CaptureScenarioOption::SmartTarget) => smart_target_ui::execute(context, report),
         (None, CaptureScenarioOption::ShortcutActions) => {
@@ -13369,23 +13388,78 @@ fn pin_coexist_interaction_plan_for_window(
 }
 
 #[cfg(windows)]
-/// Re-reads the client origin and DPI immediately before clicking Record-page controls.
-fn recording_control_plan_for_window(
+/// Measure current production button fills on the verified foreground
+/// controller immediately before each click. A label change can move the
+/// next button horizontally; never retain a previous action's coordinates.
+fn click_recording_control(
+    context: &WorkerContext,
     handle: *mut c_void,
-    locale: Locale,
-) -> io::Result<RecordingControlPlan> {
-    let window = owned_window(handle)?;
-    let client = client_bounds_for_window(handle)?;
-    recording_control_plan(
-        PhysicalPoint {
-            x: client.left,
-            y: client.top,
-        },
-        client.width(),
-        client.height(),
-        window.dpi as f32 / WINDOWS_BASE_DPI,
-        locale,
-    )
+    kind: recording_controls::ButtonKind,
+) -> io::Result<NativeWindow> {
+    use recording_controls::{ButtonImage, ButtonPalette};
+    let colors = flash_shot::theme::ThemeColors::for_mode(context.theme_mode);
+    let rgb = |color| {
+        let value = gpui::Rgba::from(color);
+        [
+            (value.r * 255.0).round() as u8,
+            (value.g * 255.0).round() as u8,
+            (value.b * 255.0).round() as u8,
+        ]
+    };
+    let palette = ButtonPalette {
+        primary: [rgb(colors.accent), rgb(colors.accent_hover)],
+        secondary: [rgb(colors.surface_elevated), rgb(colors.surface_hover)],
+    };
+    let deadline = Instant::now() + context.timeout;
+    loop {
+        let window = guard_foreground(handle)?;
+        let client = client_bounds_for_window(handle)?;
+        let desktop = virtual_desktop()?;
+        let bounds = PhysicalRect {
+            left: client.left.max(desktop.left),
+            top: client.top.max(desktop.top),
+            right: client.right.min(desktop.right),
+            bottom: client.bottom.min(desktop.bottom),
+        };
+        if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+            return Err(io::Error::other(
+                "Record page is not visible on the desktop",
+            ));
+        }
+        let frame = SystemCaptureBackend.capture(bounds)?;
+        frame.validate()?;
+        if frame.bounds != bounds
+            || frame.format != PixelFormat::Bgra8
+            || frame.width != bounds.width()
+            || frame.height != bounds.height()
+        {
+            return Err(io::Error::other("Record page capture geometry mismatch"));
+        }
+        let image = ButtonImage {
+            width: frame.width as usize,
+            height: frame.height as usize,
+            stride: frame.stride,
+            bgra: &frame.pixels,
+        };
+        match recording_controls::locate(
+            &image,
+            &palette,
+            window.dpi as f32 / WINDOWS_BASE_DPI,
+            kind,
+        ) {
+            Ok(button) => {
+                let (x, y) = button.center();
+                let point = PhysicalPoint {
+                    x: bounds.left + x as i32,
+                    y: bounds.top + y as i32,
+                };
+                println!("RECORD_CONTROL kind={kind:?} button={button:?} screen={point:?}");
+                return inject_mouse_click(handle, point);
+            }
+            Err(error) if Instant::now() >= deadline => return Err(error),
+            Err(_) => thread::sleep(Duration::from_millis(25)),
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -14983,8 +15057,8 @@ mod tests {
         interaction_plan, map_capture_point_to_screen, map_screen_point_to_capture,
         map_screen_selection_to_capture, more_menu_action_screen_point,
         narrow_edge_interaction_plan, normalize_axis, pin_close_button_point,
-        pin_coexist_interaction_plan, pin_coexist_selection_width, recording_control_plan,
-        recording_failed, recording_saved, rect_contains_rect, scroll_finish_button_screen_point,
+        pin_coexist_interaction_plan, pin_coexist_selection_width, recording_failed,
+        recording_saved, rect_contains_rect, scroll_finish_button_screen_point,
         scroll_menu_item_screen_point, scroll_roundtrip_cleanup_complete,
         scroll_roundtrip_interaction_plan, scroll_secondary_menu_height,
         scroll_secondary_menu_width, scroll_toolbar_dimensions, selection_aspect_ratio_preserved,
@@ -15799,6 +15873,58 @@ mod tests {
                 "--capture-scenario",
                 "recording-failure-retry",
                 "--allow-system-clipboard",
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn b6b2_parser_accepts_only_explicit_recording_quit_phases() {
+        for (argument, phase) in [
+            (
+                "recording-quit-active",
+                flash_shot::RecordingQuitPhase::Active,
+            ),
+            (
+                "recording-quit-paused",
+                flash_shot::RecordingQuitPhase::Paused,
+            ),
+            (
+                "recording-quit-starting",
+                flash_shot::RecordingQuitPhase::Starting,
+            ),
+            (
+                "recording-quit-stopping",
+                flash_shot::RecordingQuitPhase::Stopping,
+            ),
+        ] {
+            let options = Options::parse_from(arguments(&[
+                "--allow-input",
+                "--capture-scenario",
+                argument,
+            ]))
+            .unwrap();
+            assert_eq!(
+                options.capture_scenario,
+                CaptureScenarioOption::RecordingQuit(phase)
+            );
+            assert!(options.capture_scenario.requires_100_percent_display());
+            assert!(!options.allow_system_clipboard);
+            assert!(
+                Options::parse_from(arguments(&[
+                    "--allow-input",
+                    "--capture-scenario",
+                    argument,
+                    "--allow-system-clipboard"
+                ]))
+                .is_err()
+            );
+        }
+        assert!(
+            Options::parse_from(arguments(&[
+                "--allow-input",
+                "--capture-scenario",
+                "recording-quit-invalid"
             ]))
             .is_err()
         );
@@ -17064,51 +17190,6 @@ mod tests {
             }
         );
         assert_ne!(plan.more, PhysicalPoint::default());
-    }
-
-    #[test]
-    fn record_page_control_points_use_client_coordinates_and_dpi() {
-        let unscaled = recording_control_plan(
-            PhysicalPoint { x: 10, y: 20 },
-            980,
-            760,
-            1.0,
-            Locale::English,
-        )
-        .unwrap();
-        assert_eq!(unscaled.stop, PhysicalPoint { x: 396, y: 488 });
-        assert_eq!(unscaled.pause_or_resume, PhysicalPoint { x: 503, y: 488 });
-
-        let chinese = recording_control_plan(
-            PhysicalPoint { x: 10, y: 20 },
-            980,
-            760,
-            1.0,
-            Locale::SimplifiedChinese,
-        )
-        .unwrap();
-        assert_eq!(chinese.stop, PhysicalPoint { x: 328, y: 488 });
-        assert_eq!(chinese.pause_or_resume, PhysicalPoint { x: 412, y: 488 });
-
-        let plan = recording_control_plan(
-            PhysicalPoint { x: 100, y: 200 },
-            1470,
-            1140,
-            1.5,
-            Locale::English,
-        )
-        .unwrap();
-
-        assert_eq!(plan.stop, PhysicalPoint { x: 679, y: 902 });
-        assert_eq!(plan.pause_or_resume, PhysicalPoint { x: 840, y: 902 });
-        assert!(
-            recording_control_plan(PhysicalPoint::default(), 600, 480, 1.0, Locale::English,)
-                .is_err()
-        );
-        assert!(
-            recording_control_plan(PhysicalPoint::default(), 980, 760, 0.0, Locale::English,)
-                .is_err()
-        );
     }
 
     #[test]

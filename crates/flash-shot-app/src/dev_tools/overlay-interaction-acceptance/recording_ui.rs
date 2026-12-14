@@ -26,7 +26,6 @@ pub(super) fn execute_failure_retry(
     let controller = wait_for_owned_window_visible(controller.handle, context.timeout)?;
     focus_owned_window(controller, context.timeout)?;
     thread::sleep(context.settle_delay);
-    let controls = recording_control_plan_for_window(controller.handle, context.locale)?;
     let idle = capture_evidence(context, "01-recording-idle.png", controller)?;
     record_step(
         report,
@@ -36,7 +35,11 @@ pub(super) fn execute_failure_retry(
         Some(&idle),
     )?;
 
-    let foreground = inject_mouse_click(controller.handle, controls.stop)?;
+    let foreground = click_recording_control(
+        context,
+        controller.handle,
+        recording_controls::ButtonKind::Primary,
+    )?;
     record_step(
         report,
         &context.report_path,
@@ -84,7 +87,11 @@ pub(super) fn execute_failure_retry(
     )?;
     record_recording_state(report, &context.report_path, "failed", failed.clone())?;
 
-    let foreground = inject_mouse_click(controller.handle, controls.stop)?;
+    let foreground = click_recording_control(
+        context,
+        controller.handle,
+        recording_controls::ButtonKind::Primary,
+    )?;
     record_step(
         report,
         &context.report_path,
@@ -158,7 +165,11 @@ pub(super) fn execute_failure_retry(
         Some(&retried_evidence),
     )?;
 
-    let foreground = inject_mouse_click(controller.handle, controls.pause_or_resume)?;
+    let foreground = click_recording_control(
+        context,
+        controller.handle,
+        recording_controls::ButtonKind::PauseOrResume,
+    )?;
     let paused = wait_for_recording_state(context, "paused retried recording", |state| {
         state.active && state.paused && !state.stopping
     })?;
@@ -199,7 +210,11 @@ pub(super) fn execute_failure_retry(
         Some(&paused_evidence),
     )?;
 
-    let foreground = inject_mouse_click(controller.handle, controls.pause_or_resume)?;
+    let foreground = click_recording_control(
+        context,
+        controller.handle,
+        recording_controls::ButtonKind::PauseOrResume,
+    )?;
     let resumed = wait_for_recording_state(context, "resumed retried recording", |state| {
         state.active
             && !state.paused
@@ -223,7 +238,11 @@ pub(super) fn execute_failure_retry(
         Some(&resumed_evidence),
     )?;
 
-    let foreground = inject_mouse_click(controller.handle, controls.stop)?;
+    let foreground = click_recording_control(
+        context,
+        controller.handle,
+        recording_controls::ButtonKind::Primary,
+    )?;
     record_step(report, &context.report_path, "stop_click", foreground, None)?;
     let stopping = wait_for_recording_state(context, "stopping retried recording", |state| {
         state.stopping
@@ -581,7 +600,6 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
     let controller = wait_for_owned_window_visible(controller.handle, context.timeout)?;
     focus_owned_window(controller, context.timeout)?;
     thread::sleep(context.settle_delay);
-    let controls = recording_control_plan_for_window(controller.handle, context.locale)?;
     let recording = capture_evidence(context, "03-recording.png", controller)?;
     record_step(
         report,
@@ -591,7 +609,11 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         Some(&recording),
     )?;
 
-    let foreground = inject_mouse_click(controller.handle, controls.pause_or_resume)?;
+    let foreground = click_recording_control(
+        context,
+        controller.handle,
+        recording_controls::ButtonKind::PauseOrResume,
+    )?;
     let paused = wait_for_recording_state(context, "paused recording", |state| {
         state.active && state.paused && !state.stopping
     })?;
@@ -631,7 +653,11 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         Some(&paused_evidence),
     )?;
 
-    let foreground = inject_mouse_click(controller.handle, controls.pause_or_resume)?;
+    let foreground = click_recording_control(
+        context,
+        controller.handle,
+        recording_controls::ButtonKind::PauseOrResume,
+    )?;
     let resumed = wait_for_recording_state(context, "resumed recording", |state| {
         state.active
             && !state.paused
@@ -655,7 +681,11 @@ pub(super) fn execute(context: &WorkerContext, report: &mut AcceptanceReport) ->
         Some(&resumed_evidence),
     )?;
 
-    let foreground = inject_mouse_click(controller.handle, controls.stop)?;
+    let foreground = click_recording_control(
+        context,
+        controller.handle,
+        recording_controls::ButtonKind::Primary,
+    )?;
     record_step(report, &context.report_path, "stop_click", foreground, None)?;
     let stopping = wait_for_recording_state(context, "stopping recording", |state| state.stopping)?;
     maximum_progress_frame = maximum_progress_frame.max(stopping.progress_frame);
@@ -848,4 +878,97 @@ fn recording_interaction_plan_for_window(
             y: bottom,
         }),
     )
+}
+
+/// Observe the actual Record controls and submit a phase-checked Quit
+/// through the same coordinator as menu/tray Quit. The outer runner must
+/// let GPUI return normally, then verify files and decode outside this process.
+pub(super) fn execute_quit(
+    context: &WorkerContext,
+    report: &mut AcceptanceReport,
+    phase: RecordingQuitPhase,
+) -> io::Result<()> {
+    let controller = wait_for_controller(context.timeout)?;
+    context
+        .interaction_commands
+        .send_blocking(OverlayInteractionAcceptanceCommand::ShowRecordingSettings)
+        .map_err(|_| io::Error::other("Record page command closed"))?;
+    let controller = wait_for_owned_window_visible(controller.handle, context.timeout)?;
+    focus_owned_window(controller, context.timeout)?;
+    report.controller_window = Some(controller.report());
+    thread::sleep(context.settle_delay);
+    let idle = capture_evidence(context, "01-quit-idle.png", controller)?;
+    record_step(
+        report,
+        &context.report_path,
+        "record_page_visible",
+        controller,
+        Some(&idle),
+    )?;
+    click_recording_control(
+        context,
+        controller.handle,
+        recording_controls::ButtonKind::Primary,
+    )?;
+    let state = if phase == RecordingQuitPhase::Starting {
+        wait_for_recording_state(context, "starting recording before Quit", |state| {
+            phase.matches(state)
+        })?
+    } else {
+        let active = wait_for_recording_state(context, "active recording before Quit", |state| {
+            RecordingQuitPhase::Active.matches(state)
+                && state.target.as_deref() == Some("display")
+                && state.progress_frame >= 10
+                && state.progress_time_us > 0
+        })?;
+        if active.target_bounds != Some(context.display.physical_bounds) {
+            return Err(io::Error::other(
+                "recording Quit fixture did not target the isolated display",
+            ));
+        }
+        if phase == RecordingQuitPhase::Paused {
+            focus_owned_window(controller, context.timeout)?;
+            click_recording_control(
+                context,
+                controller.handle,
+                recording_controls::ButtonKind::PauseOrResume,
+            )?;
+            wait_for_recording_state(context, "paused recording before Quit", |state| {
+                phase.matches(state)
+            })?
+        } else {
+            active
+        }
+    };
+    record_recording_state(report, &context.report_path, "before_quit", state)?;
+    let evidence = capture_evidence(
+        context,
+        "02-before-quit.png",
+        guard_foreground(controller.handle)?,
+    )?;
+    record_step(
+        report,
+        &context.report_path,
+        "before_quit",
+        controller,
+        Some(&evidence),
+    )?;
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    context
+        .interaction_commands
+        .send_blocking(OverlayInteractionAcceptanceCommand::QuitRecording {
+            phase,
+            reply: reply_tx,
+        })
+        .map_err(|_| io::Error::other("Quit recording command closed"))?;
+    let observed = reply_rx
+        .recv_timeout(context.timeout)
+        .map_err(|error| io::Error::other(format!("Quit phase snapshot unavailable: {error}")))?
+        .map_err(io::Error::other)?;
+    if !phase.matches(&observed) {
+        return Err(io::Error::other(format!(
+            "actual Quit phase mismatch: {observed:?}"
+        )));
+    }
+    record_recording_state(report, &context.report_path, "quit_requested", observed)
 }

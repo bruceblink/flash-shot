@@ -201,6 +201,37 @@ pub fn run_overlay_ui_acceptance(
     })
 }
 
+/// Native acceptance observes the real Record state before requesting Quit.
+#[cfg(any(feature = "dev-tools", test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecordingQuitPhase {
+    Active,
+    Paused,
+    Starting,
+    Stopping,
+}
+
+#[cfg(any(feature = "dev-tools", test))]
+impl RecordingQuitPhase {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Starting => "starting",
+            Self::Stopping => "stopping",
+        }
+    }
+
+    pub fn matches(self, state: &OverlayInteractionRecordingState) -> bool {
+        match self {
+            Self::Starting => state.starting && !state.active && !state.stopping && !state.paused,
+            Self::Active => state.active && !state.starting && !state.stopping && !state.paused,
+            Self::Paused => state.active && !state.starting && !state.stopping && state.paused,
+            Self::Stopping => state.active && !state.starting && state.stopping && !state.paused,
+        }
+    }
+}
+
 /// Commands that let the input probe observe recording state and restore the real Record page.
 #[derive(Debug)]
 pub enum OverlayInteractionAcceptanceCommand {
@@ -214,6 +245,11 @@ pub enum OverlayInteractionAcceptanceCommand {
     ShowCaptureSettings,
     PrepareOnePixelSelection,
     ShowRecordingSettings,
+    #[cfg(feature = "dev-tools")]
+    QuitRecording {
+        phase: RecordingQuitPhase,
+        reply: SyncSender<Result<OverlayInteractionRecordingState, String>>,
+    },
 }
 
 /// Commands used by the real settings input probe to observe product navigation state.
@@ -1125,4 +1161,39 @@ fn run_native_application(
         startup(cx);
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod recording_quit_phase_tests {
+    use super::{OverlayInteractionRecordingState, RecordingQuitPhase};
+
+    #[test]
+    fn b6b2_quit_phase_requires_exact_state_flags() {
+        for bits in 0..16_u8 {
+            let state = OverlayInteractionRecordingState {
+                active: bits & 1 != 0,
+                starting: bits & 2 != 0,
+                stopping: bits & 4 != 0,
+                paused: bits & 8 != 0,
+                target: None,
+                target_bounds: None,
+                progress_frame: 0,
+                progress_time_us: 0,
+                status: String::new(),
+            };
+            for (phase, expected, label) in [
+                (RecordingQuitPhase::Active, 1, "active"),
+                (RecordingQuitPhase::Starting, 2, "starting"),
+                (RecordingQuitPhase::Stopping, 5, "stopping"),
+                (RecordingQuitPhase::Paused, 9, "paused"),
+            ] {
+                assert_eq!(
+                    phase.matches(&state),
+                    bits == expected,
+                    "{phase:?}, flags={bits}"
+                );
+                assert_eq!(phase.label(), label);
+            }
+        }
+    }
 }
