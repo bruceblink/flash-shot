@@ -7,7 +7,7 @@
 已完成任务和旧版发布安排不再列入待办；自动化验收见各切片验收记录，真实桌面验收查阅 [Windows 手工验收记录](windows-manual-acceptance.md)，旧计划查阅 Git 历史。
 
 本文中的开发切片（Development Slice）是可独立实现、验证和提交的一项结果。原生自动化验收是在 Windows/MSVC 环境执行真实文件系统和其他可自动化的系统操作；原生桌面验收是在真实 Windows 窗口中核验输入、像素、产物和资源清理。两类证据不能互相替代；静态截图只证明对应的渲染结果。
-2026-12-11 审查基线为 `349eb67db4909b9efbcc0a4a7c8c638f652dff8b`。2026-12-14 最新已合并源码基线为 `8b93e5c47c00358f90913149814582f0c3973182`。B10、B3、GPUI Kit 0.13.0 升级、B8、B9、Q1a、Q1b、B4、B11a、B11b、B5-OCR、B5-Probe、B6a 和 B6b1 均通过各自的 Windows GitHub Actions 验收，实际检出树与合并树一致。证据见 [B10 原生验收记录](05-b10-native-acceptance-2026-12-12.md)、[B3 原生验收记录](06-b3-native-acceptance-2026-12-12.md)、[GPUI Kit 0.13.0 原生验收记录](07-gpui-kit-013-native-acceptance-2026-12-12.md) 、[B8 原生验收记录](08-b8-native-acceptance-2026-12-13.md) 、[B9 原生验收记录](09-b9-native-acceptance-2026-12-13.md) 、[Q1a 原生验收记录](10-q1a-native-acceptance-2026-12-13.md) 、[Q1b 原生验收记录](11-q1b-native-acceptance-2026-12-13.md) 、[B4 原生验收记录](12-b4-native-acceptance-2026-12-13.md) 、[B11a 原生验收记录](13-b11a-native-acceptance-2026-12-13.md) 、[B11b 原生验收记录](14-b11b-native-acceptance-2026-12-13.md) 、[B5-OCR 原生验收记录](15-b5-ocr-native-acceptance-2026-12-13.md) 、[B5-Probe 原生验收记录](16-b5-probe-native-acceptance-2026-12-14.md) 、[B6a 原生验收记录](17-b6a-native-acceptance-2026-12-14.md) 和 [B6b1 原生验收记录](18-b6b1-native-acceptance-2026-12-14.md)。
+2026-12-11 审查基线为 `349eb67db4909b9efbcc0a4a7c8c638f652dff8b`。2026-12-14 最新已合并源码基线为 `15de8b188a7699a6a46e66b33cb7b0dcdfe2b6f7`。B10、B3、GPUI Kit 0.13.0 升级、B8、B9、Q1a、Q1b、B4、B11a、B11b、B5-OCR、B5-Probe、B6a、B6b1 和 B6b2 异常回收切片均通过各自的 Windows GitHub Actions 验收，实际检出树与合并树一致。证据见 [B10 原生验收记录](05-b10-native-acceptance-2026-12-12.md)、[B3 原生验收记录](06-b3-native-acceptance-2026-12-12.md)、[GPUI Kit 0.13.0 原生验收记录](07-gpui-kit-013-native-acceptance-2026-12-12.md) 、[B8 原生验收记录](08-b8-native-acceptance-2026-12-13.md) 、[B9 原生验收记录](09-b9-native-acceptance-2026-12-13.md) 、[Q1a 原生验收记录](10-q1a-native-acceptance-2026-12-13.md) 、[Q1b 原生验收记录](11-q1b-native-acceptance-2026-12-13.md) 、[B4 原生验收记录](12-b4-native-acceptance-2026-12-13.md) 、[B11a 原生验收记录](13-b11a-native-acceptance-2026-12-13.md) 、[B11b 原生验收记录](14-b11b-native-acceptance-2026-12-13.md) 、[B5-OCR 原生验收记录](15-b5-ocr-native-acceptance-2026-12-13.md) 、[B5-Probe 原生验收记录](16-b5-probe-native-acceptance-2026-12-14.md) 、[B6a 原生验收记录](17-b6a-native-acceptance-2026-12-14.md) 、[B6b1 原生验收记录](18-b6b1-native-acceptance-2026-12-14.md) 和 [B6b2 异常回收验收记录](19-b6b2-cleanup-acceptance-2026-12-14.md)。
 当前问题和证据见 [2026-12-11 代码审查报告](04-code-review-2026-12-11.md)；[2026-11-14 报告](03-code-review-2026-11-14.md) 与 [2026-11-07 报告](02-code-review-2026-11-07.md) 保留各自历史证据，不替代当前主线状态。
 审查报告保存当次结论，本文维护后续状态。未提交实现、确定性测试通过和原生验收通过是不同状态，不相互替代。
 
@@ -35,7 +35,7 @@ Snow Shot 设置面板仅用于了解必要能力；Flash Shot 继续使用现�
 
 | 编号 | 工作 | 当前状态 | 下一步与完成条件 |
 | --- | --- | --- | --- |
-| B6b2 | 录屏退出异常恢复及真实原生退出矩阵 | P2，异常回收候选及本地回归通过，待 Windows 验收；真实退出矩阵仍开放 | 验证录制/暂停/启动中/停止中退出；有界强制回收、可播放产物及未确认清理恢复 |
+| B6b2 | 录屏退出异常恢复及真实原生退出矩阵 | P2，异常回收切片已验收合并；真实退出矩阵及探测清理仍开放 | 验证录制/暂停/启动中/停止中退出；有界强制回收、可播放产物及未确认清理恢复 |
 | B7 | 录屏终止事件与状态恢复 | 条件性问题，P2；待补拥塞测试 | 先验证队列饱和与界面状态恢复；确认影响后再安排最小修复 |
 | S2 | Record 音频产物与失败恢复 | 实现与部分布局证据已有；后续验收未完成 | 两项 B5、B6/B7 完成后，分真实控件持久化、设备音轨、失败清理三项验收 |
 | S3 | 滚动截图交互 | 候选；未选定具体功能 | B4/B11 完成后，按用户优先级选择有明确收益的单项扩展 |
@@ -101,11 +101,11 @@ Linux Rust 1.100.1 锁定默认应用层 498 项通过（B6a 基线 491 项，�
 
 B6b2 必须验证真实录制、暂停、启动中、停止中退出；收敛 OS 子进程终止和继承管道/读取线程阻塞的异常边界，并给清理未确认提供明确可恢复处置，不能把 B6b1 的 15 秒调用方观察期限当作强制资源回收期限。已开始的支持/音频探测在 B6b1 只通知取消，未独立等待其所有子进程；该边界也保留复验。B7 单独关闭事件拥塞风险。
 
-B6b2 本轮异常回收候选：录屏工作线程单独持有 FFmpeg 子进程及 stdout/stderr，删除独立阻塞读取线程及其无界 join。复用已验收的 OS 非阻塞管道读取原语，不将只读探测执行器用于录屏控制。每轮两管道各最多 16 KiB，共最多 16 轮，再检查控制/进程状态；保留 64 KiB 诊断尾部、完整进度块语义，未结束进度行超过 64 KiB 拒绝。直接子进程退出后最多观察 500ms EOF/Job Object 空闲；无法确认则终止本次拥有的进程组、关闭本地管道，最多轮询 2 秒直接子进程回收及 Windows Job Object 活跃进程数为零。正常停止期限保持 10 秒；额外 EOF/回收预算不等同于操作系统调用的硬期限。启动失败与 Drop 使用同一有界回收路径。Windows Job Object 的查询是真实活跃进程确认，不以发送终止指令代替完成；spawn 后加入前的逃逸限制仍在。非 Windows 现有录屏平台桩仅跟踪直接子进程，不宣称 Unix 后代回收。
+B6b2 异常回收切片已验收合并：录屏工作线程单独持有 FFmpeg 子进程及 stdout/stderr，删除独立阻塞读取线程及其无界 join。复用已验收的 OS 非阻塞管道读取原语，不将只读探测执行器用于录屏控制。每轮两管道各最多 16 KiB，共最多 16 轮，再检查控制/进程状态；保留 64 KiB 诊断尾部、完整进度块语义，未结束进度行超过 64 KiB 拒绝。直接子进程退出后最多观察 500ms EOF/Job Object 空闲；无法确认则终止本次拥有的进程组、关闭本地管道，最多轮询 2 秒直接子进程回收及 Windows Job Object 活跃进程数为零。正常停止期限保持 10 秒；额外 EOF/回收预算不等同于操作系统调用的硬期限。启动失败与 Drop 使用同一有界回收路径。Windows Job Object 的查询是真实活跃进程确认，不以发送终止指令代替完成；spawn 后加入前的逃逸限制仍在。非 Windows 现有录屏平台桩仅跟踪直接子进程，不宣称 Unix 后代回收。
 
 完成凭据分别记录 resources_released 与 staging_removed。资源未确认时保留本次 staging，不发布、不删除，不允许正常退出或下一次录屏。若资源已确认且首次 staging 清理失败，仅重新核对该路径已不存在后允许退出/下一次录屏，不自动删除可能已替换的文件。异常清理未确认的恢复仍为显式安全阻塞，不宣称已实现任意异常恢复。B7 的 UI 终止事件保持原边界。
 
-Linux Rust 1.100.1 锁定应用层 505 项通过（较 B6b1 增加七项：无操作子进程夹具、五项确定性回归、显式启用的真实 FFmpeg 合成 MP4 测试；普通测试未启用真实工具）。新增回归：真实双管道大输出与 64 KiB 尾部、直接子进程退出后的继承管道、超长进度行、资源未确认保留 staging、确认资源后按路径缺失恢复。继承管道 Linux 测试的短寿命后代自行退出；Windows 必须验证 Job Object 内后代被终止且活跃进程数为零。普通 CI 保留原门禁，仅同仓库 acceptance/b6b2- PR 运行真实 FFmpeg 生产 discover 和合成 testsrc2 视频工作线程停止/发布/完整解码专项测试；要求实际工具哈希及明确 PASS 证据，不打开任何屏幕、摄像头或音频设备。此候选尚未通过 Windows，也不替代 B6b2 的真实录制、暂停、启动中、停止中应用退出矩阵及支持/音频探测全回收验收；不得关闭 B6b2 或提前发布稳定版。
+Linux Rust 1.100.1 锁定应用层 505 项通过（较 B6b1 增加七项：无操作子进程夹具、五项确定性回归、显式启用的真实 FFmpeg 合成 MP4 测试；普通测试未启用真实工具）。新增回归：真实双管道大输出与 64 KiB 尾部、直接子进程退出后的继承管道、超长进度行、资源未确认保留 staging、确认资源后按路径缺失恢复。继承管道 Linux 测试的短寿命后代自行退出；Windows 必须验证 Job Object 内后代被终止且活跃进程数为零。普通 CI 保留原门禁，仅同仓库 acceptance/b6b2- PR 运行真实 FFmpeg 生产 discover 和合成 testsrc2 视频工作线程停止/发布/完整解码专项测试；要求实际工具哈希及明确 PASS 证据，不打开任何屏幕、摄像头或音频设备。Windows [CI #49201585680](https://github.com/bruceblink/flash-shot/actions/runs/49201585680) 已通过：703 项默认与 852 项全特性普通测试，22 项 B6 记录、11 项授权原生测试、实际 Job Object 后代回收及 FFmpeg 9.1 合成 MP4 完整解码（5379 字节）通过；详见 [B6b2 异常回收验收记录](19-b6b2-cleanup-acceptance-2026-12-14.md)。此验收不替代真实录制、暂停、启动中、停止中应用退出矩阵及支持/音频探测全回收验收；不得关闭 B6b2 或提前发布稳定版。
 
 **B7：终止状态。** 用容量已满的事件队列分别触发成功、失败和接收端关闭。
 确认用户最终能观察到结束或失败，界面和托盘回到可重试状态。
@@ -240,6 +240,7 @@ cargo build --release -p flash-shot --features dev-tools --locked
 | [B5-Probe 原生验收记录](16-b5-probe-native-acceptance-2026-12-14.md) | 双管道、取消回收与实际 FFmpeg/Tesseract 支持检查 |
 | [B6a 原生验收记录](17-b6a-native-acceptance-2026-12-14.md) | 工作线程完成凭据、限时等待与暂停停止 |
 | [B6b1 原生验收记录](18-b6b1-native-acceptance-2026-12-14.md) | 启动登记、正常退出协调与独立工作线程等待 |
+| [B6b2 异常回收验收记录](19-b6b2-cleanup-acceptance-2026-12-14.md) | 双管道、Job Object 回收与实际合成 MP4 解码 |
 | [CHANGELOG](../CHANGELOG.md) | 版本历史和未发布变更，不维护开发待办 |
 | [Release 规范](release-policy.md) | 版本准备、Tag、签名和产物身份、发布回读及故障处置的唯一规范 |
 | [Windows 分发与部署手册](windows-distribution.md) | 打包、安装、部署和发布复核操作 |
