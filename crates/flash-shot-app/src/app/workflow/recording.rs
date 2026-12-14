@@ -950,51 +950,27 @@ impl FlashShotApp {
             return;
         };
         let locale = self.settings.locale;
-        let (previous_gain, source_label) = match &source {
-            AudioSource::Microphone { .. } => (
-                self.settings.recording_microphone_gain_db,
-                locale.text(UiText::RecordingAudioMicrophoneGain).to_owned(),
-            ),
-            AudioSource::SystemAudio { .. } => (
-                self.settings.recording_system_audio_gain_db,
-                locale.text(UiText::RecordingAudioSystemGain).to_owned(),
-            ),
+        let source_label = match &source {
+            AudioSource::Microphone { .. } => locale.text(UiText::RecordingAudioMicrophoneGain),
+            AudioSource::SystemAudio { .. } => locale.text(UiText::RecordingAudioSystemGain),
         };
-        let next_gain =
-            crate::recording::normalize_audio_gain_db(previous_gain.saturating_add(adjustment_db));
-        if next_gain == previous_gain {
-            return;
-        }
-        match &source {
-            AudioSource::Microphone { .. } => {
-                self.settings.recording_microphone_gain_db = next_gain;
-            }
-            AudioSource::SystemAudio { .. } => {
-                self.settings.recording_system_audio_gain_db = next_gain;
-            }
-        }
-        self.status = match self.settings.save(&self.settings_path) {
-            Ok(()) => locale.format_template(
+        self.status = match self.settings.adjust_recording_audio_gain(
+            &self.settings_path,
+            &source,
+            adjustment_db,
+        ) {
+            Ok(Some(next_gain)) => locale.format_template(
                 UiText::RecordingAudioGainChanged,
                 &[
-                    ("source", &source_label),
+                    ("source", source_label),
                     ("gain", &format_recording_audio_gain(next_gain)),
                 ],
             ),
-            Err(error) => {
-                match &source {
-                    AudioSource::Microphone { .. } => {
-                        self.settings.recording_microphone_gain_db = previous_gain;
-                    }
-                    AudioSource::SystemAudio { .. } => {
-                        self.settings.recording_system_audio_gain_db = previous_gain;
-                    }
-                }
-                locale.format_template(
-                    UiText::RecordingAudioGainSaveFailed,
-                    &[("error", &error.to_string())],
-                )
-            }
+            Ok(None) => return,
+            Err(error) => locale.format_template(
+                UiText::RecordingAudioGainSaveFailed,
+                &[("error", &error.to_string())],
+            ),
         };
         cx.notify();
     }
@@ -1467,16 +1443,15 @@ pub(in crate::app) fn recording_audio_gain_view(
     selection: &RecordingAudioSelection,
     settings: &crate::settings::UserSettings,
 ) -> Option<(String, i8)> {
-    match selected_recording_audio_source(selection)? {
-        AudioSource::Microphone { .. } => Some((
-            locale.text(UiText::RecordingAudioMicrophoneGain).to_owned(),
-            settings.recording_microphone_gain_db,
-        )),
-        AudioSource::SystemAudio { .. } => Some((
-            locale.text(UiText::RecordingAudioSystemGain).to_owned(),
-            settings.recording_system_audio_gain_db,
-        )),
-    }
+    let source = selected_recording_audio_source(selection)?;
+    let label = match &source {
+        AudioSource::Microphone { .. } => UiText::RecordingAudioMicrophoneGain,
+        AudioSource::SystemAudio { .. } => UiText::RecordingAudioSystemGain,
+    };
+    Some((
+        locale.text(label).to_owned(),
+        settings.recording_audio_gain_db(&source),
+    ))
 }
 
 fn selected_recording_audio_source(selection: &RecordingAudioSelection) -> Option<AudioSource> {
