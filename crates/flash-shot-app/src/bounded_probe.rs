@@ -4,7 +4,7 @@ use std::{
     io::{self, Read},
     process::{Child, Command, Output, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -48,9 +48,24 @@ impl Drop for ProbeCancellationSource {
 #[derive(Debug, Default)]
 struct ProbeFlags {
     cancelled: AtomicBool,
-    cleanup_unconfirmed: AtomicBool,
+    cleanup: Mutex<ProbeCleanupState>,
     #[cfg(all(windows, feature = "dev-tools"))]
     acceptance_child: std::sync::Mutex<Option<(u32, std::os::windows::io::OwnedHandle)>>,
+}
+
+// Unknown means there is no complete ownership evidence; it must not be
+// cleared by a retry. Only a successfully assigned Windows FFmpeg child
+// can carry the original handles needed for a verified retry.
+#[derive(Debug, Default)]
+enum ProbeCleanupState {
+    #[default]
+    Confirmed,
+    Unknown,
+    #[cfg(windows)]
+    Retained {
+        child: Child,
+        group: ProcessGroup,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -68,11 +83,57 @@ impl ProbeCancellation {
     }
 
     pub(crate) fn mark_cleanup_unconfirmed(&self) {
-        self.0.cleanup_unconfirmed.store(true, Ordering::Release);
+        self.signal();
+        if let Ok(mut state) = self.0.cleanup.lock() {
+            *state = ProbeCleanupState::Unknown;
+        }
     }
 
     pub(crate) fn cleanup_confirmed(&self) -> bool {
-        !self.0.cleanup_unconfirmed.load(Ordering::Acquire)
+        self.0
+            .cleanup
+            .try_lock()
+            .is_ok_and(|state| matches!(*state, ProbeCleanupState::Confirmed))
+    }
+
+    #[cfg(windows)]
+    fn retain_failed_cleanup(&self, child: Child, group: ProcessGroup) {
+        self.signal();
+        if let Ok(mut state) = self.0.cleanup.lock()
+            && matches!(*state, ProbeCleanupState::Confirmed)
+        {
+            *state = ProbeCleanupState::Retained { child, group };
+        }
+        // Poison or an already unconfirmed state remains fail-closed.
+    }
+
+    /// Retry only a previously retained owned child and Job Object. The
+    /// cancellation flag is deliberately never cleared. A completed request
+    /// cannot launch another command even after cleanup becomes verified.
+    pub(crate) fn retry_cleanup(&self, timeout: Duration) -> io::Result<()> {
+        #[cfg(not(windows))]
+        let _ = timeout;
+        let mut state = self.0.cleanup.try_lock().map_err(|_| {
+            io::Error::other("probe cleanup state unavailable or retry already in progress")
+        })?;
+        match &mut *state {
+            ProbeCleanupState::Confirmed => Ok(()),
+            ProbeCleanupState::Unknown => Err(io::Error::other(
+                "probe cleanup unconfirmed without retained ownership evidence",
+            )),
+            #[cfg(windows)]
+            ProbeCleanupState::Retained { child, group } => {
+                if timeout.is_zero() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "probe cleanup retry deadline exhausted",
+                    ));
+                }
+                stop_with_timeout(child, group, timeout.min(REAP_TIMEOUT))?;
+                *state = ProbeCleanupState::Confirmed;
+                Ok(())
+            }
+        }
     }
 
     // Only the explicit native acceptance fixture registers an observation
@@ -310,7 +371,11 @@ fn is_cleanup_unconfirmed(error: &io::Error) -> bool {
 /// Kill before reaping. On Unix the group leader has not been reaped on an
 /// error path, so its PID cannot have been reused for another process group.
 pub(crate) fn stop(child: &mut Child, group: &ProcessGroup) -> io::Result<()> {
-    let deadline = Instant::now() + REAP_TIMEOUT;
+    stop_with_timeout(child, group, REAP_TIMEOUT)
+}
+
+fn stop_with_timeout(child: &mut Child, group: &ProcessGroup, timeout: Duration) -> io::Result<()> {
+    let deadline = Instant::now() + timeout;
     #[cfg(windows)]
     let _ = group.terminate();
     #[cfg(unix)]
@@ -349,6 +414,36 @@ pub(crate) fn stop(child: &mut Child, group: &ProcessGroup) -> io::Result<()> {
         }
         thread::sleep(POLL_INTERVAL);
     }
+}
+
+/// Finish a failed, already-assigned probe using its original owned resources.
+/// A failed first cleanup retains exact Windows FFmpeg ownership for the
+/// recording gate to retry. Unix PID-group and OCR recovery remain unchanged.
+pub(crate) fn cleanup_owned_probe(
+    mut child: Child,
+    group: ProcessGroup,
+    kind: ProbeKind,
+    cancellation: &ProbeCancellation,
+    original: &io::Error,
+    cleanup: impl FnOnce(&mut Child, &ProcessGroup) -> io::Result<()>,
+) -> io::Result<()> {
+    // The executor may fail before taking every pipe. Never retain I/O handles
+    // with a failed cleanup receipt.
+    drop(child.stdin.take());
+    drop(child.stdout.take());
+    drop(child.stderr.take());
+    if let Err(error) = cleanup(&mut child, &group) {
+        #[cfg(windows)]
+        if matches!(kind, ProbeKind::Ffmpeg) {
+            cancellation.retain_failed_cleanup(child, group);
+        } else {
+            cancellation.mark_cleanup_unconfirmed();
+        }
+        #[cfg(not(windows))]
+        cancellation.mark_cleanup_unconfirmed();
+        return Err(cleanup_error(original, &error, kind));
+    }
+    Ok(())
 }
 
 /// One bounded chunk per stream per iteration. Even a continuously
@@ -516,20 +611,16 @@ pub(crate) fn run_limited_with_read_check(
                     "{} exited but its Job Object was not confirmed empty: {error}",
                     kind.label()
                 ));
-                stop(&mut child, &group).map_err(|cleanup| {
-                    cancellation.mark_cleanup_unconfirmed();
-                    cleanup_error(&error, &cleanup, kind)
-                })?;
+                cleanup_owned_probe(child, group, kind, cancellation, &error, stop)?;
                 return Err(error);
             }
             Ok(output)
         }
         Err(error) => {
             // The closure's local read handles are closed before cleanup.
-            stop(&mut child, &group).map_err(|cleanup| {
-                cancellation.mark_cleanup_unconfirmed();
-                cleanup_error(&error, &cleanup, kind)
-            })?;
+            #[cfg(all(windows, feature = "dev-tools"))]
+            let child_id = child.id();
+            cleanup_owned_probe(child, group, kind, cancellation, &error, stop)?;
             #[cfg(all(windows, feature = "dev-tools"))]
             if let Some(phase) = acceptance_phase
                 && error.kind() == io::ErrorKind::Interrupted
@@ -538,8 +629,7 @@ pub(crate) fn run_limited_with_read_check(
                 // stop() has already reaped the direct child and confirmed
                 // the owned Windows Job Object has zero active processes.
                 println!(
-                    "B6B2_PROBE_CANCELLED phase={phase} pid={} cleanup_confirmed=true",
-                    child.id()
+                    "B6B2_PROBE_CANCELLED phase={phase} pid={child_id} cleanup_confirmed=true"
                 );
             }
             Err(error)

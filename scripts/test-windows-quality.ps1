@@ -243,6 +243,12 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_running_unwind_never_reports_verified_cleanup'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_startup_is_cancelled_by_gate_and_unconfirmed_fault_survives_drop'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b6b2_probe_closed_pipes_with_live_job_member_rejects_success'
+    Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_retry_reaps_all_retained_jobs_before_quit'
+    Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_retry_does_not_clear_an_unrelated_unknown_fault'
+    Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'recording::exit_gate::tests::b6b2_startup_probe_retry_preserves_ownership_after_permit_drop'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_retry_reaps_all_retained_jobs_before_quit'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_retry_does_not_clear_an_unrelated_unknown_fault'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_startup_probe_retry_preserves_ownership_after_permit_drop'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.
