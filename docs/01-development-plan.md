@@ -7,7 +7,7 @@
 已完成任务和旧版发布安排不再列入待办；自动化验收见各切片验收记录，真实桌面验收查阅 [Windows 手工验收记录](windows-manual-acceptance.md)，旧计划查阅 Git 历史。
 
 本文中的开发切片（Development Slice）是可独立实现、验证和提交的一项结果。原生自动化验收是在 Windows/MSVC 环境执行真实文件系统和其他可自动化的系统操作；原生桌面验收是在真实 Windows 窗口中核验输入、像素、产物和资源清理。两类证据不能互相替代；静态截图只证明对应的渲染结果。
-2026-12-11 审查基线为 `349eb67db4909b9efbcc0a4a7c8c638f652dff8b`。2026-12-14 最新已合并源码基线为 `67637bf8841b8dddb982b12cf1d0444a3ad0e8ce`。B10、B3、GPUI Kit 0.13.0 升级、B8、B9、Q1a、Q1b、B4、B11a、B11b、B5-OCR、B5-Probe、B6a、B6b1、B6b2 异常回收、真实退出矩阵、探测资源回收、探测 UI 恢复、原生在途探测退出及资源清理重试切片均通过各自的 Windows GitHub Actions 验收，实际检出树与合并树一致。证据见 [B10 原生验收记录](05-b10-native-acceptance-2026-12-12.md)、[B3 原生验收记录](06-b3-native-acceptance-2026-12-12.md)、[GPUI Kit 0.13.0 原生验收记录](07-gpui-kit-013-native-acceptance-2026-12-12.md) 、[B8 原生验收记录](08-b8-native-acceptance-2026-12-13.md) 、[B9 原生验收记录](09-b9-native-acceptance-2026-12-13.md) 、[Q1a 原生验收记录](10-q1a-native-acceptance-2026-12-13.md) 、[Q1b 原生验收记录](11-q1b-native-acceptance-2026-12-13.md) 、[B4 原生验收记录](12-b4-native-acceptance-2026-12-13.md) 、[B11a 原生验收记录](13-b11a-native-acceptance-2026-12-13.md) 、[B11b 原生验收记录](14-b11b-native-acceptance-2026-12-13.md) 、[B5-OCR 原生验收记录](15-b5-ocr-native-acceptance-2026-12-13.md) 、[B5-Probe 原生验收记录](16-b5-probe-native-acceptance-2026-12-14.md) 、[B6a 原生验收记录](17-b6a-native-acceptance-2026-12-14.md) 、[B6b1 原生验收记录](18-b6b1-native-acceptance-2026-12-14.md) 、[B6b2 异常回收验收记录](19-b6b2-cleanup-acceptance-2026-12-14.md) 、[B6b2 原生退出矩阵验收记录](20-b6b2-quit-acceptance-2026-12-14.md) 、[B6b2 探测资源回收验收记录](21-b6b2-probe-exit-acceptance-2026-12-14.md) 、[B6b2 探测 UI 恢复验收记录](22-b6b2-probe-ui-recovery-acceptance-2026-12-14.md) 、[B6b2 原生在途探测退出验收记录](23-b6b2-native-probe-quit-acceptance-2026-12-14.md) 和 [B6b2 探测清理重试验收记录](24-b6b2-probe-cleanup-retry-acceptance-2026-12-14.md)。
+2026-12-11 审查基线为 `349eb67db4909b9efbcc0a4a7c8c638f652dff8b`。2026-12-14 最新已合并源码基线为 `33166fbd7e83fc461aa9e510d16460ecdb3baa0d`。B10、B3、GPUI Kit 0.13.0 升级、B8、B9、Q1a、Q1b、B4、B11a、B11b、B5-OCR、B5-Probe、B6a、B6b1、B6b2 异常回收、真实退出矩阵、探测资源回收、探测 UI 恢复、原生在途探测退出、资源清理重试及 B7 终止状态恢复切片均通过各自的 Windows GitHub Actions 验收，实际检出树与合并树一致。证据见 [B10 原生验收记录](05-b10-native-acceptance-2026-12-12.md)、[B3 原生验收记录](06-b3-native-acceptance-2026-12-12.md)、[GPUI Kit 0.13.0 原生验收记录](07-gpui-kit-013-native-acceptance-2026-12-12.md) 、[B8 原生验收记录](08-b8-native-acceptance-2026-12-13.md) 、[B9 原生验收记录](09-b9-native-acceptance-2026-12-13.md) 、[Q1a 原生验收记录](10-q1a-native-acceptance-2026-12-13.md) 、[Q1b 原生验收记录](11-q1b-native-acceptance-2026-12-13.md) 、[B4 原生验收记录](12-b4-native-acceptance-2026-12-13.md) 、[B11a 原生验收记录](13-b11a-native-acceptance-2026-12-13.md) 、[B11b 原生验收记录](14-b11b-native-acceptance-2026-12-13.md) 、[B5-OCR 原生验收记录](15-b5-ocr-native-acceptance-2026-12-13.md) 、[B5-Probe 原生验收记录](16-b5-probe-native-acceptance-2026-12-14.md) 、[B6a 原生验收记录](17-b6a-native-acceptance-2026-12-14.md) 、[B6b1 原生验收记录](18-b6b1-native-acceptance-2026-12-14.md) 、[B6b2 异常回收验收记录](19-b6b2-cleanup-acceptance-2026-12-14.md) 、[B6b2 原生退出矩阵验收记录](20-b6b2-quit-acceptance-2026-12-14.md) 、[B6b2 探测资源回收验收记录](21-b6b2-probe-exit-acceptance-2026-12-14.md) 、[B6b2 探测 UI 恢复验收记录](22-b6b2-probe-ui-recovery-acceptance-2026-12-14.md) 、[B6b2 原生在途探测退出验收记录](23-b6b2-native-probe-quit-acceptance-2026-12-14.md) 、[B6b2 探测清理重试验收记录](24-b6b2-probe-cleanup-retry-acceptance-2026-12-14.md) 和 [B7 终止状态恢复验收记录](25-b7-terminal-recovery-acceptance-2026-12-14.md)。
 当前问题和证据见 [2026-12-11 代码审查报告](04-code-review-2026-12-11.md)；[2026-11-14 报告](03-code-review-2026-11-14.md) 与 [2026-11-07 报告](02-code-review-2026-11-07.md) 保留各自历史证据，不替代当前主线状态。
 审查报告保存当次结论，本文维护后续状态。未提交实现、确定性测试通过和原生验收通过是不同状态，不相互替代。
 
@@ -36,19 +36,16 @@ Snow Shot 设置面板仅用于了解必要能力；Flash Shot 继续使用现�
 | 编号 | 工作 | 当前状态 | 下一步与完成条件 |
 | --- | --- | --- | --- |
 | B6b2 | 录屏退出异常恢复及真实原生退出矩阵 | 已验收合并：异常回收、六种原生退出场景、探测 UI 恢复及已归属 Windows Job Object 的探测资源清理重试 | 未知所有权、异常 unwind、永久未确认录屏资源仍保持安全阻塞；不宣称任意异常可恢复；实际音频设备证据留待 S2 |
-| B7 | 录屏终止事件与状态恢复 | 条件性问题，P2；待补拥塞测试 | 先验证队列饱和与界面状态恢复；确认影响后再安排最小修复 |
-| S2 | Record 音频产物与失败恢复 | 实现与部分布局证据已有；后续验收未完成 | 两项 B5、B6/B7 完成后，分真实控件持久化、设备音轨、失败清理三项验收 |
+| B7 | 录屏终止事件与状态恢复 | 已验收合并 | 五项确定性回归、原生 Record 失败/重试/暂停/恢复/停止与丢失终止事件恢复通过 |
+| S2 | Record 音频产物与失败恢复 | B5、B6、B7 已验收；音频实现与部分布局证据已有 | 当前 S2a 控件持久化；随后 S2b 设备音轨、S2c 失败清理 |
 | S3 | 滚动截图交互 | 候选；未选定具体功能 | B4/B11 完成后，按用户优先级选择有明确收益的单项扩展 |
 | S4 | Pin、Library 与识别结果扩展 | 候选；未选定具体功能 | 按用户优先级选择一项，先确认行为差异和验收条件，再实现 |
 
-B10、B3、B8、B9、Q1a、Q1b、B4、B11a、B11b、B5-OCR、B5-Probe、B6a、B6b1 已完成独立交付。后续按以下顺序推进：
-
-1. B6b2 → B7：完成退出收尾和终止状态恢复。
-2. S2a → S2b → S2c：控件持久化、设备音轨和输入失败验收。
+B10、B3、B8、B9、Q1a、Q1b、B4、B11a、B11b、B5-OCR、B5-Probe、B6a、B6b1、B6b2、B7 已完成独立交付。后续按 S2a → S2b → S2c 顺序推进：控件持久化、设备音轨和输入失败验收。
 
 先关闭数据保护风险，再建立可安全执行的完整测试基线；不因现有测试通过而跳过未覆盖的失败分支。
 每个切片独立验证、提交并推送，再开始下一项。普通工作区测试不启用桌面权限；原生桌面测试仅在明确的隔离交互环境执行。
-上述顺序是默认执行顺序，不表示所有任务都存在代码依赖。B10 已明确通用临时文件边界，B3 已复用该边界并完成原生桌面验收；B8、B9、Q1a、Q1b 已完成。用户明确要求先优化 CI 触发范围和重复步骤；该独立维护切片与 B4 已验收合并，B11a、B11b 已验收合并，B5-OCR、B5-Probe 已关闭，B6a、B6b1 已验收合并，继续 B6b2；S3 仍须按用户优先级选择；两个 B5 及 B6/B7 的退出和恢复条件满足后才能关闭 S2。B6a、B6b 与 B7 的必要验收关闭前，不安排新的正式稳定性版本发布；B7 可通过确定性测试证明风险不成立而关闭。版本号仍由用户或后续发布决策确定。正式发布遵循 [Release 规范](release-policy.md)：先完成版本准备提交及同一主线提交的 CI，再创建正式 Tag；正式发布前后分别核对产物、签名模式和 GitHub Release。不得用 PR CI 或旧提交 CI 替代版本准备提交的主线 CI。
+上述顺序是默认执行顺序，不表示所有任务都存在代码依赖。B10 已明确通用临时文件边界，B3 已复用该边界并完成原生桌面验收；B8、B9、Q1a、Q1b 已完成。用户明确要求先优化 CI 触发范围和重复步骤；该独立维护切片与 B4 已验收合并，B11a、B11b 已验收合并，B5-OCR、B5-Probe 已关闭，B6a、B6b1、B6b2、B7 已验收合并，继续 S2a；S3 仍须按用户优先级选择；两个 B5 及 B6/B7 的退出和恢复条件满足后才能关闭 S2。B6a、B6b 与 B7 的必要验收关闭前，不安排新的正式稳定性版本发布；B7 可通过确定性测试证明风险不成立而关闭。版本号仍由用户或后续发布决策确定。正式发布遵循 [Release 规范](release-policy.md)：先完成版本准备提交及同一主线提交的 CI，再创建正式 Tag；正式发布前后分别核对产物、签名模式和 GitHub Release。不得用 PR CI 或旧提交 CI 替代版本准备提交的主线 CI。
 若 B7 的真实拥塞条件需要额外判断，先完成确定性队列测试，不扩大为事件系统重构。
 S3/S4 不是自动开始的功能清单，具体扩展须先确定优先级。D1 只有在具备目标显示环境后执行；其他暂缓项按第 4 节恢复条件处理。
 
@@ -119,9 +116,9 @@ B6b2 探测清理切片已验收合并：在原 RecordingExitGate 中登记启�
 
 Linux Rust 1.100.1 锁定默认应用层 512 项通过（506 基线加六项）；隔离共享读取模块严格 Clippy、九项 OCR 回归、21 项 Python 发布校验、格式、锁定 metadata 和 PowerShell/YAML 解析均通过。新增六项跨平台门禁回归：取消的未开始任务仍登记、两个实际在途探测子进程退出后才确认清理、普通命令失败/未开始任务释放、未确认清理锁存、运行中 unwind、启动探测取消及故障锁存。另 1 项 Windows 专属测试要求即使子进程双管道关闭、仍存在 Job Object 活跃成员，也不得返回成功。专项同仓库 acceptance/b6b2-quit-probe-exit- PR 继续执行全部 B6b2 合成视频和四种真实退出场景，额外复验实际 Tesseract 支持入口（共享执行器改动）。未确认资源仍采取安全阻塞而非伪造清理，完整异常恢复及真实音频设备采集不在本切片；实际应用支持/音频查询进行中 Quit 的原生 UI 专项证据也仍待补充。B6b2 及 B7 保持开放。
 
-Windows [CI #49217044434](https://github.com/bruceblink/flash-shot/actions/runs/49217044434) 最终通过：711 项默认、862 项全特性普通测试、11 项授权原生测试及实际 FFmpeg/Tesseract/合成视频/原生退出门禁。PR #18 已合并，源码树一致，临时分支已删除。见 [B6b2 探测资源回收验收记录](21-b6b2-probe-exit-acceptance-2026-12-14.md)。PR #19 已独立验收合并：Quit 撤销探测 UI 请求、保留后台许可，迟到回调须匹配精确令牌。Windows CI 49223020752 默认 712 项、全特性 863 项及 11 项授权原生测试通过，四种录屏 Quit 与真实 FFmpeg 专项通过。见 [验收记录](22-b6b2-probe-ui-recovery-acceptance-2026-12-14.md)。PR #20 已独立验收合并：Windows CI 49258488226 默认 712 项、全特性 863 项及 11 项授权原生测试通过，四种录屏 Quit 和两种在途探测 Quit 门禁通过。见 [验收记录](23-b6b2-native-probe-quit-acceptance-2026-12-14.md)。新增场景经生产支持/音频查询处理器、真实 FFmpeg 合成子进程及精确进程句柄验证取消和回收；未打开音频设备，不声称真实设备列举取消已验收。PR #21 已独立验收合并：Windows CI 49276714350 默认 715 项、全特性 866 项及 11 项授权原生测试通过，三项新增清理重试回归在两组实际通过，六种退出及真实 FFmpeg/Tesseract 专项通过。见 [验收记录](24-b6b2-probe-cleanup-retry-acceptance-2026-12-14.md)。已归属 Windows Job Object 的探测子进程保留原始 Child 与 Job Object 句柄；有界重试确认清理后仅解除对应故障，不复活已取消令牌。无所有权凭据、异常 unwind、录屏工作线程永久未确认资源等仍保持失败关闭，不允许按 PID 盲目终止或清除故障。下一独立开发切片为 B7；不把探测清理验收等同于 UI 终止状态验收。
+Windows [CI #49217044434](https://github.com/bruceblink/flash-shot/actions/runs/49217044434) 最终通过：711 项默认、862 项全特性普通测试、11 项授权原生测试及实际 FFmpeg/Tesseract/合成视频/原生退出门禁。PR #18 已合并，源码树一致，临时分支已删除。见 [B6b2 探测资源回收验收记录](21-b6b2-probe-exit-acceptance-2026-12-14.md)。PR #19 已独立验收合并：Quit 撤销探测 UI 请求、保留后台许可，迟到回调须匹配精确令牌。Windows CI 49223020752 默认 712 项、全特性 863 项及 11 项授权原生测试通过，四种录屏 Quit 与真实 FFmpeg 专项通过。见 [验收记录](22-b6b2-probe-ui-recovery-acceptance-2026-12-14.md)。PR #20 已独立验收合并：Windows CI 49258488226 默认 712 项、全特性 863 项及 11 项授权原生测试通过，四种录屏 Quit 和两种在途探测 Quit 门禁通过。见 [验收记录](23-b6b2-native-probe-quit-acceptance-2026-12-14.md)。新增场景经生产支持/音频查询处理器、真实 FFmpeg 合成子进程及精确进程句柄验证取消和回收；未打开音频设备，不声称真实设备列举取消已验收。PR #21 已独立验收合并：Windows CI 49276714350 默认 715 项、全特性 866 项及 11 项授权原生测试通过，三项新增清理重试回归在两组实际通过，六种退出及真实 FFmpeg/Tesseract 专项通过。见 [验收记录](24-b6b2-probe-cleanup-retry-acceptance-2026-12-14.md)。已归属 Windows Job Object 的探测子进程保留原始 Child 与 Job Object 句柄；有界重试确认清理后仅解除对应故障，不复活已取消令牌。无所有权凭据、异常 unwind、录屏工作线程永久未确认资源等仍保持失败关闭，不允许按 PID 盲目终止或清除故障。PR #22 已独立验收合并，Windows CI 49302854047 默认 720 项、全特性 871 项与 11 项授权原生测试通过；两组均通过五项 B7 回归，六种退出场景和实际 Record 失败/重试/暂停/恢复/停止及 MP4 解码门禁通过。详见 [验收记录](25-b7-terminal-recovery-acceptance-2026-12-14.md)。下一独立切片为 S2a。
 
-**B7：终止状态。** 用容量已满的事件队列分别触发成功、失败和接收端关闭。
+**B7：终止状态（已验收）。** 用容量已满的事件队列分别触发成功、失败和接收端关闭。
 确认用户最终能观察到结束或失败，界面和托盘回到可重试状态。
 允许进度合并或丢弃；终止状态不能因进度拥塞丢失。
 保持内存有界，不增加无界通道。回滚限于事件送达与接收结束处理，不重写录屏状态机。
