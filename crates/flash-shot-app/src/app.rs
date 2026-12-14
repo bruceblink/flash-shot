@@ -1016,11 +1016,24 @@ impl FlashShotApp {
                 | crate::recording::RecordingTarget::Window { bounds, .. }
                 | crate::recording::RecordingTarget::Region { bounds } => *bounds,
             });
+        #[cfg(all(windows, feature = "dev-tools"))]
+        let probe_pid = [
+            self.recording_support_probe_cancellation.as_ref(),
+            self.recording_audio_probe_cancellation.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|source| source.token().acceptance_live_child_pid());
+        #[cfg(not(all(windows, feature = "dev-tools")))]
+        let probe_pid = None;
         crate::OverlayInteractionRecordingState {
             active: self.recording_control.is_some(),
             starting: self.recording_start_in_flight,
             stopping: self.recording_stopping,
             paused: self.recording_paused,
+            support_probe: self.recording_support_check_in_flight,
+            audio_probe: self.recording_audio_discovery_in_flight,
+            probe_pid,
             target,
             target_bounds,
             progress_frame: self.recording_progress.frame.unwrap_or_default(),
@@ -1298,6 +1311,32 @@ impl FlashShotApp {
                             this.show_settings_window(cx);
                         }
                         #[cfg(feature = "dev-tools")]
+                        crate::OverlayInteractionAcceptanceCommand::BeginRecordingProbe { phase, reply } => {
+                            let state = this.overlay_recording_state();
+                            if !phase.is_probe() || state.active || state.starting || state.stopping
+                                || state.paused || state.support_probe || state.audio_probe
+                            {
+                                let _ = reply.send(Err("probe acceptance requires an idle Record page".into()));
+                                return;
+                            }
+                            match phase {
+                                crate::RecordingQuitPhase::Support => this.check_recording_support(cx),
+                                crate::RecordingQuitPhase::Audio => this.cycle_recording_audio(cx),
+                                _ => unreachable!("checked probe phase"),
+                            }
+                            let state = this.overlay_recording_state();
+                            let started = match phase {
+                                crate::RecordingQuitPhase::Support => state.support_probe,
+                                crate::RecordingQuitPhase::Audio => state.audio_probe,
+                                _ => false,
+                            };
+                            let _ = reply.send(if started {
+                                Ok(())
+                            } else {
+                                Err(format!("production probe was not admitted: {}", state.status))
+                            });
+                        }
+                        #[cfg(feature = "dev-tools")]
                         crate::OverlayInteractionAcceptanceCommand::QuitRecording { phase, reply } => {
                             // For the short stopping state, issue the production
                             // Stop and Quit in one entity update. Observe the
@@ -1315,6 +1354,7 @@ impl FlashShotApp {
                                 return;
                             }
                             if phase != crate::RecordingQuitPhase::Starting
+                                && !phase.is_probe()
                                 && !this.recording_control.as_ref().is_some_and(|control| control.is_running_for_acceptance())
                             {
                                 let _ = reply.send(Err("recording worker had already completed before Quit".into()));

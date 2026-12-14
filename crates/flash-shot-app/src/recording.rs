@@ -1756,6 +1756,34 @@ fn run_probe_output(
 ) -> io::Result<Output> {
     let mut command = Command::new(executable);
     command.args(arguments);
+    #[cfg(all(windows, feature = "dev-tools"))]
+    if match bounded_probe::native_probe_quit_phase().as_deref() {
+        Some("support") => arguments == VERSION_ARGUMENTS,
+        Some("audio") => arguments == DSHOW_AUDIO_DEVICE_ARGUMENTS,
+        _ => false,
+    } {
+        // Keep a real FFmpeg child in the production bounded executor long
+        // enough to observe cancellation deterministically. No screen/audio
+        // device or output file is opened. The existing command deadline
+        // still applies. The audio path first discovers actual capabilities.
+        command = Command::new(executable);
+        command.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-re",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=16x16:rate=1",
+            "-t",
+            "60",
+            "-an",
+            "-f",
+            "null",
+            "-",
+        ]);
+    }
     run_probe_command(&mut command, FFMPEG_PROBE_TIMEOUT, cancellation).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             io::Error::new(

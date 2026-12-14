@@ -209,6 +209,8 @@ pub enum RecordingQuitPhase {
     Paused,
     Starting,
     Stopping,
+    Support,
+    Audio,
 }
 
 #[cfg(any(feature = "dev-tools", test))]
@@ -219,15 +221,37 @@ impl RecordingQuitPhase {
             Self::Paused => "paused",
             Self::Starting => "starting",
             Self::Stopping => "stopping",
+            Self::Support => "support",
+            Self::Audio => "audio",
         }
     }
 
+    pub const fn is_probe(self) -> bool {
+        matches!(self, Self::Support | Self::Audio)
+    }
+
     pub fn matches(self, state: &OverlayInteractionRecordingState) -> bool {
+        if self.is_probe() {
+            return !state.active
+                && !state.starting
+                && !state.stopping
+                && !state.paused
+                && state.probe_pid.is_some_and(|pid| pid != 0)
+                && match self {
+                    Self::Support => state.support_probe && !state.audio_probe,
+                    Self::Audio => state.audio_probe && !state.support_probe,
+                    _ => false,
+                };
+        }
+        if state.support_probe || state.audio_probe || state.probe_pid.is_some() {
+            return false;
+        }
         match self {
             Self::Starting => state.starting && !state.active && !state.stopping && !state.paused,
             Self::Active => state.active && !state.starting && !state.stopping && !state.paused,
             Self::Paused => state.active && !state.starting && !state.stopping && state.paused,
             Self::Stopping => state.active && !state.starting && state.stopping && !state.paused,
+            Self::Support | Self::Audio => false,
         }
     }
 }
@@ -245,6 +269,11 @@ pub enum OverlayInteractionAcceptanceCommand {
     ShowCaptureSettings,
     PrepareOnePixelSelection,
     ShowRecordingSettings,
+    #[cfg(feature = "dev-tools")]
+    BeginRecordingProbe {
+        phase: RecordingQuitPhase,
+        reply: SyncSender<Result<(), String>>,
+    },
     #[cfg(feature = "dev-tools")]
     QuitRecording {
         phase: RecordingQuitPhase,
@@ -309,6 +338,9 @@ pub struct OverlayInteractionRecordingState {
     pub starting: bool,
     pub stopping: bool,
     pub paused: bool,
+    pub support_probe: bool,
+    pub audio_probe: bool,
+    pub probe_pid: Option<u32>,
     pub target: Option<String>,
     pub target_bounds: Option<domain::geometry::PhysicalRect>,
     pub progress_frame: u64,
@@ -1169,12 +1201,15 @@ mod recording_quit_phase_tests {
 
     #[test]
     fn b6b2_quit_phase_requires_exact_state_flags() {
-        for bits in 0..16_u8 {
+        for bits in 0..64_u8 {
             let state = OverlayInteractionRecordingState {
                 active: bits & 1 != 0,
                 starting: bits & 2 != 0,
                 stopping: bits & 4 != 0,
                 paused: bits & 8 != 0,
+                support_probe: bits & 16 != 0,
+                audio_probe: bits & 32 != 0,
+                probe_pid: (bits & 48 != 0).then_some(123),
                 target: None,
                 target_bounds: None,
                 progress_frame: 0,
@@ -1186,6 +1221,8 @@ mod recording_quit_phase_tests {
                 (RecordingQuitPhase::Starting, 2, "starting"),
                 (RecordingQuitPhase::Stopping, 5, "stopping"),
                 (RecordingQuitPhase::Paused, 9, "paused"),
+                (RecordingQuitPhase::Support, 16, "support"),
+                (RecordingQuitPhase::Audio, 32, "audio"),
             ] {
                 assert_eq!(
                     phase.matches(&state),
@@ -1193,6 +1230,13 @@ mod recording_quit_phase_tests {
                     "{phase:?}, flags={bits}"
                 );
                 assert_eq!(phase.label(), label);
+                if phase.is_probe() {
+                    let mut without_pid = state.clone();
+                    without_pid.probe_pid = None;
+                    assert!(!phase.matches(&without_pid));
+                    without_pid.probe_pid = Some(0);
+                    assert!(!phase.matches(&without_pid));
+                }
             }
         }
     }
