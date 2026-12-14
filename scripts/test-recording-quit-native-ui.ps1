@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$EvidenceRoot,
     [Parameter(Mandatory = $true)][string]$Executable,
-    [Parameter(Mandatory = $true)][string]$Ffmpeg
+    [Parameter(Mandatory = $true)][string]$Ffmpeg,
+    [switch]$VerifyTerminalRecovery
 )
 $ErrorActionPreference = 'Stop'
 $EvidenceRoot = [IO.Path]::GetFullPath($EvidenceRoot)
@@ -196,6 +197,59 @@ foreach ($phase in @('active','paused','starting','stopping','support','audio'))
         "BYTES=$($video.Length)","SHA256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $video.FullName).Hash.ToLowerInvariant())",
         "DURATION=$($media.format.duration)","WIDTH=$($streams[0].width)","HEIGHT=$($streams[0].height)") |
         Set-Content -LiteralPath (Join-Path $caseRoot 'verified.txt')
+}
+if ($VerifyTerminalRecovery) {
+    $caseRoot = Join-Path $EvidenceRoot 'b7-terminal-recovery'
+    $null = New-Item -ItemType Directory -Path $caseRoot
+    $b7Status = Join-Path $caseRoot 'verified.txt'
+    'INCOMPLETE' | Set-Content -LiteralPath $b7Status
+    $sessions = Join-Path $caseRoot 'sessions'
+    $before = @(Get-Process -Name ffmpeg -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sessionId | ForEach-Object Id)
+    # This existing real Record-page scenario exits through the acceptance
+    # worker, unlike the six production Quit cases. Suppress both legacy
+    # terminal events inside the explicitly selected dev-tools scenario.
+    $run = Invoke-QuitEvidenceProcess -Program $exe -Arguments @(
+        '--allow-input','--capture-scenario','recording-failure-retry','--locale','en','--theme','dark',
+        '--timeout-ms','30000','--output-dir',$sessions
+    ) -OutputRoot $caseRoot -Name 'app' -TimeoutMs 180000 -Application
+    foreach ($outcome in @('abandoned','published')) {
+        $marker = "B7_LEGACY_TERMINAL_SUPPRESSED outcome=$outcome"
+        if ([regex]::Matches($run.Stdout,"(?m)^$([regex]::Escape($marker))\r?$").Count -ne 1) {
+            throw "Missing unique B7 suppressed legacy terminal evidence: $marker"
+        }
+    }
+    $reports = @(Get-ChildItem -LiteralPath $sessions -Filter report.json -Recurse -File)
+    if ($reports.Count -ne 1) { throw 'Expected one B7 Record recovery report.' }
+    $report = Get-Content -Raw -LiteralPath $reports[0].FullName | ConvertFrom-Json
+    if ($report.status -ne 'passed' -or $report.workflow -ne 'recording_failure_retry' -or
+        $report.process_id -ne $run.ProcessId -or -not $report.recording.pause_observed -or
+        -not $report.recording.resume_observed -or $report.recording.maximum_progress_frame -lt 10) {
+        throw "B7 Record recovery report did not confirm failure/retry/pause/resume/stop: $($report.error)"
+    }
+    foreach ($stage in @('failed','saved')) {
+        $states = @($report.recording_states | Where-Object stage -eq $stage)
+        if ($states.Count -ne 1 -or $states[0].active -or $states[0].starting -or
+            $states[0].stopping -or $states[0].paused -or $null -ne $states[0].target) {
+            throw "B7 $stage did not return to an idle lifecycle."
+        }
+    }
+    $recordings = Join-Path $reports[0].Directory.FullName 'recordings'
+    $files = @(Get-ChildItem -LiteralPath $recordings -Force -Recurse -File)
+    if ($files.Count -ne 1 -or $files[0].Extension -ne '.mp4' -or $files[0].Length -le 0 -or
+        $files[0].Name -match '\.part[-.]' -or $files[0].Length -ne $report.recording.output_bytes) {
+        throw 'B7 did not publish exactly one verified recording without staging.'
+    }
+    $live = @(Get-Process -Name ffmpeg -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -eq $sessionId -and $_.Id -notin $before })
+    if ($live.Count -ne 0) { throw 'B7 left new FFmpeg processes in the isolated session.' }
+    $video = $files[0]
+    $null = Invoke-QuitEvidenceProcess -Program $ffmpegExe -Arguments @(
+        '-hide_banner','-v','error','-xerror','-nostdin','-i',$video.FullName,
+        '-map','0:v:0','-f','null','-'
+    ) -OutputRoot $caseRoot -Name 'full-decode' -TimeoutMs 30000
+    @('PASS: legacy failure/success terminal events suppressed; real Record UI recovered; pause/resume/stop; independent full decode; no staging or FFmpeg process',
+        "BYTES=$($video.Length)","SHA256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $video.FullName).Hash.ToLowerInvariant())") |
+        Set-Content -LiteralPath $b7Status
 }
 'PASS: four recording and two live probe Quit phases, natural exit, resource cleanup, and independent media verification' |
     Set-Content -LiteralPath $status

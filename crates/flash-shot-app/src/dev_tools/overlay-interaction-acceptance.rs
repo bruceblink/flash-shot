@@ -3839,8 +3839,11 @@ fn isolate_process_environment(session_root: &Path, inject_recording_start_failu
         std::env::set_var(RECORDING_DIRECTORY_ENV, recording_directory);
         if inject_recording_start_failure {
             std::env::set_var(RECORDING_START_FAILURE_ONCE_ENV, "1");
+            // Exercise the real UI even when neither terminal event arrives.
+            std::env::set_var("FLASH_SHOT_B7_DROP_LEGACY_TERMINAL", "1");
         } else {
             std::env::remove_var(RECORDING_START_FAILURE_ONCE_ENV);
+            std::env::remove_var("FLASH_SHOT_B7_DROP_LEGACY_TERMINAL");
         }
         std::env::remove_var(RECORDING_MICROPHONE_ENV);
         std::env::remove_var(RECORDING_SYSTEM_AUDIO_ENV);

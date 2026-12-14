@@ -1057,7 +1057,7 @@ impl FlashShotApp {
         }
         match result {
             Ok(control) => {
-                let events = control.events();
+                let events = control.ui_events();
                 let locale = self.settings.locale;
                 let target = recording_target_label(locale, control.target());
                 self.set_tray_recording_target(tray_recording_target(control.target()));
@@ -1071,11 +1071,44 @@ impl FlashShotApp {
                 cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                     let mut cx = cx.clone();
                     async move {
-                        while let Ok(event) = events.recv().await {
+                        while let Some(event) = events.next_update().await {
                             let Some(this) = this.upgrade() else {
-                                break;
+                                return;
                             };
-                            this.update(&mut cx, |this, cx| this.handle_recording_event(event, cx));
+                            let current = this.update(&mut cx, |this, cx| {
+                                if this
+                                    .recording_control
+                                    .as_ref()
+                                    .is_some_and(|control| events.belongs_to(control))
+                                {
+                                    this.handle_recording_event(event, cx);
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                            if !current {
+                                return;
+                            }
+                        }
+                        // A full/closed queue can lose its terminal event.
+                        // Wait for the independent receipt and actual thread
+                        // exit on the background executor before UI reset.
+                        let finish = events.terminal_waiter();
+                        let terminal = cx
+                            .background_executor()
+                            .spawn(async move { finish() })
+                            .await;
+                        if let Some(this) = this.upgrade() {
+                            this.update(&mut cx, |this, cx| {
+                                if this
+                                    .recording_control
+                                    .as_ref()
+                                    .is_some_and(|control| events.belongs_to(control))
+                                {
+                                    this.handle_recording_event(terminal, cx);
+                                }
+                            });
                         }
                     }
                 })
