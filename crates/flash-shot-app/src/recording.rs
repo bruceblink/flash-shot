@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
     thread::{self, JoinHandle},
@@ -381,11 +381,28 @@ pub enum RecordingEvent {
     Failed { message: String },
 }
 
+/// Authoritative result of a recording worker, independent of UI event delivery.
+///
+/// A failed result reports whether cleanup of the current staging file was
+/// confirmed. A missing completion is never treated as a successful recording.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RecordingCompletion {
+    Published {
+        output: PathBuf,
+    },
+    Abandoned {
+        message: String,
+        staging: PathBuf,
+        staging_removed: bool,
+    },
+}
+
 /// Handle for an isolated recording worker. Dropping it requests a normal FFmpeg stop.
 pub struct RecordingControl {
     commands: Arc<RecordingCommands>,
     events: async_channel::Receiver<RecordingEvent>,
     target: RecordingTarget,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl RecordingControl {
@@ -399,6 +416,41 @@ impl RecordingControl {
 
     pub fn events(&self) -> async_channel::Receiver<RecordingEvent> {
         self.events.clone()
+    }
+
+    /// Waits for a terminal result and the worker thread to finish within
+    /// the supplied budget. This does not consume UI events. A timeout
+    /// preserves the control and can be retried; it is not a cleanup receipt.
+    pub fn wait_for_completion(&mut self, timeout: Duration) -> io::Result<RecordingCompletion> {
+        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid recording completion deadline",
+            )
+        })?;
+        let completion = self.commands.wait_for_completion(timeout)?;
+        if let Some(worker) = self.worker.as_ref() {
+            while !worker.is_finished() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(recording_completion_timeout());
+                }
+                thread::sleep(remaining.min(Duration::from_millis(2)));
+            }
+        }
+        if let Some(worker) = self.worker.take() {
+            worker
+                .join()
+                .map_err(|_| io::Error::other("recording worker panicked; cleanup not verified"))?;
+        }
+        Ok(completion)
+    }
+
+    /// Idempotently requests ordinary graceful Stop and waits for its result.
+    /// A caller timing out must not assume the worker has stopped.
+    pub fn stop_and_wait(&mut self, timeout: Duration) -> io::Result<RecordingCompletion> {
+        self.commands.stop_requested.store(true, Ordering::Release);
+        self.wait_for_completion(timeout)
     }
 
     /// The immutable capture target accepted when this worker was started.
@@ -422,6 +474,8 @@ struct RecordingCommands {
     running: AtomicBool,
     stop_requested: AtomicBool,
     pause_request: AtomicU8,
+    completion: Mutex<Option<RecordingCompletion>>,
+    completed: Condvar,
 }
 
 impl RecordingCommands {
@@ -430,6 +484,8 @@ impl RecordingCommands {
             running: AtomicBool::new(true),
             stop_requested: AtomicBool::new(false),
             pause_request: AtomicU8::new(PAUSE_UNCHANGED),
+            completion: Mutex::new(None),
+            completed: Condvar::new(),
         }
     }
 
@@ -460,6 +516,30 @@ impl RecordingCommands {
         }
     }
 
+    fn publish_completion(&self, outcome: RecordingCompletion) {
+        let mut completion = self
+            .completion
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if completion.is_none() {
+            *completion = Some(outcome);
+        }
+        self.running.store(false, Ordering::Release);
+        self.completed.notify_all();
+    }
+
+    fn wait_for_completion(&self, timeout: Duration) -> io::Result<RecordingCompletion> {
+        let completion = self
+            .completion
+            .lock()
+            .map_err(|_| io::Error::other("recording completion lock poisoned"))?;
+        let (completion, _) = self
+            .completed
+            .wait_timeout_while(completion, timeout, |value| value.is_none())
+            .map_err(|_| io::Error::other("recording completion lock poisoned"))?;
+        completion.clone().ok_or_else(recording_completion_timeout)
+    }
+
     fn require_running(&self) -> io::Result<()> {
         if self.running.load(Ordering::Acquire) {
             Ok(())
@@ -472,11 +552,38 @@ impl RecordingCommands {
     }
 }
 
-struct RecordingWorkerLifecycle(Arc<RecordingCommands>);
+fn recording_completion_timeout() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "recording completion deadline exceeded; cleanup not yet confirmed",
+    )
+}
+
+struct RecordingWorkerLifecycle {
+    commands: Arc<RecordingCommands>,
+    staging: PathBuf,
+    reported: bool,
+}
+
+impl RecordingWorkerLifecycle {
+    fn finish(mut self, completion: RecordingCompletion) {
+        self.commands.publish_completion(completion);
+        self.reported = true;
+    }
+}
 
 impl Drop for RecordingWorkerLifecycle {
     fn drop(&mut self) {
-        self.0.running.store(false, Ordering::Release);
+        if !self.reported {
+            // A panic or unexpected early exit must not masquerade as a
+            // successful publication or confirmed cleanup.
+            self.commands
+                .publish_completion(RecordingCompletion::Abandoned {
+                    message: "recording worker ended before reporting verified cleanup".to_owned(),
+                    staging: self.staging.clone(),
+                    staging_removed: false,
+                });
+        }
     }
 }
 
@@ -490,12 +597,30 @@ pub fn start_recording(
     request.output = staging_output.clone();
     let command = build_recording_command(&capabilities, &request)?;
     let target = request.target.clone();
+    launch_recording_worker(command, output, staging_output, target)
+}
+
+fn launch_recording_worker(
+    command: FfmpegCommand,
+    output: PathBuf,
+    staging_output: PathBuf,
+    target: RecordingTarget,
+) -> io::Result<RecordingControl> {
     let commands = Arc::new(RecordingCommands::new());
     let (event_tx, event_rx) = async_channel::bounded(32);
     let worker_commands = Arc::clone(&commands);
-    std::thread::Builder::new()
+    let worker = std::thread::Builder::new()
         .name("flash-shot-recording".to_owned())
-        .spawn(move || recording_worker(command, output, staging_output, worker_commands, event_tx))
+        .spawn(move || {
+            recording_worker(
+                command,
+                output,
+                staging_output,
+                worker_commands,
+                event_tx,
+                GRACEFUL_STOP_TIMEOUT,
+            )
+        })
         .map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -506,6 +631,7 @@ pub fn start_recording(
         commands,
         events: event_rx,
         target,
+        worker: Some(worker),
     })
 }
 
@@ -519,46 +645,80 @@ fn recording_worker(
     staging_output: PathBuf,
     commands: Arc<RecordingCommands>,
     events: async_channel::Sender<RecordingEvent>,
+    stop_timeout: Duration,
 ) {
-    let _lifecycle = RecordingWorkerLifecycle(Arc::clone(&commands));
+    let lifecycle = RecordingWorkerLifecycle {
+        commands: Arc::clone(&commands),
+        staging: staging_output.clone(),
+        reported: false,
+    };
+    let completion = record_to_completion(
+        command,
+        output,
+        &staging_output,
+        commands,
+        &events,
+        stop_timeout,
+    );
+    // Keep existing best-effort UI events for B7, but retain an authoritative
+    // terminal outcome even when the event channel is full or closed.
+    let event = match &completion {
+        RecordingCompletion::Published { output } => RecordingEvent::Finished {
+            output: output.clone(),
+        },
+        RecordingCompletion::Abandoned { message, .. } => RecordingEvent::Failed {
+            message: message.clone(),
+        },
+    };
+    let _ = events.try_send(event);
+    lifecycle.finish(completion);
+}
+
+fn record_to_completion(
+    command: FfmpegCommand,
+    output: PathBuf,
+    staging_output: &Path,
+    commands: Arc<RecordingCommands>,
+    events: &async_channel::Sender<RecordingEvent>,
+    stop_timeout: Duration,
+) -> RecordingCompletion {
+    if commands.stop_requested() {
+        return abandon_recording(
+            staging_output,
+            "recording cancelled before process startup".to_owned(),
+        );
+    }
     #[cfg(feature = "dev-tools")]
     if consume_recording_start_failure_injection() {
-        emit_recording_failure(
-            &events,
-            &staging_output,
+        return abandon_recording(
+            staging_output,
             "acceptance-injected recording startup failure".to_owned(),
         );
-        return;
     }
     let process = match RecordingProcess::start(command) {
         Ok(process) => process,
-        Err(error) => {
-            emit_recording_failure(&events, &staging_output, error.to_string());
-            return;
-        }
+        Err(error) => return abandon_recording(staging_output, error.to_string()),
     };
     if events.try_send(RecordingEvent::Started).is_err() {
         drop(process);
-        log_failed_recording_cleanup(&staging_output);
-        return;
+        return abandon_recording(
+            staging_output,
+            "recording start event could not be delivered".to_owned(),
+        );
     }
-    let outcome = run_recording_process(process, commands, &events);
-    match outcome {
+    // run_recording_process owns the child and its reader threads. It drops
+    // them before returning, so cleanup/publication precedes the receipt.
+    match run_recording_process(process, commands, events, stop_timeout) {
         RecordingWorkerOutcome::Completed => {
-            match publish_recording_output(&staging_output, &output) {
-                Ok(()) => {
-                    let _ = events.try_send(RecordingEvent::Finished { output });
-                }
-                Err(error) => emit_recording_failure(
-                    &events,
-                    &staging_output,
+            match publish_recording_output(staging_output, &output) {
+                Ok(()) => RecordingCompletion::Published { output },
+                Err(error) => abandon_recording(
+                    staging_output,
                     format!("could not finalize recording output: {error}"),
                 ),
             }
         }
-        RecordingWorkerOutcome::Failed(message) => {
-            emit_recording_failure(&events, &staging_output, message);
-        }
+        RecordingWorkerOutcome::Failed(message) => abandon_recording(staging_output, message),
     }
 }
 
@@ -576,12 +736,19 @@ fn run_recording_process(
     mut process: RecordingProcess,
     commands: Arc<RecordingCommands>,
     events: &async_channel::Sender<RecordingEvent>,
+    stop_timeout: Duration,
 ) -> RecordingWorkerOutcome {
     let mut last_progress = RecordingProgress::default();
     let mut paused = false;
     loop {
         if commands.stop_requested() {
-            match process.stop_gracefully(GRACEFUL_STOP_TIMEOUT) {
+            // A suspended FFmpeg cannot consume q or finalize the container.
+            if paused && let Err(error) = process.set_paused(false) {
+                return RecordingWorkerOutcome::Failed(format!(
+                    "could not resume recording before stop: {error}"
+                ));
+            }
+            match process.stop_gracefully(stop_timeout) {
                 Ok(exit) if exit.success => {
                     if let Err(error) = emit_final_progress(&process, &mut last_progress, events) {
                         return RecordingWorkerOutcome::Failed(error.to_string());
@@ -688,28 +855,23 @@ fn cleanup_partial_recording_output(staging: &Path) -> io::Result<()> {
     }
 }
 
-/// Adds cleanup failure details to the user-visible recording error instead of hiding a leftover
-/// staging file behind the original FFmpeg diagnostic.
-fn emit_recording_failure(
-    events: &async_channel::Sender<RecordingEvent>,
-    staging: &Path,
-    message: String,
-) {
-    let message = match cleanup_partial_recording_output(staging) {
-        Ok(()) => message,
-        Err(error) => format!("{message}; partial recording cleanup failed: {error}"),
+/// Cleans only the current staging file and retains the cleanup result.
+fn abandon_recording(staging: &Path, message: String) -> RecordingCompletion {
+    let (message, staging_removed) = match cleanup_partial_recording_output(staging) {
+        Ok(()) => (message, true),
+        Err(error) => {
+            log::warn!(target: "flash_shot::recording",
+                "recording output cleanup failed: path={} error={error}", staging.display());
+            (
+                format!("{message}; partial recording cleanup failed: {error}"),
+                false,
+            )
+        }
     };
-    let _ = events.try_send(RecordingEvent::Failed { message });
-}
-
-/// Records cleanup failures when the event receiver is already gone and cannot receive details.
-fn log_failed_recording_cleanup(staging: &Path) {
-    if let Err(error) = cleanup_partial_recording_output(staging) {
-        log::warn!(
-            target: "flash_shot::recording",
-            "recording output cleanup failed after event receiver closed: path={} error={error}",
-            staging.display()
-        );
+    RecordingCompletion::Abandoned {
+        message,
+        staging: staging.to_owned(),
+        staging_removed,
     }
 }
 
@@ -2268,6 +2430,7 @@ mod tests {
             staging.clone(),
             Arc::clone(&commands),
             events,
+            GRACEFUL_STOP_TIMEOUT,
         );
 
         assert!(matches!(received.try_recv(), Ok(RecordingEvent::Started)));
@@ -2299,6 +2462,7 @@ mod tests {
             PathBuf::from("failed-start.part.mp4"),
             Arc::clone(&commands),
             events,
+            GRACEFUL_STOP_TIMEOUT,
         );
 
         match received.try_recv().unwrap() {
@@ -2532,3 +2696,7 @@ mod tests {
 #[cfg(test)]
 #[path = "recording/probe_tests.rs"]
 mod probe_tests;
+
+#[cfg(test)]
+#[path = "recording/completion_tests.rs"]
+mod completion_tests;

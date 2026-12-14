@@ -196,6 +196,14 @@ try {
         $env:FLASH_SHOT_B5_PROBE_REAL_REQUIRED = $previousRequired
       }
     }
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b6a_stop_wait_joins_worker_after_publication'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b6a_paused_worker_resumes_before_graceful_stop'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b6a_cancel_before_spawn_preserves_unrelated_files_and_receipt'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b6a_start_failure_receipt_is_retained_without_event_receiver'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b6a_cleanup_failure_and_missing_receipt_do_not_report_success'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b6a_conflicting_output_abandons_only_current_staging'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b6a_published_receipt_survives_full_event_queue'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b6a_worker_stop_timeout_reports_abandonment_after_cleanup'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.
