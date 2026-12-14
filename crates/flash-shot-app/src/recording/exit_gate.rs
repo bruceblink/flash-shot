@@ -22,8 +22,36 @@ pub(crate) const RECORDING_QUIT_WAIT: Duration = Duration::from_secs(15);
 #[derive(Default)]
 struct State {
     closing: bool,
-    preparing: bool,
+    preparing: Option<ProbeCancellation>,
+    probes: Vec<ProbeEntry>,
+    probe_failure: Option<String>,
     worker: Option<RecordingWaitHandle>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RecordingProbeKind {
+    Support,
+    Audio,
+}
+
+struct ProbeEntry {
+    kind: RecordingProbeKind,
+    token: ProbeCancellation,
+}
+
+impl State {
+    fn check_probe_failure(&self) -> io::Result<()> {
+        if let Some(error) = &self.probe_failure {
+            return Err(io::Error::other(error.clone()));
+        }
+        Ok(())
+    }
+
+    fn retain_probe_failure(&mut self, message: String) {
+        if self.probe_failure.is_none() {
+            self.probe_failure = Some(message);
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -38,9 +66,14 @@ impl RecordingExitGate {
 
     /// Admit at most one recording preparation/worker. The preceding UI
     /// operation may have been cancelled, but its resources still count.
-    pub(crate) fn begin_start(&self) -> io::Result<RecordingStartPermit> {
+    pub(crate) fn begin_start(
+        &self,
+        token: &ProbeCancellation,
+    ) -> io::Result<RecordingStartPermit> {
         let mut state = self.lock()?;
-        if state.closing || state.preparing {
+        state.check_probe_failure()?;
+        token.check()?;
+        if state.closing || state.preparing.is_some() || !state.probes.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "recording preparation or application exit is still in progress",
@@ -50,8 +83,49 @@ impl RecordingExitGate {
             confirm_cleanup(worker.wait_for_completion(Duration::ZERO)?)?;
         }
         state.worker = None;
-        state.preparing = true;
-        Ok(RecordingStartPermit { gate: self.clone() })
+        state.preparing = Some(token.clone());
+        Ok(RecordingStartPermit {
+            gate: self.clone(),
+            token: token.clone(),
+            probing: false,
+        })
+    }
+
+    /// A cancelled UI operation is still admitted until its background task
+    /// actually returns a cleanup receipt (or is dropped before starting).
+    pub(crate) fn begin_probe(
+        &self,
+        kind: RecordingProbeKind,
+        token: &ProbeCancellation,
+    ) -> io::Result<RecordingProbePermit> {
+        let mut state = self.lock()?;
+        state.check_probe_failure()?;
+        token.check()?;
+        if state.closing
+            || state.preparing.is_some()
+            || state
+                .probes
+                .iter()
+                .any(|entry| entry.kind == kind || entry.token.same_request(token))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "recording probe or application exit is still in progress",
+            ));
+        }
+        if let Some(worker) = state.worker.as_ref() {
+            confirm_cleanup(worker.wait_for_completion(Duration::ZERO)?)?;
+        }
+        state.probes.push(ProbeEntry {
+            kind,
+            token: token.clone(),
+        });
+        Ok(RecordingProbePermit {
+            gate: self.clone(),
+            kind,
+            token: token.clone(),
+            running: false,
+        })
     }
 
     /// Seal admission before signalling any worker. Duplicate quit requests
@@ -62,6 +136,12 @@ impl RecordingExitGate {
             return Ok(false);
         }
         state.closing = true;
+        if let Some(token) = &state.preparing {
+            token.signal();
+        }
+        for probe in &state.probes {
+            probe.token.signal();
+        }
         if let Some(worker) = state.worker.as_ref() {
             worker.request_stop();
         }
@@ -89,14 +169,18 @@ impl RecordingExitGate {
             )
         })?;
         loop {
-            let (preparing, worker) = {
+            let (pending, worker) = {
                 let state = self.lock()?;
                 if !state.closing {
                     return Err(io::Error::other("recording exit admission is not sealed"));
                 }
-                (state.preparing, state.worker.clone())
+                state.check_probe_failure()?;
+                (
+                    state.preparing.is_some() || !state.probes.is_empty(),
+                    state.worker.clone(),
+                )
             };
-            if !preparing {
+            if !pending {
                 return worker
                     .map(|worker| {
                         worker.request_stop();
@@ -111,7 +195,7 @@ impl RecordingExitGate {
             if remaining.is_zero() {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "recording startup cleanup not yet confirmed",
+                    "recording startup or probe cleanup not yet confirmed",
                 ));
             }
             thread::sleep(remaining.min(Duration::from_millis(10)));
@@ -147,13 +231,65 @@ fn confirm_cleanup(mut completion: RecordingCompletion) -> io::Result<RecordingC
     Ok(completion)
 }
 
+/// The background task, not the UI completion callback, owns this permit.
+/// A panic during a running probe or a sticky resource failure must never
+/// become an ordinary successful shutdown receipt.
+pub(crate) struct RecordingProbePermit {
+    gate: RecordingExitGate,
+    kind: RecordingProbeKind,
+    token: ProbeCancellation,
+    running: bool,
+}
+
+impl RecordingProbePermit {
+    pub(crate) fn run<T>(
+        mut self,
+        probe: impl FnOnce(&ProbeCancellation) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.token.check()?;
+        self.running = true;
+        let result = probe(&self.token);
+        self.running = false;
+        result
+    }
+}
+
+impl Drop for RecordingProbePermit {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.gate.lock() {
+            if self.running || !self.token.cleanup_confirmed() {
+                state.retain_probe_failure(format!(
+                    "{:?} probe resource cleanup unconfirmed",
+                    self.kind
+                ));
+            }
+            state
+                .probes
+                .retain(|entry| !entry.token.same_request(&self.token));
+        }
+    }
+}
+
 /// Kept by the preparation task, not by its UI generation. Dropping a
 /// cancelled/stale task releases the slot only after its preparation ends.
 pub(crate) struct RecordingStartPermit {
     gate: RecordingExitGate,
+    token: ProbeCancellation,
+    probing: bool,
 }
 
 impl RecordingStartPermit {
+    pub(crate) fn run_probe<T>(
+        &mut self,
+        probe: impl FnOnce(&ProbeCancellation) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.token.check()?;
+        self.probing = true;
+        let result = probe(&self.token);
+        self.probing = false;
+        result
+    }
+
     pub(crate) fn start(
         self,
         capabilities: FfmpegCapabilities,
@@ -169,8 +305,15 @@ impl RecordingStartPermit {
         launch: impl FnOnce() -> io::Result<RecordingControl>,
     ) -> io::Result<RecordingControl> {
         let mut state = self.gate.lock()?;
+        self.token.check()?;
         cancellation.check()?;
-        if state.closing || !state.preparing || state.worker.is_some() {
+        if state.closing
+            || !state
+                .preparing
+                .as_ref()
+                .is_some_and(|token| token.same_request(&self.token))
+            || state.worker.is_some()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
                 "recording startup admission revoked",
@@ -188,7 +331,18 @@ impl RecordingStartPermit {
 impl Drop for RecordingStartPermit {
     fn drop(&mut self) {
         if let Ok(mut state) = self.gate.lock() {
-            state.preparing = false;
+            if self.probing || !self.token.cleanup_confirmed() {
+                state.retain_probe_failure(
+                    "recording startup probe resource cleanup unconfirmed".to_owned(),
+                );
+            }
+            if state
+                .preparing
+                .as_ref()
+                .is_some_and(|token| token.same_request(&self.token))
+            {
+                state.preparing = None;
+            }
         }
     }
 }

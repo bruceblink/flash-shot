@@ -25,7 +25,9 @@ use crate::platform::process_pause::set_paused;
 
 #[path = "recording/exit_gate.rs"]
 mod exit_gate;
-pub(crate) use exit_gate::{RECORDING_QUIT_WAIT, RecordingExitGate, RecordingStartPermit};
+pub(crate) use exit_gate::{
+    RECORDING_QUIT_WAIT, RecordingExitGate, RecordingProbeKind, RecordingStartPermit,
+};
 
 const FFMPEG_PATH_ENV: &str = "FLASH_SHOT_FFMPEG";
 const MICROPHONE_DEVICE_ENV: &str = "FLASH_SHOT_RECORDING_MICROPHONE";

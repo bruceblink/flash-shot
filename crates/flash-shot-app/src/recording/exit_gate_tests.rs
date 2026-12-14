@@ -84,15 +84,15 @@ fn b6b1_quit_without_recording_seals_admission_and_is_idempotent() {
     let gate = RecordingExitGate::default();
     assert!(gate.begin_shutdown().unwrap());
     assert!(!gate.begin_shutdown().unwrap());
-    assert!(gate.begin_start().is_err());
+    assert!(gate.begin_start(&ProbeCancellation::default()).is_err());
     assert_eq!(gate.wait_for_shutdown(Duration::ZERO).unwrap(), None);
 }
 
 #[test]
 fn b6b1_pending_start_is_not_mistaken_for_idle_and_cannot_launch_after_seal() {
     let gate = RecordingExitGate::default();
-    let permit = gate.begin_start().unwrap();
-    assert!(gate.begin_start().is_err());
+    let permit = gate.begin_start(&ProbeCancellation::default()).unwrap();
+    assert!(gate.begin_start(&ProbeCancellation::default()).is_err());
     assert!(gate.begin_shutdown().unwrap());
     assert_eq!(
         gate.wait_for_shutdown(Duration::from_millis(20))
@@ -114,14 +114,14 @@ fn b6b1_pending_start_is_not_mistaken_for_idle_and_cannot_launch_after_seal() {
 #[test]
 fn b6b1_timeout_reopen_does_not_admit_a_second_pending_start() {
     let gate = RecordingExitGate::default();
-    let permit = gate.begin_start().unwrap();
+    let permit = gate.begin_start(&ProbeCancellation::default()).unwrap();
     let source = ProbeCancellationSource::default();
     let token = source.token();
     drop(source);
     gate.begin_shutdown().unwrap();
     assert!(gate.wait_for_shutdown(Duration::ZERO).is_err());
     gate.reopen().unwrap();
-    assert!(gate.begin_start().is_err());
+    assert!(gate.begin_start(&ProbeCancellation::default()).is_err());
     assert_eq!(
         permit
             .register(&token, || panic!("cancelled permit cannot spawn"))
@@ -131,15 +131,18 @@ fn b6b1_timeout_reopen_does_not_admit_a_second_pending_start() {
         io::ErrorKind::Interrupted
     );
     drop(permit);
-    assert!(gate.begin_start().is_ok());
+    assert!(gate.begin_start(&ProbeCancellation::default()).is_ok());
 }
 
 #[test]
 fn b6b1_quit_waits_for_registered_worker_and_publishes_before_success() {
     let dir = FixtureDir::new();
     let gate = RecordingExitGate::default();
-    let mut control = register_worker(gate.begin_start().unwrap(), &dir);
-    assert!(gate.begin_start().is_err());
+    let mut control = register_worker(
+        gate.begin_start(&ProbeCancellation::default()).unwrap(),
+        &dir,
+    );
+    assert!(gate.begin_start(&ProbeCancellation::default()).is_err());
     assert!(gate.begin_shutdown().unwrap());
     let completion = gate
         .wait_for_shutdown(Duration::from_secs(6))
@@ -167,7 +170,10 @@ fn b6b1_quit_waits_for_registered_worker_and_publishes_before_success() {
 fn b6b1_stale_ui_control_drop_does_not_drop_exit_tracking() {
     let dir = FixtureDir::new();
     let gate = RecordingExitGate::default();
-    let control = register_worker(gate.begin_start().unwrap(), &dir);
+    let control = register_worker(
+        gate.begin_start(&ProbeCancellation::default()).unwrap(),
+        &dir,
+    );
     // The UI no longer owns a control; the exit gate must still retain the
     // completion capability and join handle for this exact worker.
     drop(control);
@@ -189,7 +195,10 @@ fn b6b1_stale_ui_control_drop_does_not_drop_exit_tracking() {
 fn b6b1_already_stopping_worker_can_be_waited_by_quit() {
     let dir = FixtureDir::new();
     let gate = RecordingExitGate::default();
-    let control = register_worker(gate.begin_start().unwrap(), &dir);
+    let control = register_worker(
+        gate.begin_start(&ProbeCancellation::default()).unwrap(),
+        &dir,
+    );
     control.request_stop().unwrap();
     gate.begin_shutdown().unwrap();
     let result = gate.wait_for_shutdown(Duration::from_secs(6)).unwrap();
@@ -249,4 +258,205 @@ fn b6b2_cleanup_retry_accepts_only_absence_after_confirmed_resources() {
         })
         .is_err()
     );
+}
+
+#[test]
+fn b6b2_probe_pending_cancelled_task_stays_registered_until_drop() {
+    let gate = RecordingExitGate::default();
+    let source = ProbeCancellationSource::default();
+    let token = source.token();
+    let permit = gate
+        .begin_probe(RecordingProbeKind::Support, &token)
+        .unwrap();
+    drop(source);
+    assert!(
+        gate.begin_probe(RecordingProbeKind::Support, &ProbeCancellation::default())
+            .is_err()
+    );
+    assert!(gate.begin_start(&ProbeCancellation::default()).is_err());
+    gate.begin_shutdown().unwrap();
+    assert_eq!(
+        gate.wait_for_shutdown(Duration::ZERO).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    assert_eq!(
+        permit
+            .run::<()>(|_| panic!("cancelled probe must not start"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Interrupted
+    );
+    assert_eq!(gate.wait_for_shutdown(Duration::ZERO).unwrap(), None);
+    assert!(
+        gate.begin_probe(RecordingProbeKind::Audio, &ProbeCancellation::default())
+            .is_err()
+    );
+}
+
+#[test]
+fn b6b2_probe_shutdown_reaps_two_live_children_before_receipt() {
+    use super::super::probe_tests::fixture;
+    use crate::bounded_probe::{self, Limits, ProbeKind};
+    let gate = RecordingExitGate::default();
+    let support = ProbeCancellationSource::default();
+    let audio = ProbeCancellationSource::default();
+    let a = gate
+        .begin_probe(RecordingProbeKind::Support, &support.token())
+        .unwrap();
+    let b = gate
+        .begin_probe(RecordingProbeKind::Audio, &audio.token())
+        .unwrap();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let workers: Vec<_> = [a, b]
+        .into_iter()
+        .map(|permit| {
+            let ready_tx = ready_tx.clone();
+            thread::spawn(move || {
+                permit.run(|token| {
+                    let mut ready = Some(ready_tx);
+                    bounded_probe::run_limited_with_read_check(
+                        ProbeKind::Ffmpeg,
+                        &mut fixture("stuck", None),
+                        Duration::from_secs(10),
+                        Limits {
+                            stdout: 4096,
+                            stderr: 4096,
+                        },
+                        token,
+                        |_| {
+                            if let Some(tx) = ready.take() {
+                                tx.send(()).unwrap();
+                            }
+                            Ok(())
+                        },
+                    )
+                })
+            })
+        })
+        .collect();
+    for _ in 0..2 {
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    gate.begin_shutdown().unwrap();
+    assert_eq!(
+        gate.wait_for_shutdown(Duration::from_secs(5)).unwrap(),
+        None
+    );
+    for worker in workers {
+        assert_eq!(
+            worker.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+    }
+    assert!(support.token().cleanup_confirmed() && audio.token().cleanup_confirmed());
+}
+
+#[test]
+fn b6b2_probe_normal_error_and_unstarted_drop_release_admission() {
+    use super::super::{probe_tests::fixture, run_probe_command};
+    let gate = RecordingExitGate::default();
+    let token = ProbeCancellation::default();
+    let permit = gate
+        .begin_probe(RecordingProbeKind::Support, &token)
+        .unwrap();
+    let output = permit
+        .run(|token| {
+            run_probe_command(&mut fixture("nonzero", None), Duration::from_secs(5), token)
+        })
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(token.cleanup_confirmed());
+    let second = gate
+        .begin_probe(RecordingProbeKind::Support, &ProbeCancellation::default())
+        .unwrap();
+    drop(second);
+    gate.begin_shutdown().unwrap();
+    assert_eq!(gate.wait_for_shutdown(Duration::ZERO).unwrap(), None);
+}
+
+#[test]
+fn b6b2_probe_unconfirmed_cleanup_is_sticky_across_ui_reopen() {
+    let gate = RecordingExitGate::default();
+    let token = ProbeCancellation::default();
+    let permit = gate.begin_probe(RecordingProbeKind::Audio, &token).unwrap();
+    let error = permit
+        .run::<()>(|token| {
+            // Deterministic injection of the same sticky flag used when the
+            // executor cannot verify process cleanup. UI error wrapping must
+            // not erase the receipt.
+            token.mark_cleanup_unconfirmed();
+            Err(io::Error::other("wrapped discovery error"))
+        })
+        .unwrap_err();
+    assert_eq!(error.to_string(), "wrapped discovery error");
+    gate.begin_shutdown().unwrap();
+    assert!(
+        gate.wait_for_shutdown(Duration::ZERO)
+            .unwrap_err()
+            .to_string()
+            .contains("cleanup unconfirmed")
+    );
+    gate.reopen().unwrap();
+    assert!(
+        gate.begin_probe(RecordingProbeKind::Support, &ProbeCancellation::default())
+            .is_err()
+    );
+    assert!(gate.begin_start(&ProbeCancellation::default()).is_err());
+    gate.begin_shutdown().unwrap();
+    assert!(gate.wait_for_shutdown(Duration::ZERO).is_err());
+}
+
+#[test]
+fn b6b2_probe_running_unwind_never_reports_verified_cleanup() {
+    let gate = RecordingExitGate::default();
+    let permit = gate
+        .begin_probe(RecordingProbeKind::Support, &ProbeCancellation::default())
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        permit.run::<()>(|_| panic!("test unwind"))
+    }));
+    assert!(result.is_err());
+    gate.begin_shutdown().unwrap();
+    assert!(
+        gate.wait_for_shutdown(Duration::ZERO)
+            .unwrap_err()
+            .to_string()
+            .contains("cleanup unconfirmed")
+    );
+}
+
+#[test]
+fn b6b2_probe_startup_is_cancelled_by_gate_and_unconfirmed_fault_survives_drop() {
+    let gate = RecordingExitGate::default();
+    let token = ProbeCancellation::default();
+    let mut permit = gate.begin_start(&token).unwrap();
+    // Simulate the probe executor observing an unconfirmed cleanup, even
+    // when the caller changes the diagnostic error returned to the UI.
+    permit
+        .run_probe::<()>(|token| {
+            token.mark_cleanup_unconfirmed();
+            Err(io::Error::other("wrapped startup probe failure"))
+        })
+        .unwrap_err();
+    drop(permit);
+    gate.begin_shutdown().unwrap();
+    assert_eq!(token.check().unwrap_err().kind(), io::ErrorKind::Other);
+    assert!(
+        gate.wait_for_shutdown(Duration::ZERO)
+            .unwrap_err()
+            .to_string()
+            .contains("startup probe resource cleanup unconfirmed")
+    );
+
+    let gate = RecordingExitGate::default();
+    let token = ProbeCancellation::default();
+    let permit = gate.begin_start(&token).unwrap();
+    gate.begin_shutdown().unwrap();
+    assert_eq!(
+        token.check().unwrap_err().kind(),
+        io::ErrorKind::Interrupted
+    );
+    assert!(gate.wait_for_shutdown(Duration::ZERO).is_err());
+    drop(permit);
+    assert_eq!(gate.wait_for_shutdown(Duration::ZERO).unwrap(), None);
 }

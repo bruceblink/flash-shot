@@ -219,6 +219,17 @@ impl FlashShotApp {
         let generation = self.recording_support_check_generation;
         let cancellation = crate::recording::ProbeCancellationSource::default();
         let token = cancellation.token();
+        let permit = match self
+            .recording_exit_gate
+            .begin_probe(crate::recording::RecordingProbeKind::Support, &token)
+        {
+            Ok(permit) => permit,
+            Err(error) => {
+                self.status = recording_support_status(locale, Err(&error));
+                cx.notify();
+                return;
+            }
+        };
         self.recording_support_probe_cancellation = Some(cancellation);
         self.recording_support_check_in_flight = true;
         self.status = locale
@@ -230,7 +241,7 @@ impl FlashShotApp {
             async move {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { discover_cancellable(&token) })
+                    .spawn(async move { permit.run(discover_cancellable) })
                     .await;
                 if let Some(this) = this.upgrade() {
                     this.update(&mut cx, |this, cx| {
@@ -612,7 +623,9 @@ impl FlashShotApp {
         self.frame = None;
         self.preview = None;
         self.selection_drag.clear();
-        let permit = match self.recording_exit_gate.begin_start() {
+        let cancellation = crate::recording::ProbeCancellationSource::default();
+        let token = cancellation.token();
+        let permit = match self.recording_exit_gate.begin_start(&token) {
             Ok(permit) => permit,
             Err(error) => {
                 self.recording_start_in_flight = false;
@@ -622,8 +635,6 @@ impl FlashShotApp {
                 return;
             }
         };
-        let cancellation = crate::recording::ProbeCancellationSource::default();
-        let token = cancellation.token();
         self.recording_start_probe_cancellation = Some(cancellation);
         let generation = self.operation_generation;
         let audio = self.recording_audio.clone();
@@ -680,7 +691,9 @@ impl FlashShotApp {
         display: RecordingDisplaySelection,
         cx: &mut Context<Self>,
     ) {
-        let permit = match self.recording_exit_gate.begin_start() {
+        let cancellation = crate::recording::ProbeCancellationSource::default();
+        let token = cancellation.token();
+        let permit = match self.recording_exit_gate.begin_start(&token) {
             Ok(permit) => permit,
             Err(error) => {
                 self.recording_start_in_flight = false;
@@ -690,8 +703,6 @@ impl FlashShotApp {
                 return;
             }
         };
-        let cancellation = crate::recording::ProbeCancellationSource::default();
-        let token = cancellation.token();
         self.recording_start_probe_cancellation = Some(cancellation);
         let generation = self.operation_generation;
         let recording_directory = self.settings.recording_directory.clone();
@@ -816,6 +827,20 @@ impl FlashShotApp {
         }
         let cancellation = crate::recording::ProbeCancellationSource::default();
         let token = cancellation.token();
+        let permit = match self
+            .recording_exit_gate
+            .begin_probe(crate::recording::RecordingProbeKind::Audio, &token)
+        {
+            Ok(permit) => permit,
+            Err(error) => {
+                self.status = self.settings.locale.format_template(
+                    UiText::RecordingAudioDiscoveryFailed,
+                    &[("error", &error.to_string())],
+                );
+                cx.notify();
+                return;
+            }
+        };
         self.recording_audio_probe_cancellation = Some(cancellation);
         self.recording_audio_discovery_in_flight = true;
         self.status = self
@@ -831,7 +856,7 @@ impl FlashShotApp {
             async move {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { discover_audio_sources_cancellable(&token) })
+                    .spawn(async move { permit.run(discover_audio_sources_cancellable) })
                     .await;
                 if let Some(this) = this.upgrade() {
                     this.update(&mut cx, |this, cx| {
@@ -1125,7 +1150,7 @@ pub(super) fn start_recording_target(
         crate::recording::ProbeCancellation,
     ),
 ) -> std::io::Result<crate::recording::RecordingControl> {
-    let (permit, cancellation) = preparation;
+    let (mut permit, cancellation) = preparation;
     #[cfg(feature = "dev-tools")]
     if std::env::var("FLASH_SHOT_B6B2_QUIT_CASE").as_deref() == Ok("starting") {
         // Hold the real startup permit before probing. This is an opt-in
@@ -1143,7 +1168,7 @@ pub(super) fn start_recording_target(
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
-    let capabilities = discover_cancellable(&cancellation)?;
+    let capabilities = permit.run_probe(discover_cancellable)?;
     let audio = match audio_selection {
         RecordingAudioSelection::Automatic => {
             RecordingAudioConfig::from_environment()?.source().cloned()

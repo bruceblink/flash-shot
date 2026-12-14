@@ -236,6 +236,13 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::overlay_interaction_acceptance::tests::b6b2_parser_accepts_only_explicit_recording_quit_phases'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::overlay_interaction_acceptance::recording_controls::tests::b6b2_live_record_control_tracks_shifted_row_and_changed_label_width'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::overlay_interaction_acceptance::recording_controls::tests::b6b2_live_record_control_rejects_absent_ambiguous_and_malformed_targets'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_pending_cancelled_task_stays_registered_until_drop'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_shutdown_reaps_two_live_children_before_receipt'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_normal_error_and_unstarted_drop_release_admission'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_unconfirmed_cleanup_is_sticky_across_ui_reopen'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_running_unwind_never_reports_verified_cleanup'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_probe_startup_is_cancelled_by_gate_and_unconfirmed_fault_survives_drop'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b6b2_probe_closed_pipes_with_live_job_member_rejects_success'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.
