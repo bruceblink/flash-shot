@@ -186,6 +186,22 @@ try {
             $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
           throw 'Actual FFmpeg support check did not produce required pass evidence.'
         }
+        if ($env:FLASH_SHOT_B6B2_REQUIRED -eq 'true') {
+          $previousSyntheticRequired = $env:FLASH_SHOT_B6B2_REAL_REQUIRED
+          try {
+            $env:FLASH_SHOT_B6B2_REAL_REQUIRED = '1'
+            Invoke-CheckedCargo -Name 'b6b2-real-synthetic-mp4' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','recording::cleanup_tests::b6b2_real_ffmpeg_synthetic_mp4_stop_when_requested','--','--exact','--nocapture')
+            $syntheticLog = Get-Content -Raw -LiteralPath (Join-Path $evidence 'b6b2-real-synthetic-mp4.log')
+            if ([regex]::Matches($syntheticLog,'B6B2_REAL_SYNTHETIC_MP4_PASS version=[^\r\n]+ bytes=[1-9][0-9]* decoded=true worker_joined=true staging_absent=true').Count -ne 1 -or
+                $syntheticLog -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
+              throw 'Actual FFmpeg synthetic recording did not produce required stop/decode evidence.'
+            }
+            'PASS: actual FFmpeg synthetic MP4 worker stopped, joined, published and fully decoded; no capture device opened' |
+              Set-Content -LiteralPath (Join-Path $evidence 'b6b2-real-synthetic-gate.txt')
+          } finally {
+            $env:FLASH_SHOT_B6B2_REAL_REQUIRED = $previousSyntheticRequired
+          }
+        }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $ffmpeg).Hash.ToLowerInvariant() -ne $toolHash) {
           throw 'FFmpeg binary changed during acceptance.'
         }
@@ -211,6 +227,11 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b1_stale_ui_control_drop_does_not_drop_exit_tracking'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b1_already_stopping_worker_can_be_waited_by_quit'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b1_cleanup_unconfirmed_is_not_permission_to_quit'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::cleanup_tests::b6b2_large_dual_output_is_drained_and_tail_retained'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::cleanup_tests::b6b2_inherited_writers_cannot_turn_exit_into_unbounded_join'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::cleanup_tests::b6b2_oversized_progress_line_fails_closed'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::cleanup_tests::b6b2_unconfirmed_resources_preserve_staging_even_if_removable'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_cleanup_retry_accepts_only_absence_after_confirmed_resources'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.

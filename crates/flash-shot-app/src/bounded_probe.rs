@@ -1,4 +1,4 @@
-//! Bounded execution for read-only OCR and FFmpeg probes; never for recording workers.
+//! Bounded read-only probe execution. OS pipe primitives are also used by the recording owner.
 
 use std::{
     io::{self, Read},
@@ -76,7 +76,7 @@ pub(crate) enum PipeRead {
 }
 
 #[cfg(windows)]
-mod pipes {
+pub(crate) mod pipes {
     use super::{PipeRead, Read, io};
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::{
@@ -84,7 +84,7 @@ mod pipes {
         System::Pipes::PeekNamedPipe,
     };
 
-    pub(super) fn prepare<R: AsRawHandle>(_pipe: &R) -> io::Result<()> {
+    pub(crate) fn prepare<R: AsRawHandle>(_pipe: &R) -> io::Result<()> {
         Ok(())
     }
 
@@ -97,7 +97,7 @@ mod pipes {
         }) || error.kind() == io::ErrorKind::BrokenPipe
     }
 
-    pub(super) fn read<R: Read + AsRawHandle>(
+    pub(crate) fn read<R: Read + AsRawHandle>(
         pipe: &mut R,
         buffer: &mut [u8],
     ) -> io::Result<PipeRead> {
@@ -138,11 +138,11 @@ mod pipes {
 }
 
 #[cfg(unix)]
-mod pipes {
+pub(crate) mod pipes {
     use super::{PipeRead, Read, io};
     use std::os::fd::AsRawFd;
 
-    pub(super) fn prepare<R: AsRawFd>(pipe: &R) -> io::Result<()> {
+    pub(crate) fn prepare<R: AsRawFd>(pipe: &R) -> io::Result<()> {
         let fd = pipe.as_raw_fd();
         // SAFETY: fd is the valid, exclusively held child read descriptor.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -156,7 +156,7 @@ mod pipes {
         Ok(())
     }
 
-    pub(super) fn read<R: Read>(pipe: &mut R, buffer: &mut [u8]) -> io::Result<PipeRead> {
+    pub(crate) fn read<R: Read>(pipe: &mut R, buffer: &mut [u8]) -> io::Result<PipeRead> {
         match pipe.read(buffer) {
             Ok(0) => Ok(PipeRead::Closed),
             Ok(n) => Ok(PipeRead::Bytes(n)),

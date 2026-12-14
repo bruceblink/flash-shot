@@ -358,7 +358,9 @@ fn b6a_worker_stop_timeout_reports_abandonment_after_cleanup() {
             message,
             staging: actual,
             staging_removed,
+            resources_released,
         } => {
+            assert!(resources_released);
             assert!(message.contains("was terminated"), "{message}");
             assert_eq!(actual, staging);
             assert!(staging_removed);

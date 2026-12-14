@@ -103,8 +103,7 @@ impl RecordingExitGate {
                         let completion = worker.wait_for_completion(
                             deadline.saturating_duration_since(Instant::now()),
                         )?;
-                        confirm_cleanup(completion.clone())?;
-                        Ok(completion)
+                        confirm_cleanup(completion)
                     })
                     .transpose();
             }
@@ -120,19 +119,32 @@ impl RecordingExitGate {
     }
 }
 
-fn confirm_cleanup(completion: RecordingCompletion) -> io::Result<()> {
+fn confirm_cleanup(mut completion: RecordingCompletion) -> io::Result<RecordingCompletion> {
     if let RecordingCompletion::Abandoned {
         message,
         staging,
-        staging_removed: false,
-    } = completion
+        staging_removed,
+        resources_released,
+    } = &mut completion
     {
-        return Err(io::Error::other(format!(
-            "recording cleanup unconfirmed: {message}; staging={}",
-            staging.display()
-        )));
+        // Do not automatically delete a path after a failed first removal:
+        // it might have been replaced. A user may remove the exact staging
+        // file after resources are confirmed, then retry ordinary quit.
+        if *resources_released
+            && !*staging_removed
+            && let Err(error) = std::fs::symlink_metadata(&*staging)
+            && error.kind() == io::ErrorKind::NotFound
+        {
+            *staging_removed = true;
+        }
+        if !*resources_released || !*staging_removed {
+            return Err(io::Error::other(format!(
+                "recording cleanup unconfirmed: {message}; resources_released={resources_released}; staging={}",
+                staging.display()
+            )));
+        }
     }
-    Ok(())
+    Ok(completion)
 }
 
 /// Kept by the preparation task, not by its UI generation. Dropping a
