@@ -460,3 +460,193 @@ fn b6b2_probe_startup_is_cancelled_by_gate_and_unconfirmed_fault_survives_drop()
     drop(permit);
     assert_eq!(gate.wait_for_shutdown(Duration::ZERO).unwrap(), None);
 }
+
+// Fail only the first cleanup operation at the production cleanup boundary.
+// The original real child and Job Object are retained by its token. No
+// global process enumeration, arbitrary PID termination or desktop access.
+#[cfg(windows)]
+fn retain_live_probe_for_retry(
+    token: &ProbeCancellation,
+) -> (std::os::windows::io::OwnedHandle, io::Error) {
+    use super::super::probe_tests::fixture;
+    use crate::bounded_probe::{self, ProbeKind, ProcessGroup};
+    use std::os::windows::io::AsHandle;
+
+    let dir = FixtureDir::new();
+    let marker = dir.path("ready.txt");
+    let group = ProcessGroup::create().unwrap();
+    let mut child = bounded_probe::spawn(
+        &mut fixture("stuck", Some(&marker)),
+        &group,
+        ProbeKind::Ffmpeg,
+    )
+    .unwrap();
+    // Wait for the test harness to enter the fixture before closing its
+    // output pipes. Otherwise a startup write could race pipe closure.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !marker.is_file() {
+        assert!(Instant::now() < deadline, "probe fixture did not start");
+        assert!(child.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fs::read_to_string(&marker).unwrap(), child.id().to_string());
+    assert!(child.try_wait().unwrap().is_none());
+    assert_eq!(
+        group.wait_for_empty(Duration::ZERO).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    let handle = child.as_handle().try_clone_to_owned().unwrap();
+    let error = bounded_probe::cleanup_owned_probe(
+        child,
+        group,
+        ProbeKind::Ffmpeg,
+        token,
+        &io::Error::new(io::ErrorKind::Interrupted, "fixture probe cancelled"),
+        |_, _| Err(io::Error::other("injected first cleanup failure")),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("injected first cleanup failure"));
+    assert!(!token.cleanup_confirmed());
+    (handle, error)
+}
+
+#[cfg(windows)]
+fn probe_handle_has_exited(handle: &std::os::windows::io::OwnedHandle) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::WaitForSingleObject,
+    };
+    // SAFETY: this is a live duplicate of the exact child process handle.
+    let status = unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) };
+    assert!(matches!(status, WAIT_OBJECT_0 | WAIT_TIMEOUT));
+    status == WAIT_OBJECT_0
+}
+
+#[cfg(windows)]
+#[test]
+fn b6b2_probe_retry_reaps_all_retained_jobs_before_quit() {
+    let gate = RecordingExitGate::default();
+    let tokens = [ProbeCancellation::default(), ProbeCancellation::default()];
+    let permits = [
+        gate.begin_probe(RecordingProbeKind::Support, &tokens[0])
+            .unwrap(),
+        gate.begin_probe(RecordingProbeKind::Audio, &tokens[1])
+            .unwrap(),
+    ];
+    let mut handles = Vec::new();
+    for permit in permits {
+        permit
+            .run::<()>(|token| {
+                let (handle, error) = retain_live_probe_for_retry(token);
+                handles.push(handle);
+                Err(error)
+            })
+            .unwrap_err();
+    }
+
+    // Exhausted observation budget must preserve both exact resources and
+    // block new admission. A subsequent explicit Quit retries within budget.
+    gate.begin_shutdown().unwrap();
+    assert!(gate.wait_for_shutdown(Duration::ZERO).is_err());
+    assert!(
+        handles
+            .iter()
+            .all(|handle| !probe_handle_has_exited(handle))
+    );
+    gate.reopen().unwrap();
+    assert!(gate.begin_start(&ProbeCancellation::default()).is_err());
+    assert!(
+        gate.begin_probe(RecordingProbeKind::Support, &ProbeCancellation::default())
+            .is_err()
+    );
+
+    gate.begin_shutdown().unwrap();
+    assert_eq!(
+        gate.wait_for_shutdown(Duration::from_secs(5)).unwrap(),
+        None
+    );
+    assert!(handles.iter().all(probe_handle_has_exited));
+    for token in tokens {
+        assert!(token.cleanup_confirmed());
+        // Cleanup confirmation does not make an old request reusable.
+        assert_eq!(
+            token.check().unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+    }
+    gate.reopen().unwrap();
+    assert!(gate.begin_start(&ProbeCancellation::default()).is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn b6b2_probe_retry_does_not_clear_an_unrelated_unknown_fault() {
+    let gate = RecordingExitGate::default();
+    let unknown = ProbeCancellation::default();
+    let retained = ProbeCancellation::default();
+    let unknown_permit = gate
+        .begin_probe(RecordingProbeKind::Support, &unknown)
+        .unwrap();
+    let retained_permit = gate
+        .begin_probe(RecordingProbeKind::Audio, &retained)
+        .unwrap();
+    unknown_permit
+        .run::<()>(|token| {
+            token.mark_cleanup_unconfirmed();
+            Err(io::Error::other("ownership unknown"))
+        })
+        .unwrap_err();
+    let mut observed = None;
+    retained_permit
+        .run::<()>(|token| {
+            let (handle, error) = retain_live_probe_for_retry(token);
+            observed = Some(handle);
+            Err(error)
+        })
+        .unwrap_err();
+
+    gate.begin_shutdown().unwrap();
+    let error = gate.wait_for_shutdown(Duration::from_secs(5)).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("without retained ownership evidence")
+    );
+    assert!(probe_handle_has_exited(&observed.unwrap()));
+    assert!(retained.cleanup_confirmed());
+    assert!(!unknown.cleanup_confirmed());
+    gate.reopen().unwrap();
+    assert!(gate.begin_start(&ProbeCancellation::default()).is_err());
+    gate.begin_shutdown().unwrap();
+    assert!(gate.wait_for_shutdown(Duration::ZERO).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn b6b2_startup_probe_retry_preserves_ownership_after_permit_drop() {
+    let gate = RecordingExitGate::default();
+    let token = ProbeCancellation::default();
+    let mut permit = gate.begin_start(&token).unwrap();
+    let mut observed = None;
+    permit
+        .run_probe::<()>(|token| {
+            let (handle, error) = retain_live_probe_for_retry(token);
+            observed = Some(handle);
+            Err(error)
+        })
+        .unwrap_err();
+    drop(permit);
+    assert!(gate.begin_start(&ProbeCancellation::default()).is_err());
+    gate.begin_shutdown().unwrap();
+    assert_eq!(
+        gate.wait_for_shutdown(Duration::from_secs(5)).unwrap(),
+        None
+    );
+    assert!(probe_handle_has_exited(&observed.unwrap()));
+    assert!(token.cleanup_confirmed());
+    assert_eq!(
+        token.check().unwrap_err().kind(),
+        io::ErrorKind::Interrupted
+    );
+}

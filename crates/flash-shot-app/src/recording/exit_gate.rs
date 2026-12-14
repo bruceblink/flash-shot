@@ -24,7 +24,9 @@ struct State {
     closing: bool,
     preparing: Option<ProbeCancellation>,
     probes: Vec<ProbeEntry>,
-    probe_failure: Option<String>,
+    // Admission bounds this list to the already outstanding permits.
+    // Preserve each failed request, not just the first diagnostic.
+    probe_failures: Vec<ProbeFailure>,
     worker: Option<RecordingWaitHandle>,
 }
 
@@ -39,18 +41,24 @@ struct ProbeEntry {
     token: ProbeCancellation,
 }
 
+#[derive(Clone)]
+struct ProbeFailure {
+    message: String,
+    // An unwind has no verified ownership/return boundary and is permanent.
+    // A normal executor error may still own the original Windows resources.
+    recovery: Option<ProbeCancellation>,
+}
+
 impl State {
     fn check_probe_failure(&self) -> io::Result<()> {
-        if let Some(error) = &self.probe_failure {
-            return Err(io::Error::other(error.clone()));
+        if let Some(failure) = self.probe_failures.first() {
+            return Err(io::Error::other(failure.message.clone()));
         }
         Ok(())
     }
 
-    fn retain_probe_failure(&mut self, message: String) {
-        if self.probe_failure.is_none() {
-            self.probe_failure = Some(message);
-        }
+    fn retain_probe_failure(&mut self, message: String, recovery: Option<ProbeCancellation>) {
+        self.probe_failures.push(ProbeFailure { message, recovery });
     }
 }
 
@@ -169,18 +177,21 @@ impl RecordingExitGate {
             )
         })?;
         loop {
-            let (pending, worker) = {
+            let (pending, worker, failures) = {
                 let state = self.lock()?;
                 if !state.closing {
                     return Err(io::Error::other("recording exit admission is not sealed"));
                 }
-                state.check_probe_failure()?;
                 (
                     state.preparing.is_some() || !state.probes.is_empty(),
                     state.worker.clone(),
+                    state.probe_failures.clone(),
                 )
             };
             if !pending {
+                // All permits have returned. Recovery never races an active
+                // executor, and the gate mutex is not held during OS waits.
+                self.retry_probe_failures(failures, deadline)?;
                 return worker
                     .map(|worker| {
                         worker.request_stop();
@@ -200,6 +211,49 @@ impl RecordingExitGate {
             }
             thread::sleep(remaining.min(Duration::from_millis(10)));
         }
+    }
+
+    fn retry_probe_failures(
+        &self,
+        failures: Vec<ProbeFailure>,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        let mut first_error = None;
+        for failure in failures {
+            let Some(token) = failure.recovery else {
+                first_error.get_or_insert_with(|| io::Error::other(failure.message));
+                continue;
+            };
+            match token.retry_cleanup(deadline.saturating_duration_since(Instant::now())) {
+                Ok(()) => {
+                    let mut state = self.lock()?;
+                    if !state.closing {
+                        return Err(io::Error::other("recording exit admission is not sealed"));
+                    }
+                    // Clear only this exact recovered request. An unrelated
+                    // permanent or still-unconfirmed fault must remain.
+                    state.probe_failures.retain(|entry| {
+                        !entry
+                            .recovery
+                            .as_ref()
+                            .is_some_and(|other| other.same_request(&token))
+                    });
+                }
+                Err(error) => {
+                    first_error.get_or_insert_with(|| {
+                        io::Error::other(format!("{}: {error}", failure.message))
+                    });
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        let state = self.lock()?;
+        if !state.closing {
+            return Err(io::Error::other("recording exit admission is not sealed"));
+        }
+        state.check_probe_failure()
     }
 }
 
@@ -258,10 +312,10 @@ impl Drop for RecordingProbePermit {
     fn drop(&mut self) {
         if let Ok(mut state) = self.gate.lock() {
             if self.running || !self.token.cleanup_confirmed() {
-                state.retain_probe_failure(format!(
-                    "{:?} probe resource cleanup unconfirmed",
-                    self.kind
-                ));
+                state.retain_probe_failure(
+                    format!("{:?} probe resource cleanup unconfirmed", self.kind),
+                    (!self.running).then(|| self.token.clone()),
+                );
             }
             state
                 .probes
@@ -334,6 +388,7 @@ impl Drop for RecordingStartPermit {
             if self.probing || !self.token.cleanup_confirmed() {
                 state.retain_probe_failure(
                     "recording startup probe resource cleanup unconfirmed".to_owned(),
+                    (!self.probing).then(|| self.token.clone()),
                 );
             }
             if state
