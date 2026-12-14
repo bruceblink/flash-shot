@@ -17,7 +17,7 @@ Flash Shot 是一款使用 Rust 和 [GPUI](https://www.gpui.rs/) 构建的高性
 当前 `gpui` 使用发布版 `gpui-kit 0.13.0`，`gpui_platform` 使用 `gpui-pre-platform 0.3.16`，版本配置见根目录 `Cargo.toml`。
 
 当前源码版本为 `0.2.1`；正式版本以 GitHub Releases 上的已发布记录为准。自 `v0.2.1` 以来的主线变更记入 [CHANGELOG](CHANGELOG.md) 的 Unreleased 段，不视为已发布内容。
-B10、B3、B8 的保存保护及 GPUI Kit 0.13.0 升级已合并并通过各自的 Windows 验收。B9 历史清理保护已通过 Windows 文件系统与应用逻辑验收并合并。Q1a 测试隔离与 Q1b 工具链/发布门禁统一已验收合并；B4 滚动拼接少行问题已通过 Windows 原生 Cancel/Copy/Save 精确像素验收并合并，B11a 后台滚动计算和已验重叠复用已验收合并，B11b 资源预算及协作取消已通过确定性回归和原生滚动导出验收并合并；B5-OCR 已通过双管道回归及真实 Tesseract 支持检查并合并；B5-Probe 已通过双管道回归和实际 FFmpeg/Tesseract 支持检查并合并；B6a 工作线程完成凭据及暂停停止已验收合并；B6b1 正常退出协调与启动登记已验收合并；B6b2 异常回收及 FFmpeg 合成 MP4 解码切片已验收合并；真实录屏退出矩阵及 B7 终止事件仍待验收，见 [主线开发计划](docs/01-development-plan.md)。
+B10、B3、B8 的保存保护及 GPUI Kit 0.13.0 升级已合并并通过各自的 Windows 验收。B9 历史清理保护已通过 Windows 文件系统与应用逻辑验收并合并。Q1a 测试隔离与 Q1b 工具链/发布门禁统一已验收合并；B4 滚动拼接少行问题已通过 Windows 原生 Cancel/Copy/Save 精确像素验收并合并，B11a 后台滚动计算和已验重叠复用已验收合并，B11b 资源预算及协作取消已通过确定性回归和原生滚动导出验收并合并；B5-OCR 已通过双管道回归及真实 Tesseract 支持检查并合并；B5-Probe 已通过双管道回归和实际 FFmpeg/Tesseract 支持检查并合并；B6a 工作线程完成凭据及暂停停止已验收合并；B6b1 正常退出协调与启动登记已验收合并；B6b2 异常回收及 FFmpeg 合成 MP4 解码切片已验收合并；四种真实退出场景及实际录屏 MP4 独立解码已验收合并；探测任务退出回收及 B7 终止事件仍待验收，见 [主线开发计划](docs/01-development-plan.md)。
 
 当前已包含：
 
