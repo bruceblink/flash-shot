@@ -5,12 +5,14 @@ use std::{
     fs::{self, OpenOptions},
     io,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    process::{Command, Output},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use crate::platform::capture::CaptureFrame;
+
+mod command;
+pub(crate) use command::{OcrCancellation, OcrCancellationSource};
 
 const TESSERACT_PATH_ENV: &str = "FLASH_SHOT_TESSERACT";
 const TESSERACT_LANGUAGE_ENV: &str = "FLASH_SHOT_OCR_LANGUAGE";
@@ -46,19 +48,32 @@ impl OcrSupport {
 
 /// Checks the configured Tesseract executable and selected language without creating an image.
 pub fn check_support(configured_language: Option<&str>) -> io::Result<OcrSupport> {
+    check_support_cancellable(configured_language, &OcrCancellation::default())
+}
+
+pub(crate) fn check_support_cancellable(
+    configured_language: Option<&str>,
+    cancellation: &OcrCancellation,
+) -> io::Result<OcrSupport> {
+    cancellation.check()?;
     let executable = executable_path();
     let version_output = run_tesseract_command_with_executable(
         executable.clone(),
         vec![OsString::from("--version")],
+        cancellation,
     )?;
     if !version_output.status.success() {
         return Err(ocr_command_error("--version", &version_output));
     }
-    let languages_output =
-        run_tesseract_command_with_executable(executable, vec![OsString::from("--list-langs")])?;
+    let languages_output = run_tesseract_command_with_executable(
+        executable,
+        vec![OsString::from("--list-langs")],
+        cancellation,
+    )?;
     if !languages_output.status.success() {
         return Err(ocr_command_error("--list-langs", &languages_output));
     }
+    cancellation.check()?;
     let language = configured_language.unwrap_or(&language()).to_owned();
     let languages = listed_languages(&languages_output.stdout);
     Ok(OcrSupport {
@@ -80,14 +95,25 @@ pub fn recognize_with_language(
     frame: &CaptureFrame,
     configured_language: Option<&str>,
 ) -> io::Result<String> {
+    recognize_cancellable(frame, configured_language, &OcrCancellation::default())
+}
+
+pub(crate) fn recognize_cancellable(
+    frame: &CaptureFrame,
+    configured_language: Option<&str>,
+    cancellation: &OcrCancellation,
+) -> io::Result<String> {
+    cancellation.check()?;
     let image_path = temporary_image_path()?;
     let temporary = TemporaryImage::create(image_path)?;
     frame.save_png(temporary.path())?;
+    cancellation.check()?;
 
-    let output = run_tesseract_command(command_arguments(
-        temporary.path(),
-        configured_language.unwrap_or(&language()),
-    ))?;
+    let output = run_tesseract_command(
+        command_arguments(temporary.path(), configured_language.unwrap_or(&language())),
+        cancellation,
+    )?;
+    cancellation.check()?;
     if !output.status.success() {
         let diagnostic = String::from_utf8_lossy(&output.stderr);
         return Err(io::Error::other(format!(
@@ -105,49 +131,22 @@ pub fn recognize_with_language(
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-/// Waits for Tesseract without letting a stuck local process block recognition forever.
-fn run_tesseract_command(arguments: Vec<OsString>) -> io::Result<Output> {
-    run_tesseract_command_with_executable(executable_path(), arguments)
+/// Drain both output streams under one command deadline and retention limit.
+fn run_tesseract_command(
+    arguments: Vec<OsString>,
+    cancellation: &OcrCancellation,
+) -> io::Result<Output> {
+    run_tesseract_command_with_executable(executable_path(), arguments, cancellation)
 }
 
 fn run_tesseract_command_with_executable(
     executable: OsString,
     arguments: Vec<OsString>,
+    cancellation: &OcrCancellation,
 ) -> io::Result<Output> {
-    let mut child = Command::new(executable)
-        .args(arguments)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    wait_for_child(&mut child, OCR_COMMAND_TIMEOUT)?;
-    child.wait_with_output()
-}
-
-/// Polls a child until it exits; on timeout or wait failure, kills and reaps it before returning.
-fn wait_for_child(child: &mut Child, timeout: Duration) -> io::Result<()> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return Ok(()),
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!(
-                        "local OCR exceeded {} ms and was terminated",
-                        timeout.as_millis()
-                    ),
-                ));
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        }
-    }
+    let mut child = Command::new(executable);
+    child.args(arguments);
+    command::run(&mut child, OCR_COMMAND_TIMEOUT, cancellation)
 }
 
 /// Selects an explicit executable override, common Windows install paths, or PATH lookup.
@@ -250,14 +249,9 @@ impl Drop for TemporaryImage {
 mod tests {
     use super::{
         OCR_COMMAND_TIMEOUT, TemporaryImage, command_arguments, listed_languages,
-        temporary_image_path, wait_for_child,
+        temporary_image_path,
     };
-    use std::{
-        ffi::OsString,
-        path::Path,
-        process::{Command, Stdio},
-        time::Duration,
-    };
+    use std::{ffi::OsString, path::Path, time::Duration};
 
     #[test]
     fn ocr_commands_have_a_bounded_timeout() {
@@ -274,49 +268,6 @@ mod tests {
                     .file_name()
                     .is_some_and(|name| name.eq_ignore_ascii_case("tesseract.exe"))
         }));
-    }
-
-    #[test]
-    fn completed_ocr_processes_are_reaped_before_the_deadline() {
-        let mut command = if cfg!(windows) {
-            let mut command = Command::new("cmd");
-            command.args(["/C", "exit 0"]);
-            command
-        } else {
-            let mut command = Command::new("sh");
-            command.args(["-c", "exit 0"]);
-            command
-        };
-        let mut child = command
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-
-        wait_for_child(&mut child, Duration::from_secs(2)).unwrap();
-        assert!(child.wait_with_output().unwrap().status.success());
-    }
-
-    #[test]
-    fn stuck_ocr_processes_are_terminated_at_the_deadline() {
-        let mut command = if cfg!(windows) {
-            let mut command = Command::new("cmd");
-            command.args(["/C", "ping -n 5 127.0.0.1 >NUL"]);
-            command
-        } else {
-            let mut command = Command::new("sh");
-            command.args(["-c", "sleep 2"]);
-            command
-        };
-        let mut child = command
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-
-        let error = wait_for_child(&mut child, Duration::from_millis(100)).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-        assert!(child.try_wait().unwrap().is_some());
     }
 
     #[test]
@@ -344,6 +295,34 @@ mod tests {
         assert!(path.is_file());
         drop(image);
         assert!(!path.exists());
+    }
+
+    // Ordinary tests never invoke an external installation. The explicit
+    // B5 acceptance invocation requires an actual executable and pass marker.
+    #[test]
+    fn b5_ocr_real_tesseract_support_when_requested() {
+        if std::env::var_os("FLASH_SHOT_B5_OCR_REAL_REQUIRED").as_deref()
+            != Some(std::ffi::OsStr::new("1"))
+        {
+            return;
+        }
+        let exe =
+            std::env::var_os(super::TESSERACT_PATH_ENV).expect("explicit Tesseract executable");
+        assert!(Path::new(&exe).is_file(), "Tesseract executable must exist");
+        let support = super::check_support(Some("eng")).unwrap();
+        assert!(
+            support
+                .version()
+                .to_ascii_lowercase()
+                .starts_with("tesseract ")
+        );
+        assert_eq!(support.language(), "eng");
+        assert!(support.language_available(), "English tessdata is required");
+        println!(
+            "B5_OCR_REAL_SUPPORT_PASS version={} language={} available=true",
+            support.version(),
+            support.language()
+        );
     }
 
     #[test]

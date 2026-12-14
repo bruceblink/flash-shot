@@ -1882,6 +1882,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre-platform",
  "image",
+ "libc",
  "log",
  "png",
  "qrcode",

@@ -81,6 +81,61 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'scroll::b11b_tests::b11b_finish_rejection_is_recoverable_without_losing_accepted_rows'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'app::workflow::scrolling::tests::b11b_budget_feedback_preserves_finish_and_retry_choices'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'app::render_image::tests::b11b_preview_copy_observes_cancellation_between_rows'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'ocr::command::tests::b5_ocr_stdout_and_stderr_and_both_large_outputs_are_exact'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'ocr::command::tests::b5_ocr_small_output_and_nonzero_exit_are_preserved'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'ocr::command::tests::b5_ocr_output_cap_rejects_instead_of_truncating_success'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'ocr::command::tests::b5_ocr_timeout_reaps_direct_child_and_inherited_pipe_is_bounded'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'ocr::command::tests::b5_ocr_active_and_pre_spawn_cancellation_are_bounded'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'ocr::command::tests::b5_ocr_pipe_read_failure_and_exact_retention_boundary'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'ocr::command::tests::b5_ocr_stop_reaps_a_real_owned_child'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'ocr::command::tests::b5_ocr_read_failure_after_spawn_uses_bounded_cleanup'
+    if ($env:FLASH_SHOT_B5_OCR_REQUIRED -eq 'true') {
+      if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Real OCR support gate requires a disposable hosted Windows runner.'
+      }
+      # Only the OCR acceptance branch may install the external tool.
+      # The regular PR/main/Release gate keeps the deterministic child tests.
+      function Find-RealTesseract {
+        $candidates = @(
+          (Join-Path $env:ProgramFiles 'Tesseract-OCR\tesseract.exe'),
+          (Join-Path ${env:ProgramFiles(x86)} 'Tesseract-OCR\tesseract.exe')
+        )
+        foreach ($candidate in $candidates) {
+          if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+          }
+        }
+        $tool = Get-Command tesseract.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $tool) { return $tool.Source }
+        return $null
+      }
+      $tesseract = Find-RealTesseract
+      if ($null -eq $tesseract) {
+        & choco install tesseract --no-progress --yes 2>&1 | Tee-Object -FilePath (Join-Path $evidence 'b5-ocr-install.log')
+        if ($LASTEXITCODE -ne 0) { throw 'Tesseract installation failed on the disposable runner.' }
+        $tesseract = Find-RealTesseract
+      }
+      if ($null -eq $tesseract) { throw 'Actual Tesseract is unavailable.' }
+      @("PATH=$tesseract", "SHA256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $tesseract).Hash.ToLowerInvariant())") |
+        Set-Content -LiteralPath (Join-Path $evidence 'b5-ocr-tool.txt')
+      $previousExecutable = $env:FLASH_SHOT_TESSERACT
+      $previousRequired = $env:FLASH_SHOT_B5_OCR_REAL_REQUIRED
+      try {
+        $env:FLASH_SHOT_TESSERACT = $tesseract
+        $env:FLASH_SHOT_B5_OCR_REAL_REQUIRED = '1'
+        Invoke-CheckedCargo -Name 'b5-ocr-real-support' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','ocr::tests::b5_ocr_real_tesseract_support_when_requested','--','--exact','--nocapture')
+        $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 'b5-ocr-real-support.log')
+        if ([regex]::Matches($log,'B5_OCR_REAL_SUPPORT_PASS version=tesseract [^\r\n]+ language=eng available=true',[Text.RegularExpressions.RegexOptions]::IgnoreCase).Count -ne 1 -or
+            $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
+          throw 'Actual OCR version and language check did not produce the required pass evidence.'
+        }
+        'PASS: actual Tesseract version and English language checked through production OCR runner' |
+          Set-Content -LiteralPath (Join-Path $evidence 'b5-ocr-real-gate.txt')
+      } finally {
+        $env:FLASH_SHOT_TESSERACT = $previousExecutable
+        $env:FLASH_SHOT_B5_OCR_REAL_REQUIRED = $previousRequired
+      }
+    }
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.

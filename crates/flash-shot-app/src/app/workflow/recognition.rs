@@ -137,14 +137,18 @@ impl FlashShotApp {
             );
             return;
         }
+        let cancellation = crate::ocr::OcrCancellationSource::default();
+        let token = cancellation.token();
+        self.ocr_recognition_cancellation = Some(cancellation);
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
+                        token.check()?;
                         let frame = prepare_selection_frame(&frame, &document, selection)?;
-                        crate::ocr::recognize_with_language(&frame, ocr_language.as_deref())
+                        crate::ocr::recognize_cancellable(&frame, ocr_language.as_deref(), &token)
                     })
                     .await;
                 if let Some(this) = this.upgrade() {
@@ -166,6 +170,7 @@ impl FlashShotApp {
         if !recognition_completion_is_current(self.recognition_generation, generation) {
             return;
         }
+        self.ocr_recognition_cancellation = None;
         self.recognition_in_flight = false;
         let locale = self.settings.locale;
         self.status = match result {
@@ -252,13 +257,23 @@ impl FlashShotApp {
             .text(UiText::TranslationInProgress)
             .to_owned();
         cx.notify();
+        let cancellation = crate::ocr::OcrCancellationSource::default();
+        let token = cancellation.token();
+        self.ocr_recognition_cancellation = Some(cancellation);
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        translate_selected_frame(frame, document, selection, config, ocr_language)
+                        translate_selected_frame(
+                            frame,
+                            document,
+                            selection,
+                            config,
+                            ocr_language,
+                            &token,
+                        )
                     })
                     .await;
                 if let Some(this) = this.upgrade() {
@@ -273,6 +288,7 @@ impl FlashShotApp {
 
     /// Starts one recognition request, clearing stale output and invalidating older async tasks.
     fn begin_recognition_operation(&mut self) -> u64 {
+        self.ocr_recognition_cancellation = None;
         self.recognition_generation = self.recognition_generation.wrapping_add(1);
         self.recognition_result = None;
         self.recognition_retry = None;
@@ -282,6 +298,7 @@ impl FlashShotApp {
 
     /// Invalidates recognition output whenever its source editor is discarded or replaced.
     pub(in crate::app) fn invalidate_recognition(&mut self) {
+        self.ocr_recognition_cancellation = None;
         self.recognition_generation = self.recognition_generation.wrapping_add(1);
         self.recognition_result = None;
         self.recognition_retry = None;
@@ -297,6 +314,7 @@ impl FlashShotApp {
         if !recognition_completion_is_current(self.recognition_generation, generation) {
             return;
         }
+        self.ocr_recognition_cancellation = None;
         self.recognition_in_flight = false;
         let locale = self.settings.locale;
         self.status = match result {

@@ -547,6 +547,7 @@ impl FlashShotApp {
         self.translation_service_test_in_flight = false;
         self.translation_service_test_generation =
             self.translation_service_test_generation.wrapping_add(1);
+        self.ocr_support_cancellation = None;
         self.ocr_support_check_in_flight = false;
         self.ocr_support_check_generation = self.ocr_support_check_generation.wrapping_add(1);
         self.recording_support_check_in_flight = false;
@@ -802,6 +803,7 @@ impl FlashShotApp {
         self.translation_service_test_in_flight = false;
         self.translation_service_test_generation =
             self.translation_service_test_generation.wrapping_add(1);
+        self.ocr_support_cancellation = None;
         self.ocr_support_check_in_flight = false;
         self.ocr_support_check_generation = self.ocr_support_check_generation.wrapping_add(1);
         self.overlay_more_actions = false;
@@ -873,6 +875,7 @@ impl FlashShotApp {
         self.translation_service_test_in_flight = false;
         self.translation_service_test_generation =
             self.translation_service_test_generation.wrapping_add(1);
+        self.ocr_support_cancellation = None;
         self.ocr_support_check_in_flight = false;
         self.ocr_support_check_generation = self.ocr_support_check_generation.wrapping_add(1);
         self.recording_control = None;
