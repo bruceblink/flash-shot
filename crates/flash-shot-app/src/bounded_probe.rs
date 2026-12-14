@@ -28,16 +28,45 @@ impl ProbeCancellationSource {
 
 impl Drop for ProbeCancellationSource {
     fn drop(&mut self) {
-        self.0.0.store(true, Ordering::Release);
+        self.0.signal();
     }
 }
 
+#[derive(Debug, Default)]
+struct ProbeFlags {
+    cancelled: AtomicBool,
+    cleanup_unconfirmed: AtomicBool,
+}
+
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ProbeCancellation(Arc<AtomicBool>);
+pub(crate) struct ProbeCancellation(Arc<ProbeFlags>);
 
 impl ProbeCancellation {
+    // The recording exit gate also owns the right to cancel an admitted
+    // probe. UI cancellation remains independent of actual task completion.
+    pub(crate) fn signal(&self) {
+        self.0.cancelled.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn same_request(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn mark_cleanup_unconfirmed(&self) {
+        self.0.cleanup_unconfirmed.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn cleanup_confirmed(&self) -> bool {
+        !self.0.cleanup_unconfirmed.load(Ordering::Acquire)
+    }
+
     pub(crate) fn check(&self) -> io::Result<()> {
-        if self.0.load(Ordering::Acquire) {
+        if !self.cleanup_confirmed() {
+            return Err(io::Error::other(
+                "previous probe resource cleanup unconfirmed",
+            ));
+        }
+        if self.0.cancelled.load(Ordering::Acquire) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
                 "read-only probe cancelled",
@@ -213,18 +242,34 @@ pub(crate) fn spawn(
     Ok(child)
 }
 
+#[derive(Debug)]
+struct CleanupUnconfirmed(String);
+impl std::fmt::Display for CleanupUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for CleanupUnconfirmed {}
+
 fn cleanup_error(original: &io::Error, cleanup: &io::Error, kind: ProbeKind) -> io::Error {
-    io::Error::other(format!(
+    io::Error::other(CleanupUnconfirmed(format!(
         "{original}; {} cleanup failed: {cleanup}",
         kind.label()
-    ))
+    )))
+}
+
+fn is_cleanup_unconfirmed(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|source| source.is::<CleanupUnconfirmed>())
 }
 
 /// Kill before reaping. On Unix the group leader has not been reaped on an
 /// error path, so its PID cannot have been reused for another process group.
 pub(crate) fn stop(child: &mut Child, group: &ProcessGroup) -> io::Result<()> {
+    let deadline = Instant::now() + REAP_TIMEOUT;
     #[cfg(windows)]
-    let group_result = group.terminate();
+    let _ = group.terminate();
     #[cfg(unix)]
     let group_result = {
         let _ = group;
@@ -245,11 +290,13 @@ pub(crate) fn stop(child: &mut Child, group: &ProcessGroup) -> io::Result<()> {
     // Always attempt direct termination and bounded reap, even if group
     // termination failed. Report an unverified cleanup instead of hiding it.
     let kill_result = child.kill();
-    let deadline = Instant::now() + REAP_TIMEOUT;
     loop {
         if child.try_wait()?.is_some() {
-            // A raced normal exit can make kill fail; a reaped child is proof
-            // that direct-child cleanup succeeded.
+            // Direct-child reap alone is not proof the Windows Job Object
+            // is empty. Confirm the owned descendants within the same budget.
+            #[cfg(windows)]
+            return group.wait_for_empty(deadline.saturating_duration_since(Instant::now()));
+            #[cfg(unix)]
             return group_result;
         }
         if Instant::now() >= deadline {
@@ -329,7 +376,11 @@ pub(crate) fn run_limited_with_read_check(
         .checked_add(timeout)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid probe deadline"))?;
     let group = ProcessGroup::create()?;
-    let mut child = spawn(command, &group, kind)?;
+    let mut child = spawn(command, &group, kind).inspect_err(|error| {
+        if is_cleanup_unconfirmed(error) {
+            cancellation.mark_cleanup_unconfirmed();
+        }
+    })?;
     let result = (|| {
         let stdout = child
             .stdout
@@ -393,10 +444,33 @@ pub(crate) fn run_limited_with_read_check(
         }
     })();
     match result {
-        Ok(output) => Ok(output),
+        Ok(output) => {
+            // Both EOFs and direct-child exit do not rule out a descendant
+            // which closed its inherited handles but is still running.
+            #[cfg(windows)]
+            if let Err(error) = group.wait_for_empty(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(500)),
+            ) {
+                let error = io::Error::other(format!(
+                    "{} exited but its Job Object was not confirmed empty: {error}",
+                    kind.label()
+                ));
+                stop(&mut child, &group).map_err(|cleanup| {
+                    cancellation.mark_cleanup_unconfirmed();
+                    cleanup_error(&error, &cleanup, kind)
+                })?;
+                return Err(error);
+            }
+            Ok(output)
+        }
         Err(error) => {
             // The closure's local read handles are closed before cleanup.
-            stop(&mut child, &group).map_err(|cleanup| cleanup_error(&error, &cleanup, kind))?;
+            stop(&mut child, &group).map_err(|cleanup| {
+                cancellation.mark_cleanup_unconfirmed();
+                cleanup_error(&error, &cleanup, kind)
+            })?;
             Err(error)
         }
     }

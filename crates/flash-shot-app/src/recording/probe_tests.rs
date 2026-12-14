@@ -48,7 +48,7 @@ impl Drop for Marker {
         let _ = fs::remove_file(self.0.with_extension("part"));
     }
 }
-fn fixture(mode: &str, marker: Option<&Path>) -> Command {
+pub(super) fn fixture(mode: &str, marker: Option<&Path>) -> Command {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args([
         "--exact",
@@ -112,6 +112,16 @@ fn b5_probe_child_fixture() {
             std::process::exit(7);
         }
         "stuck" => thread::sleep(Duration::from_secs(30)),
+        #[cfg(windows)]
+        "closed-pipe-descendant" => {
+            let _child = fixture("stuck", None)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            std::process::exit(0);
+        }
         "inherited" => {
             let _child = fixture("stuck", None)
                 .stdin(Stdio::null())
@@ -324,4 +334,23 @@ fn b5_probe_real_ffmpeg_support_when_requested() {
         capabilities.input_formats().len(),
         capabilities.supports_display_capture()
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn b6b2_probe_closed_pipes_with_live_job_member_rejects_success() {
+    let token = ProbeCancellation::default();
+    let error = run_probe_command(
+        &mut fixture("closed-pipe-descendant", None),
+        TEST_TIMEOUT,
+        &token,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Job Object was not confirmed empty"),
+        "{error}"
+    );
+    assert!(token.cleanup_confirmed());
 }
