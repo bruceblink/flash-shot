@@ -41,6 +41,15 @@ impl FlashShotApp {
                     this.update(&mut cx, |this, cx| match result {
                         Ok(completion) => {
                             log::info!(target: "flash_shot::recording", "recording_quit_confirmed completion={completion:?}");
+                            #[cfg(feature = "dev-tools")]
+                            if let Ok(phase) = std::env::var("FLASH_SHOT_B6B2_QUIT_CASE") {
+                                let outcome = match completion {
+                                    None => "no_worker",
+                                    Some(crate::recording::RecordingCompletion::Published { .. }) => "published",
+                                    Some(crate::recording::RecordingCompletion::Abandoned { .. }) => "abandoned",
+                                };
+                                println!("B6B2_APP_QUIT_CONFIRMED phase={phase} outcome={outcome}");
+                            }
                             cx.quit();
                         }
                         Err(error) => {
@@ -1117,6 +1126,23 @@ pub(super) fn start_recording_target(
     ),
 ) -> std::io::Result<crate::recording::RecordingControl> {
     let (permit, cancellation) = preparation;
+    #[cfg(feature = "dev-tools")]
+    if std::env::var("FLASH_SHOT_B6B2_QUIT_CASE").as_deref() == Ok("starting") {
+        // Hold the real startup permit before probing. This is an opt-in
+        // acceptance barrier, not a seeded starting flag. Cancellation must
+        // release it; the bound prevents an accidental endless test wait.
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            cancellation.check()?;
+            if Instant::now() >= deadline {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "native startup quit barrier was not cancelled",
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
     let capabilities = discover_cancellable(&cancellation)?;
     let audio = match audio_selection {
         RecordingAudioSelection::Automatic => {

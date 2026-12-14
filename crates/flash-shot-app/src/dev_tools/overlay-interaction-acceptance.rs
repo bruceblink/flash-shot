@@ -12,7 +12,7 @@ use std::{
 use flash_shot::{
     OverlayInteractionAcceptanceCommand, OverlayInteractionAcceptanceOptions,
     OverlayInteractionAnnotationState, OverlayInteractionCaptureContent,
-    OverlayInteractionCaptureState, OverlayInteractionRecordingState,
+    OverlayInteractionCaptureState, OverlayInteractionRecordingState, RecordingQuitPhase,
     app::overlay_toolbar::{
         WorkspaceAnnotationToolSpec, WorkspaceInlineAction, WorkspaceMoreAction,
         WorkspaceResultAction,
@@ -264,6 +264,7 @@ enum CaptureScenarioOption {
     CopyCancellationRace,
     ClipboardContentionRetry,
     RecordingFailureRetry,
+    RecordingQuit(RecordingQuitPhase),
     SaveFailureRetry,
     SavePermissionRetry,
     SaveDialogPermissionRetry,
@@ -289,6 +290,7 @@ impl CaptureScenarioOption {
             Self::CopyCancellationRace => "capture_copy_cancellation_race",
             Self::ClipboardContentionRetry => "capture_clipboard_contention_retry",
             Self::RecordingFailureRetry => "recording_failure_retry",
+            Self::RecordingQuit(_) => "recording_quit",
             Self::SaveFailureRetry => "capture_save_failure_retry",
             Self::SavePermissionRetry => "capture_save_permission_retry",
             Self::SaveDialogPermissionRetry => "capture_save_dialog_permission_retry",
@@ -312,6 +314,7 @@ impl CaptureScenarioOption {
                 | Self::ToolbarDrag
                 | Self::ClipboardContentionRetry
                 | Self::RecordingFailureRetry
+                | Self::RecordingQuit(_)
                 | Self::SaveFailureRetry
                 | Self::SavePermissionRetry
                 | Self::SaveDialogPermissionRetry
@@ -577,6 +580,18 @@ impl Options {
                             CaptureScenarioOption::ClipboardContentionRetry
                         }
                         "recording-failure-retry" => CaptureScenarioOption::RecordingFailureRetry,
+                        "recording-quit-active" => {
+                            CaptureScenarioOption::RecordingQuit(RecordingQuitPhase::Active)
+                        }
+                        "recording-quit-paused" => {
+                            CaptureScenarioOption::RecordingQuit(RecordingQuitPhase::Paused)
+                        }
+                        "recording-quit-starting" => {
+                            CaptureScenarioOption::RecordingQuit(RecordingQuitPhase::Starting)
+                        }
+                        "recording-quit-stopping" => {
+                            CaptureScenarioOption::RecordingQuit(RecordingQuitPhase::Stopping)
+                        }
                         "save-failure-retry" => CaptureScenarioOption::SaveFailureRetry,
                         "save-permission-retry" => CaptureScenarioOption::SavePermissionRetry,
                         "save-dialog-permission-retry" => {
@@ -587,7 +602,7 @@ impl Options {
                         "shortcut-actions" => CaptureScenarioOption::ShortcutActions,
                         _ => {
                             return Err(
-                                "capture scenario must be 'copy-only', 'copy-cancellation-race', 'clipboard-contention-retry', 'recording-failure-retry', 'narrow-edge', 'selection-boundary-matrix', 'pins-coexist', 'selection-transform', 'scroll-roundtrip', 'recognition', 'annotation-regression', 'tool-group', 'toolbar-drag', 'save-failure-retry', 'save-permission-retry', 'save-dialog-permission-retry', 'editable-project-save', 'smart-target', or 'shortcut-actions'"
+                                "capture scenario must be 'copy-only', 'copy-cancellation-race', 'clipboard-contention-retry', 'recording-failure-retry', 'recording-quit-active', 'recording-quit-paused', 'recording-quit-starting', 'recording-quit-stopping', 'narrow-edge', 'selection-boundary-matrix', 'pins-coexist', 'selection-transform', 'scroll-roundtrip', 'recognition', 'annotation-regression', 'tool-group', 'toolbar-drag', 'save-failure-retry', 'save-permission-retry', 'save-dialog-permission-retry', 'editable-project-save', 'smart-target', or 'shortcut-actions'"
                     .to_owned(),
                             );
                         }
@@ -769,7 +784,7 @@ fn parse_theme(value: Option<OsString>) -> Result<ThemeMode, String> {
 }
 
 fn usage() -> String {
-    "usage: overlay-interaction-acceptance --allow-input [--allow-system-clipboard] [--copy-trigger <toolbar|enter>] [--capture-scenario <copy-only|copy-cancellation-race|clipboard-contention-retry|recording-failure-retry|narrow-edge|selection-boundary-matrix|pins-coexist|selection-transform|scroll-roundtrip|recognition|annotation-regression|tool-group|toolbar-drag|save-failure-retry|save-permission-retry|save-dialog-permission-retry|editable-project-save|smart-target|shortcut-actions> [--scroll-export <cancel|copy|save> [--allow-system-clipboard]] | --record-target <area|window>] [--output-dir <path>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
+    "usage: overlay-interaction-acceptance --allow-input [--allow-system-clipboard] [--copy-trigger <toolbar|enter>] [--capture-scenario <copy-only|copy-cancellation-race|clipboard-contention-retry|recording-failure-retry|recording-quit-active|recording-quit-paused|recording-quit-starting|recording-quit-stopping|narrow-edge|selection-boundary-matrix|pins-coexist|selection-transform|scroll-roundtrip|recognition|annotation-regression|tool-group|toolbar-drag|save-failure-retry|save-permission-retry|save-dialog-permission-retry|editable-project-save|smart-target|shortcut-actions> [--scroll-export <cancel|copy|save> [--allow-system-clipboard]] | --record-target <area|window>] [--output-dir <path>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
 }
 
 /// Refuses before GPUI starts unless the caller explicitly authorizes global input injection.
@@ -3582,6 +3597,18 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         &session_root,
         options.capture_scenario == CaptureScenarioOption::RecordingFailureRetry,
     );
+    let quit_phase = match options.capture_scenario {
+        CaptureScenarioOption::RecordingQuit(phase) => Some(phase),
+        _ => None,
+    };
+    // SAFETY: same pre-GPUI, pre-worker environment isolation boundary.
+    unsafe {
+        if let Some(phase) = quit_phase {
+            std::env::set_var("FLASH_SHOT_B6B2_QUIT_CASE", phase.label());
+        } else {
+            std::env::remove_var("FLASH_SHOT_B6B2_QUIT_CASE");
+        }
+    }
     let settings_path = session_root.join("settings.json");
     let mut settings = UserSettings::default();
     // Keep native acceptance deterministic while deriving visible text and colors from the
@@ -3618,6 +3645,7 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let (window_width, window_height) = match (options.record_target, options.capture_scenario) {
         (Some(_), _)
         | (None, CaptureScenarioOption::RecordingFailureRetry)
+        | (None, CaptureScenarioOption::RecordingQuit(_))
         | (None, CaptureScenarioOption::ToolGroup)
         | (None, CaptureScenarioOption::ToolbarDrag) => (980.0, 760.0),
         (None, CaptureScenarioOption::NarrowEdge) => (420.0, 420.0),
@@ -3662,7 +3690,7 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut report = initial_report(&worker_context);
     write_report(&worker_context.report_path, &report)?;
-    thread::Builder::new()
+    let worker = thread::Builder::new()
         .name("overlay-interaction-acceptance".to_owned())
         .spawn(move || {
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -3691,6 +3719,11 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     1
                 }
             };
+            if quit_phase.is_some() && exit_code == 0 {
+                // The app, not the acceptance worker, must perform a natural
+                // exit. The external test runner bounds a deferred quit.
+                return exit_code;
+            }
             process::exit(exit_code);
         })?;
 
@@ -3711,6 +3744,30 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         },
         app_copy_race,
     )?;
+    if let Some(phase) = quit_phase {
+        // The product's actual GPUI application loop returned. Join the
+        // finite observation worker so its report cannot be truncated.
+        let deadline = Instant::now() + options.timeout;
+        while !worker.is_finished() {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "quit observation worker did not finish",
+                )
+                .into());
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        if worker
+            .join()
+            .map_err(|_| io::Error::other("quit observation worker panicked"))?
+            != 0
+        {
+            return Err(io::Error::other("quit observation worker failed").into());
+        }
+        println!("B6B2_NATIVE_QUIT_RETURNED phase={}", phase.label());
+        return Ok(());
+    }
     Err(io::Error::other("GPUI exited before the interaction worker completed").into())
 }
 
@@ -5947,6 +6004,9 @@ fn run_interaction_sequence(
         }
         (None, CaptureScenarioOption::RecordingFailureRetry) => {
             recording_ui::execute_failure_retry(context, report)
+        }
+        (None, CaptureScenarioOption::RecordingQuit(phase)) => {
+            recording_ui::execute_quit(context, report, phase)
         }
         (None, CaptureScenarioOption::SmartTarget) => smart_target_ui::execute(context, report),
         (None, CaptureScenarioOption::ShortcutActions) => {
@@ -15799,6 +15859,58 @@ mod tests {
                 "--capture-scenario",
                 "recording-failure-retry",
                 "--allow-system-clipboard",
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn b6b2_parser_accepts_only_explicit_recording_quit_phases() {
+        for (argument, phase) in [
+            (
+                "recording-quit-active",
+                flash_shot::RecordingQuitPhase::Active,
+            ),
+            (
+                "recording-quit-paused",
+                flash_shot::RecordingQuitPhase::Paused,
+            ),
+            (
+                "recording-quit-starting",
+                flash_shot::RecordingQuitPhase::Starting,
+            ),
+            (
+                "recording-quit-stopping",
+                flash_shot::RecordingQuitPhase::Stopping,
+            ),
+        ] {
+            let options = Options::parse_from(arguments(&[
+                "--allow-input",
+                "--capture-scenario",
+                argument,
+            ]))
+            .unwrap();
+            assert_eq!(
+                options.capture_scenario,
+                CaptureScenarioOption::RecordingQuit(phase)
+            );
+            assert!(options.capture_scenario.requires_100_percent_display());
+            assert!(!options.allow_system_clipboard);
+            assert!(
+                Options::parse_from(arguments(&[
+                    "--allow-input",
+                    "--capture-scenario",
+                    argument,
+                    "--allow-system-clipboard"
+                ]))
+                .is_err()
+            );
+        }
+        assert!(
+            Options::parse_from(arguments(&[
+                "--allow-input",
+                "--capture-scenario",
+                "recording-quit-invalid"
             ]))
             .is_err()
         );

@@ -232,6 +232,8 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::cleanup_tests::b6b2_oversized_progress_line_fails_closed'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::cleanup_tests::b6b2_unconfirmed_resources_preserve_staging_even_if_removable'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_cleanup_retry_accepts_only_absence_after_confirmed_resources'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording_quit_phase_tests::b6b2_quit_phase_requires_exact_state_flags'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::overlay_interaction_acceptance::tests::b6b2_parser_accepts_only_explicit_recording_quit_phases'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.
@@ -265,7 +267,7 @@ try {
       Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll::tests::scroll_wheel_delta_rejects_overflow_and_preserves_direction'
       Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll::tests::wheel_message_preserves_signed_delta_and_screen_coordinates'
     }
-    if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B8_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B4_UI_REQUIRED -eq 'true') {
+    if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B8_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B4_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B6B2_QUIT_REQUIRED -eq 'true') {
       $uiEvidence = Join-Path $evidence 'b3-native-ui'
       New-Item -ItemType Directory -Path $uiEvidence -Force | Out-Null
       $sessionId = (Get-Process -Id $PID).SessionId
@@ -286,6 +288,12 @@ try {
       }
       if ($env:FLASH_SHOT_B4_UI_REQUIRED -eq 'true') {
         & .\scripts\test-gpui-upgrade-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'b4-native-ui') -Executable $exe -ScrollCorrectness
+      }
+      if ($env:FLASH_SHOT_B6B2_QUIT_REQUIRED -eq 'true') {
+        if (-not $ffmpeg -or -not (Test-Path -LiteralPath $ffmpeg -PathType Leaf)) {
+          throw 'Recording Quit gate requires the actual previously verified FFmpeg executable.'
+        }
+        & .\scripts\test-recording-quit-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'b6b2-quit-native-ui') -Executable $exe -Ffmpeg $ffmpeg
       }
       if ($env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
         & .\scripts\test-gpui-upgrade-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'gpui-native-ui') -Executable $exe

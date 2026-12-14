@@ -999,10 +999,40 @@ impl FlashShotApp {
         }
     }
 
+    fn overlay_recording_state(&self) -> crate::OverlayInteractionRecordingState {
+        let target = self.recording_control.as_ref().map(|control| {
+            match control.target() {
+                crate::recording::RecordingTarget::Display { .. } => "display",
+                crate::recording::RecordingTarget::Window { .. } => "window",
+                crate::recording::RecordingTarget::Region { .. } => "selected area",
+            }
+            .to_owned()
+        });
+        let target_bounds = self
+            .recording_control
+            .as_ref()
+            .map(|control| match control.target() {
+                crate::recording::RecordingTarget::Display { bounds }
+                | crate::recording::RecordingTarget::Window { bounds, .. }
+                | crate::recording::RecordingTarget::Region { bounds } => *bounds,
+            });
+        crate::OverlayInteractionRecordingState {
+            active: self.recording_control.is_some(),
+            starting: self.recording_start_in_flight,
+            stopping: self.recording_stopping,
+            paused: self.recording_paused,
+            target,
+            target_bounds,
+            progress_frame: self.recording_progress.frame.unwrap_or_default(),
+            progress_time_us: self.recording_progress.output_time_us.unwrap_or_default(),
+            status: self.status.clone(),
+        }
+    }
+
     /// Bridges the isolated input runner to observable state without bypassing product UI actions.
     ///
-    /// Snapshot replies are process-local and bounded. The two mutating commands only restore the
-    /// hidden settings controller; capture, export, Pin, and recording actions still use input.
+    /// Snapshot replies are process-local and bounded. Native recording Quit acceptance also
+    /// observes and requests the production Stop/Quit handlers in one entity update.
     pub(crate) fn listen_for_overlay_interaction_commands(
         commands: async_channel::Receiver<crate::OverlayInteractionAcceptanceCommand>,
         cx: &mut Context<Self>,
@@ -1016,41 +1046,7 @@ impl FlashShotApp {
                     };
                     this.update(&mut cx, |this, cx| match command {
                         crate::OverlayInteractionAcceptanceCommand::Snapshot(reply) => {
-                            let target = this.recording_control.as_ref().map(|control| {
-                                match control.target() {
-                                    crate::recording::RecordingTarget::Display { .. } => "display",
-                                    crate::recording::RecordingTarget::Window { .. } => "window",
-                                    crate::recording::RecordingTarget::Region { .. } => {
-                                        "selected area"
-                                    }
-                                }
-                                .to_owned()
-                            });
-                            let target_bounds = this.recording_control.as_ref().map(|control| {
-                                match control.target() {
-                                    crate::recording::RecordingTarget::Display { bounds }
-                                    | crate::recording::RecordingTarget::Window {
-                                        bounds, ..
-                                    }
-                                    | crate::recording::RecordingTarget::Region { bounds } => {
-                                        *bounds
-                                    }
-                                }
-                            });
-                            let _ = reply.send(crate::OverlayInteractionRecordingState {
-                                active: this.recording_control.is_some(),
-                                starting: this.recording_start_in_flight,
-                                stopping: this.recording_stopping,
-                                paused: this.recording_paused,
-                                target,
-                                target_bounds,
-                                progress_frame: this.recording_progress.frame.unwrap_or_default(),
-                                progress_time_us: this
-                                    .recording_progress
-                                    .output_time_us
-                                    .unwrap_or_default(),
-                                status: this.status.clone(),
-                            });
+                            let _ = reply.send(this.overlay_recording_state());
                         }
                         crate::OverlayInteractionAcceptanceCommand::CaptureSnapshot(reply) => {
                             let pinned_source_bounds = this.pinned_windows.last().and_then(|pin| {
@@ -1300,6 +1296,34 @@ impl FlashShotApp {
                         crate::OverlayInteractionAcceptanceCommand::ShowRecordingSettings => {
                             this.select_settings_section(SettingsSection::Recording, cx);
                             this.show_settings_window(cx);
+                        }
+                        #[cfg(feature = "dev-tools")]
+                        crate::OverlayInteractionAcceptanceCommand::QuitRecording { phase, reply } => {
+                            // For the short stopping state, issue the production
+                            // Stop and Quit in one entity update. Observe the
+                            // actual state before invoking the common coordinator.
+                            if phase == crate::RecordingQuitPhase::Stopping {
+                                if !crate::RecordingQuitPhase::Active.matches(&this.overlay_recording_state()) {
+                                    let _ = reply.send(Err("recording was not active before Stop".into()));
+                                    return;
+                                }
+                                this.toggle_display_recording(cx);
+                            }
+                            let state = this.overlay_recording_state();
+                            if !phase.matches(&state) {
+                                let _ = reply.send(Err(format!("Quit phase {} not observed: {state:?}", phase.label())));
+                                return;
+                            }
+                            if phase != crate::RecordingQuitPhase::Starting
+                                && !this.recording_control.as_ref().is_some_and(|control| control.is_running_for_acceptance())
+                            {
+                                let _ = reply.send(Err("recording worker had already completed before Quit".into()));
+                                return;
+                            }
+                            // The snapshot belongs to this exact entity update;
+                            // the worker cannot substitute a later idle state.
+                            let _ = reply.send(Ok(state));
+                            this.request_recording_quit(cx);
                         }
                     });
                 }

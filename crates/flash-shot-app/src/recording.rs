@@ -428,6 +428,11 @@ impl RecordingControl {
         self.events.clone()
     }
 
+    #[cfg(feature = "dev-tools")]
+    pub(crate) fn is_running_for_acceptance(&self) -> bool {
+        self.commands.running.load(Ordering::Acquire)
+    }
+
     /// Shares only the worker-completion capability, not the UI receiver.
     fn wait_handle(&self) -> RecordingWaitHandle {
         RecordingWaitHandle {
