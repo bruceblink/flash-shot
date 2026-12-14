@@ -550,6 +550,7 @@ impl FlashShotApp {
         self.ocr_support_cancellation = None;
         self.ocr_support_check_in_flight = false;
         self.ocr_support_check_generation = self.ocr_support_check_generation.wrapping_add(1);
+        self.recording_support_probe_cancellation = None;
         self.recording_support_check_in_flight = false;
         self.recording_support_check_generation =
             self.recording_support_check_generation.wrapping_add(1);
@@ -822,9 +823,12 @@ impl FlashShotApp {
         self.close_capture_overlays(cx);
         self.close_manual_scroll_window(cx);
         let recording_start_cancelled = self.recording_start_in_flight;
+        self.recording_start_probe_cancellation = None;
         self.recording_start_in_flight = false;
+        self.recording_audio_probe_cancellation = None;
         self.recording_audio_discovery_in_flight = false;
         self.recording_display_discovery_in_flight = false;
+        self.recording_support_probe_cancellation = None;
         self.recording_support_check_in_flight = false;
         self.recording_support_check_generation =
             self.recording_support_check_generation.wrapping_add(1);
@@ -879,11 +883,14 @@ impl FlashShotApp {
         self.ocr_support_check_in_flight = false;
         self.ocr_support_check_generation = self.ocr_support_check_generation.wrapping_add(1);
         self.recording_control = None;
+        self.recording_start_probe_cancellation = None;
         self.recording_start_in_flight = false;
         self.recording_stopping = false;
         self.recording_paused = false;
+        self.recording_audio_probe_cancellation = None;
         self.recording_audio_discovery_in_flight = false;
         self.recording_display_discovery_in_flight = false;
+        self.recording_support_probe_cancellation = None;
         self.recording_support_check_in_flight = false;
         self.recording_support_check_generation =
             self.recording_support_check_generation.wrapping_add(1);

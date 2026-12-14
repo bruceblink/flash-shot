@@ -5,6 +5,7 @@ extern crate self as flash_shot;
 
 pub mod annotation_stress;
 pub mod app;
+mod bounded_probe;
 pub mod capture_stress;
 pub mod copy_performance;
 #[cfg(feature = "dev-tools")]

@@ -93,7 +93,7 @@ try {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Real OCR support gate requires a disposable hosted Windows runner.'
       }
-      # Only the OCR acceptance branch may install the external tool.
+      # OCR and the shared-reader FFmpeg acceptance slices recheck the real tool.
       # The regular PR/main/Release gate keeps the deterministic child tests.
       function Find-RealTesseract {
         $candidates = @(
@@ -134,6 +134,66 @@ try {
       } finally {
         $env:FLASH_SHOT_TESSERACT = $previousExecutable
         $env:FLASH_SHOT_B5_OCR_REAL_REQUIRED = $previousRequired
+      }
+    }
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b5_probe_all_large_output_paths_preserve_exact_bytes'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b5_probe_caps_reject_without_truncation_and_exact_boundary_succeeds'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b5_probe_nonzero_device_listing_is_preserved_but_regular_probe_rejects'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b5_probe_timeout_and_inherited_writers_use_the_same_deadline'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b5_probe_cancelled_request_stops_child_and_does_not_start_next_probe'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b5_probe_live_read_error_and_owned_child_reap'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b5_probe_missing_executable_and_read_only_arguments'
+    if ($env:FLASH_SHOT_B5_PROBE_REQUIRED -eq 'true') {
+      if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Real FFmpeg support gate requires a disposable hosted Windows runner.'
+      }
+      # No display, camera or audio-device input is opened by this check.
+      function Find-RealFfmpeg {
+        # Prefer the installed binary, not a Chocolatey shim.
+        $chocoRoot = $env:ChocolateyInstall
+        if ($chocoRoot) {
+          $tools = Join-Path $chocoRoot 'lib\ffmpeg\tools'
+          if (Test-Path -LiteralPath $tools -PathType Container) {
+            $binaries = @(Get-ChildItem -LiteralPath $tools -Filter ffmpeg.exe -Recurse -File)
+            if ($binaries.Count -gt 1) { throw 'Ambiguous installed FFmpeg binaries.' }
+            if ($binaries.Count -eq 1) { return $binaries[0].FullName }
+          }
+        }
+        $tool = Get-Command ffmpeg.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $tool -and (-not $chocoRoot -or
+            -not $tool.Source.StartsWith((Join-Path $chocoRoot 'bin\'), [StringComparison]::OrdinalIgnoreCase))) {
+          return (Resolve-Path -LiteralPath $tool.Source).Path
+        }
+        return $null
+      }
+      $ffmpeg = Find-RealFfmpeg
+      if ($null -eq $ffmpeg) {
+        & choco install ffmpeg --no-progress --yes 2>&1 | Tee-Object -FilePath (Join-Path $evidence 'b5-probe-install.log')
+        if ($LASTEXITCODE -ne 0) { throw 'FFmpeg installation failed on the disposable runner.' }
+        $ffmpeg = Find-RealFfmpeg
+      }
+      if ($null -eq $ffmpeg) { throw 'Actual FFmpeg executable is unavailable.' }
+      $toolHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ffmpeg).Hash.ToLowerInvariant()
+      @("PATH=$ffmpeg", "SHA256=$toolHash") | Set-Content -LiteralPath (Join-Path $evidence 'b5-probe-tool.txt')
+      $previousExecutable = $env:FLASH_SHOT_FFMPEG
+      $previousRequired = $env:FLASH_SHOT_B5_PROBE_REAL_REQUIRED
+      try {
+        $env:FLASH_SHOT_FFMPEG = $ffmpeg
+        $env:FLASH_SHOT_B5_PROBE_REAL_REQUIRED = '1'
+        Invoke-CheckedCargo -Name 'b5-probe-real-support' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','recording::probe_tests::b5_probe_real_ffmpeg_support_when_requested','--','--exact','--nocapture')
+        $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 'b5-probe-real-support.log')
+        if ([regex]::Matches($log,'B5_PROBE_REAL_SUPPORT_PASS version=[^\r\n]+ inputs=[1-9][0-9]* display=true').Count -ne 1 -or
+            $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
+          throw 'Actual FFmpeg support check did not produce required pass evidence.'
+        }
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $ffmpeg).Hash.ToLowerInvariant() -ne $toolHash) {
+          throw 'FFmpeg binary changed during acceptance.'
+        }
+        'PASS: actual FFmpeg version, formats and devices through read-only production discovery; no device opened' |
+          Set-Content -LiteralPath (Join-Path $evidence 'b5-probe-real-gate.txt')
+      } finally {
+        $env:FLASH_SHOT_FFMPEG = $previousExecutable
+        $env:FLASH_SHOT_B5_PROBE_REAL_REQUIRED = $previousRequired
       }
     }
     # Keep native system regressions, but execute them through a separately

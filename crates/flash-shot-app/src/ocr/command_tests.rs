@@ -1,10 +1,20 @@
-use super::*;
+use super::{OcrCancellation, OcrCancellationSource};
+use crate::bounded_probe::{
+    self, CHUNK_BYTES, Limits, POLL_INTERVAL, PipeRead, ProbeKind, ProcessGroup, REAP_TIMEOUT, stop,
+};
 use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
     sync::atomic::AtomicUsize,
     time::{SystemTime, UNIX_EPOCH},
+};
+use std::{
+    io,
+    process::{Command, Stdio},
+    sync::atomic::Ordering,
+    thread,
+    time::{Duration, Instant},
 };
 
 const FIXTURE: &str = "FLASH_SHOT_B5_OCR_CHILD";
@@ -142,7 +152,8 @@ fn assert_payload(out: &[u8], value: u8) {
 #[test]
 fn b5_ocr_stdout_and_stderr_and_both_large_outputs_are_exact() {
     for mode in ["stdout", "stderr", "both"] {
-        let output = run_limited(
+        let output = bounded_probe::run_limited(
+            ProbeKind::Ocr,
             &mut fixture(mode, None),
             TEST_TIMEOUT,
             limits(),
@@ -166,7 +177,8 @@ fn b5_ocr_stdout_and_stderr_and_both_large_outputs_are_exact() {
 
 #[test]
 fn b5_ocr_small_output_and_nonzero_exit_are_preserved() {
-    let output = run_limited(
+    let output = bounded_probe::run_limited(
+        ProbeKind::Ocr,
         &mut fixture("small", None),
         TEST_TIMEOUT,
         limits(),
@@ -175,7 +187,8 @@ fn b5_ocr_small_output_and_nonzero_exit_are_preserved() {
     .unwrap();
     assert!(output.status.success());
     assert!(output.stdout.ends_with(&[b'Q'; 32]));
-    let output = run_limited(
+    let output = bounded_probe::run_limited(
+        ProbeKind::Ocr,
         &mut fixture("nonzero", None),
         TEST_TIMEOUT,
         limits(),
@@ -188,7 +201,8 @@ fn b5_ocr_small_output_and_nonzero_exit_are_preserved() {
 
 #[test]
 fn b5_ocr_output_cap_rejects_instead_of_truncating_success() {
-    let error = run_limited(
+    let error = bounded_probe::run_limited(
+        ProbeKind::Ocr,
         &mut fixture("overflow", None),
         TEST_TIMEOUT,
         limits(),
@@ -197,7 +211,8 @@ fn b5_ocr_output_cap_rejects_instead_of_truncating_success() {
     .unwrap_err();
     assert!(error.to_string().contains("stdout output exceeds"));
     assert!(!error.to_string().contains("cleanup failed"));
-    let error = run_limited(
+    let error = bounded_probe::run_limited(
+        ProbeKind::Ocr,
         &mut fixture("stderr", None),
         TEST_TIMEOUT,
         Limits {
@@ -216,7 +231,8 @@ fn b5_ocr_timeout_reaps_direct_child_and_inherited_pipe_is_bounded() {
     for mode in ["stuck", "inherited"] {
         let marker = Marker::new();
         let start = Instant::now();
-        let error = run_limited(
+        let error = bounded_probe::run_limited(
+            ProbeKind::Ocr,
             &mut fixture(mode, Some(&marker.0)),
             Duration::from_secs(2),
             limits(),
@@ -238,7 +254,8 @@ fn b5_ocr_active_and_pre_spawn_cancellation_are_bounded() {
     let path = marker.0.clone();
     let started = Instant::now();
     let worker = thread::spawn(move || {
-        run_limited(
+        bounded_probe::run_limited(
+            ProbeKind::Ocr,
             &mut fixture("stuck", Some(&path)),
             TEST_TIMEOUT,
             limits(),
@@ -254,7 +271,8 @@ fn b5_ocr_active_and_pre_spawn_cancellation_are_bounded() {
     let token = source.token();
     drop(source);
     let marker = Marker::new();
-    let error = run_limited(
+    let error = bounded_probe::run_limited(
+        ProbeKind::Ocr,
         &mut fixture("stuck", Some(&marker.0)),
         TEST_TIMEOUT,
         limits(),
@@ -269,35 +287,55 @@ fn b5_ocr_active_and_pre_spawn_cancellation_are_bounded() {
 fn b5_ocr_pipe_read_failure_and_exact_retention_boundary() {
     let mut pipe = Some(());
     let mut data = Vec::new();
-    let error = drain_turn(&mut pipe, &mut data, 4, "stdout", |_, _| {
-        Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "injected read failure",
-        ))
-    })
-    .unwrap_err();
+    let error =
+        bounded_probe::drain_turn(ProbeKind::Ocr, &mut pipe, &mut data, 4, "stdout", |_, _| {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected read failure",
+            ))
+        })
+        .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     assert!(data.is_empty());
     assert!(
-        drain_turn(&mut pipe, &mut data, 4, "stdout", |_, buf| {
-            buf[..4].copy_from_slice(b"test");
-            Ok(PipeRead::Bytes(4))
-        })
+        bounded_probe::drain_turn(
+            ProbeKind::Ocr,
+            &mut pipe,
+            &mut data,
+            4,
+            "stdout",
+            |_, buf| {
+                buf[..4].copy_from_slice(b"test");
+                Ok(PipeRead::Bytes(4))
+            }
+        )
         .unwrap()
     );
     assert_eq!(data, b"test");
     assert!(
-        drain_turn(&mut pipe, &mut data, 4, "stdout", |_, _| Ok(
-            PipeRead::Closed
-        ))
+        bounded_probe::drain_turn(
+            ProbeKind::Ocr,
+            &mut pipe,
+            &mut data,
+            4,
+            "stdout",
+            |_, _| Ok(PipeRead::Closed)
+        )
         .unwrap()
     );
     assert!(pipe.is_none());
     let mut pipe = Some(());
-    let error = drain_turn(&mut pipe, &mut data, 4, "stdout", |_, buf| {
-        assert_eq!(buf.len(), 1);
-        Ok(PipeRead::Bytes(1))
-    })
+    let error = bounded_probe::drain_turn(
+        ProbeKind::Ocr,
+        &mut pipe,
+        &mut data,
+        4,
+        "stdout",
+        |_, buf| {
+            assert_eq!(buf.len(), 1);
+            Ok(PipeRead::Bytes(1))
+        },
+    )
     .unwrap_err();
     assert!(error.to_string().contains("output exceeds"));
     assert_eq!(data, b"test");
@@ -307,7 +345,12 @@ fn b5_ocr_pipe_read_failure_and_exact_retention_boundary() {
 fn b5_ocr_stop_reaps_a_real_owned_child() {
     let group = ProcessGroup::create().unwrap();
     let marker = Marker::new();
-    let mut child = spawn(&mut fixture("stuck", Some(&marker.0)), &group).unwrap();
+    let mut child = bounded_probe::spawn(
+        &mut fixture("stuck", Some(&marker.0)),
+        &group,
+        ProbeKind::Ocr,
+    )
+    .unwrap();
     marker.wait();
     stop(&mut child, &group).unwrap();
     assert!(child.try_wait().unwrap().is_some());
@@ -318,7 +361,8 @@ fn b5_ocr_read_failure_after_spawn_uses_bounded_cleanup() {
     let marker = Marker::new();
     let mut seen = false;
     let started = Instant::now();
-    let error = run_limited_with_read_check(
+    let error = bounded_probe::run_limited_with_read_check(
+        ProbeKind::Ocr,
         &mut fixture("stuck", Some(&marker.0)),
         TEST_TIMEOUT,
         limits(),
