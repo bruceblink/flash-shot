@@ -22,8 +22,14 @@ impl FlashShotApp {
             self.cancel_recording_start(cx);
         }
         self.recording_start_probe_cancellation = None;
-        self.recording_support_probe_cancellation = None;
-        self.recording_audio_probe_cancellation = None;
+        invalidate_recording_probe_ui(
+            &mut self.recording_support_probe_cancellation,
+            &mut self.recording_support_check_in_flight,
+        );
+        invalidate_recording_probe_ui(
+            &mut self.recording_audio_probe_cancellation,
+            &mut self.recording_audio_discovery_in_flight,
+        );
         self.status = self
             .settings
             .locale
@@ -245,7 +251,13 @@ impl FlashShotApp {
                     .await;
                 if let Some(this) = this.upgrade() {
                     this.update(&mut cx, |this, cx| {
-                        if this.recording_support_check_generation != generation {
+                        if this.recording_support_check_generation != generation
+                            || !recording_probe_result_is_current(
+                                this.recording_support_probe_cancellation.as_ref(),
+                                &token,
+                                this.recording_support_check_in_flight,
+                            )
+                        {
                             return;
                         }
                         this.recording_support_probe_cancellation = None;
@@ -860,7 +872,13 @@ impl FlashShotApp {
                     .await;
                 if let Some(this) = this.upgrade() {
                     this.update(&mut cx, |this, cx| {
-                        this.finish_recording_audio_discovery(current, result, generation, cx)
+                        if recording_probe_result_is_current(
+                            this.recording_audio_probe_cancellation.as_ref(),
+                            &token,
+                            this.recording_audio_discovery_in_flight,
+                        ) {
+                            this.finish_recording_audio_discovery(current, result, generation, cx);
+                        }
                     });
                 }
             }
@@ -1595,6 +1613,26 @@ pub(super) fn recording_support_check_conflict_status(
     support_check_in_flight.then_some(locale.text(UiText::RecordingSupportCheckConflict))
 }
 
+// Revoke only the visible request. The RecordingExitGate continues owning
+// its background permit until the probe actually releases its resources.
+fn invalidate_recording_probe_ui(
+    source: &mut Option<crate::recording::ProbeCancellationSource>,
+    in_flight: &mut bool,
+) {
+    *source = None;
+    *in_flight = false;
+}
+
+// The same workflow generation may admit a new audio discovery after a
+// deferred Quit. A late callback must also prove exact request ownership.
+fn recording_probe_result_is_current(
+    source: Option<&crate::recording::ProbeCancellationSource>,
+    completed: &crate::recording::ProbeCancellation,
+    in_flight: bool,
+) -> bool {
+    in_flight && source.is_some_and(|source| source.token().same_request(completed))
+}
+
 /// Accepts a completed FFmpeg startup only while the original startup request is still current.
 ///
 /// If the user cancels the capture flow or starts a new workflow before FFmpeg answers, dropping
@@ -1662,5 +1700,69 @@ pub(super) fn recording_support_status(
             &[("version", &capabilities.version_label())],
         ),
         Err(error) => recording_start_failure_status(locale, error),
+    }
+}
+
+#[cfg(test)]
+mod probe_ui_recovery_tests {
+    use super::*;
+    use crate::recording::{ProbeCancellationSource, RecordingExitGate, RecordingProbeKind};
+
+    #[test]
+    fn b6b2_quit_revokes_probe_ui_but_retains_gate_ownership_until_cleanup() {
+        for kind in [RecordingProbeKind::Support, RecordingProbeKind::Audio] {
+            let gate = RecordingExitGate::default();
+            let mut source = Some(ProbeCancellationSource::default());
+            let token = source.as_ref().unwrap().token();
+            let permit = gate.begin_probe(kind, &token).unwrap();
+            let mut in_flight = true;
+            assert!(recording_probe_result_is_current(
+                source.as_ref(),
+                &token,
+                in_flight
+            ));
+
+            gate.begin_shutdown().unwrap();
+            invalidate_recording_probe_ui(&mut source, &mut in_flight);
+            assert!(!in_flight);
+            assert!(!recording_probe_result_is_current(
+                source.as_ref(),
+                &token,
+                in_flight
+            ));
+            assert_eq!(
+                gate.wait_for_shutdown(std::time::Duration::ZERO)
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::TimedOut
+            );
+            gate.reopen().unwrap();
+            assert!(
+                gate.begin_probe(kind, &ProbeCancellationSource::default().token())
+                    .is_err()
+            );
+            drop(permit);
+
+            source = Some(ProbeCancellationSource::default());
+            let next_token = source.as_ref().unwrap().token();
+            let next_permit = gate.begin_probe(kind, &next_token).unwrap();
+            in_flight = true;
+            assert!(!recording_probe_result_is_current(
+                source.as_ref(),
+                &token,
+                in_flight
+            ));
+            assert!(recording_probe_result_is_current(
+                source.as_ref(),
+                &next_token,
+                in_flight
+            ));
+            assert!(!recording_probe_result_is_current(
+                source.as_ref(),
+                &next_token,
+                false
+            ));
+            drop(next_permit);
+        }
     }
 }
