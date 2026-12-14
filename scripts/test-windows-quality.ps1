@@ -234,6 +234,8 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b2_cleanup_retry_accepts_only_absence_after_confirmed_resources'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording_quit_phase_tests::b6b2_quit_phase_requires_exact_state_flags'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::overlay_interaction_acceptance::tests::b6b2_parser_accepts_only_explicit_recording_quit_phases'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::overlay_interaction_acceptance::recording_controls::tests::b6b2_live_record_control_tracks_shifted_row_and_changed_label_width'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::overlay_interaction_acceptance::recording_controls::tests::b6b2_live_record_control_rejects_absent_ambiguous_and_malformed_targets'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.

@@ -55,6 +55,9 @@ mod project_save_ui;
 #[cfg(windows)]
 #[path = "overlay-interaction-acceptance/recognition_ui.rs"]
 mod recognition_ui;
+#[cfg(any(windows, test))]
+#[path = "overlay-interaction-acceptance/recording_controls.rs"]
+mod recording_controls;
 #[cfg(windows)]
 #[path = "overlay-interaction-acceptance/recording_ui.rs"]
 mod recording_ui;
@@ -904,50 +907,6 @@ struct SelectionTransformGesture {
     kind: SelectionTransformKind,
     start: PhysicalPoint,
     end: PhysicalPoint,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct RecordingControlPlan {
-    stop: PhysicalPoint,
-    pause_or_resume: PhysicalPoint,
-}
-
-/// Converts stable logical Record-page controls through the measured client-area DPI.
-fn recording_control_plan(
-    client_origin: PhysicalPoint,
-    client_width: u32,
-    client_height: u32,
-    scale: f32,
-    locale: Locale,
-) -> io::Result<RecordingControlPlan> {
-    if !scale.is_finite() || !(1.0..=4.0).contains(&scale) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "recording controller scale must be between 1.0 and 4.0",
-        ));
-    }
-    let logical_width = client_width as f32 / scale;
-    let logical_height = client_height as f32 / scale;
-    if logical_width < 640.0 || logical_height < 500.0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "recording controller did not retain the wide Record-page layout",
-        ));
-    }
-    let point = |x: f32, y: f32| PhysicalPoint {
-        x: client_origin.x + (x * scale).round() as i32,
-        y: client_origin.y + (y * scale).round() as i32,
-    };
-    let (record_x, pause_x) = match locale {
-        Locale::English => (386.0, 493.0),
-        Locale::SimplifiedChinese => (318.0, 402.0),
-    };
-    // The Record action row follows the folder controls in the current settings layout.
-    Ok(RecordingControlPlan {
-        stop: point(record_x, 468.0),
-        // Pause changes to the wider Resume label in place; this point stays inside both buttons.
-        pause_or_resume: point(pause_x, 468.0),
-    })
 }
 
 /// Validates an overlay client and returns its logical dimensions for deterministic input plans.
@@ -13429,23 +13388,78 @@ fn pin_coexist_interaction_plan_for_window(
 }
 
 #[cfg(windows)]
-/// Re-reads the client origin and DPI immediately before clicking Record-page controls.
-fn recording_control_plan_for_window(
+/// Measure current production button fills on the verified foreground
+/// controller immediately before each click. A label change can move the
+/// next button horizontally; never retain a previous action's coordinates.
+fn click_recording_control(
+    context: &WorkerContext,
     handle: *mut c_void,
-    locale: Locale,
-) -> io::Result<RecordingControlPlan> {
-    let window = owned_window(handle)?;
-    let client = client_bounds_for_window(handle)?;
-    recording_control_plan(
-        PhysicalPoint {
-            x: client.left,
-            y: client.top,
-        },
-        client.width(),
-        client.height(),
-        window.dpi as f32 / WINDOWS_BASE_DPI,
-        locale,
-    )
+    kind: recording_controls::ButtonKind,
+) -> io::Result<NativeWindow> {
+    use recording_controls::{ButtonImage, ButtonPalette};
+    let colors = flash_shot::theme::ThemeColors::for_mode(context.theme_mode);
+    let rgb = |color| {
+        let value = gpui::Rgba::from(color);
+        [
+            (value.r * 255.0).round() as u8,
+            (value.g * 255.0).round() as u8,
+            (value.b * 255.0).round() as u8,
+        ]
+    };
+    let palette = ButtonPalette {
+        primary: [rgb(colors.accent), rgb(colors.accent_hover)],
+        secondary: [rgb(colors.surface_elevated), rgb(colors.surface_hover)],
+    };
+    let deadline = Instant::now() + context.timeout;
+    loop {
+        let window = guard_foreground(handle)?;
+        let client = client_bounds_for_window(handle)?;
+        let desktop = virtual_desktop()?;
+        let bounds = PhysicalRect {
+            left: client.left.max(desktop.left),
+            top: client.top.max(desktop.top),
+            right: client.right.min(desktop.right),
+            bottom: client.bottom.min(desktop.bottom),
+        };
+        if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+            return Err(io::Error::other(
+                "Record page is not visible on the desktop",
+            ));
+        }
+        let frame = SystemCaptureBackend.capture(bounds)?;
+        frame.validate()?;
+        if frame.bounds != bounds
+            || frame.format != PixelFormat::Bgra8
+            || frame.width != bounds.width()
+            || frame.height != bounds.height()
+        {
+            return Err(io::Error::other("Record page capture geometry mismatch"));
+        }
+        let image = ButtonImage {
+            width: frame.width as usize,
+            height: frame.height as usize,
+            stride: frame.stride,
+            bgra: &frame.pixels,
+        };
+        match recording_controls::locate(
+            &image,
+            &palette,
+            window.dpi as f32 / WINDOWS_BASE_DPI,
+            kind,
+        ) {
+            Ok(button) => {
+                let (x, y) = button.center();
+                let point = PhysicalPoint {
+                    x: bounds.left + x as i32,
+                    y: bounds.top + y as i32,
+                };
+                println!("RECORD_CONTROL kind={kind:?} button={button:?} screen={point:?}");
+                return inject_mouse_click(handle, point);
+            }
+            Err(error) if Instant::now() >= deadline => return Err(error),
+            Err(_) => thread::sleep(Duration::from_millis(25)),
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -15043,8 +15057,8 @@ mod tests {
         interaction_plan, map_capture_point_to_screen, map_screen_point_to_capture,
         map_screen_selection_to_capture, more_menu_action_screen_point,
         narrow_edge_interaction_plan, normalize_axis, pin_close_button_point,
-        pin_coexist_interaction_plan, pin_coexist_selection_width, recording_control_plan,
-        recording_failed, recording_saved, rect_contains_rect, scroll_finish_button_screen_point,
+        pin_coexist_interaction_plan, pin_coexist_selection_width, recording_failed,
+        recording_saved, rect_contains_rect, scroll_finish_button_screen_point,
         scroll_menu_item_screen_point, scroll_roundtrip_cleanup_complete,
         scroll_roundtrip_interaction_plan, scroll_secondary_menu_height,
         scroll_secondary_menu_width, scroll_toolbar_dimensions, selection_aspect_ratio_preserved,
@@ -17176,51 +17190,6 @@ mod tests {
             }
         );
         assert_ne!(plan.more, PhysicalPoint::default());
-    }
-
-    #[test]
-    fn record_page_control_points_use_client_coordinates_and_dpi() {
-        let unscaled = recording_control_plan(
-            PhysicalPoint { x: 10, y: 20 },
-            980,
-            760,
-            1.0,
-            Locale::English,
-        )
-        .unwrap();
-        assert_eq!(unscaled.stop, PhysicalPoint { x: 396, y: 488 });
-        assert_eq!(unscaled.pause_or_resume, PhysicalPoint { x: 503, y: 488 });
-
-        let chinese = recording_control_plan(
-            PhysicalPoint { x: 10, y: 20 },
-            980,
-            760,
-            1.0,
-            Locale::SimplifiedChinese,
-        )
-        .unwrap();
-        assert_eq!(chinese.stop, PhysicalPoint { x: 328, y: 488 });
-        assert_eq!(chinese.pause_or_resume, PhysicalPoint { x: 412, y: 488 });
-
-        let plan = recording_control_plan(
-            PhysicalPoint { x: 100, y: 200 },
-            1470,
-            1140,
-            1.5,
-            Locale::English,
-        )
-        .unwrap();
-
-        assert_eq!(plan.stop, PhysicalPoint { x: 679, y: 902 });
-        assert_eq!(plan.pause_or_resume, PhysicalPoint { x: 840, y: 902 });
-        assert!(
-            recording_control_plan(PhysicalPoint::default(), 600, 480, 1.0, Locale::English,)
-                .is_err()
-        );
-        assert!(
-            recording_control_plan(PhysicalPoint::default(), 980, 760, 0.0, Locale::English,)
-                .is_err()
-        );
     }
 
     #[test]
