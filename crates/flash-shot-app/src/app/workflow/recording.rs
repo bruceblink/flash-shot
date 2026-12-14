@@ -91,6 +91,7 @@ impl FlashShotApp {
             return;
         };
         self.operation_generation = next_generation;
+        self.recording_start_probe_cancellation = None;
         self.recording_start_in_flight = false;
         self.recording_stopping = false;
         self.recording_paused = false;
@@ -146,6 +147,9 @@ impl FlashShotApp {
         self.recording_support_check_generation =
             self.recording_support_check_generation.wrapping_add(1);
         let generation = self.recording_support_check_generation;
+        let cancellation = crate::recording::ProbeCancellationSource::default();
+        let token = cancellation.token();
+        self.recording_support_probe_cancellation = Some(cancellation);
         self.recording_support_check_in_flight = true;
         self.status = locale
             .text(UiText::RecordingSupportCheckInProgress)
@@ -156,13 +160,14 @@ impl FlashShotApp {
             async move {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { discover() })
+                    .spawn(async move { discover_cancellable(&token) })
                     .await;
                 if let Some(this) = this.upgrade() {
                     this.update(&mut cx, |this, cx| {
                         if this.recording_support_check_generation != generation {
                             return;
                         }
+                        this.recording_support_probe_cancellation = None;
                         this.recording_support_check_in_flight = false;
                         this.status =
                             recording_support_status(this.settings.locale, result.as_ref());
@@ -174,7 +179,7 @@ impl FlashShotApp {
         .detach();
     }
 
-    /// Cancels the visible FFmpeg support probe while allowing its background process to finish.
+    /// Cancels the visible FFmpeg support probe and signals bounded child cleanup.
     /// Advancing the generation prevents stale success or failure text from replacing the cancel.
     pub(in crate::app) fn cancel_recording_support_check(&mut self, cx: &mut Context<Self>) {
         if !self.recording_support_check_in_flight {
@@ -182,6 +187,7 @@ impl FlashShotApp {
         }
         self.recording_support_check_generation =
             self.recording_support_check_generation.wrapping_add(1);
+        self.recording_support_probe_cancellation = None;
         self.recording_support_check_in_flight = false;
         self.status = self
             .settings
@@ -536,6 +542,9 @@ impl FlashShotApp {
         self.frame = None;
         self.preview = None;
         self.selection_drag.clear();
+        let cancellation = crate::recording::ProbeCancellationSource::default();
+        let token = cancellation.token();
+        self.recording_start_probe_cancellation = Some(cancellation);
         let generation = self.operation_generation;
         let audio = self.recording_audio.clone();
         let display = self.recording_display.clone();
@@ -570,6 +579,7 @@ impl FlashShotApp {
                             recording_directory,
                             recording_microphone_gain_db,
                             recording_system_audio_gain_db,
+                            &token,
                         )
                     })
                     .await;
@@ -590,6 +600,9 @@ impl FlashShotApp {
         display: RecordingDisplaySelection,
         cx: &mut Context<Self>,
     ) {
+        let cancellation = crate::recording::ProbeCancellationSource::default();
+        let token = cancellation.token();
+        self.recording_start_probe_cancellation = Some(cancellation);
         let generation = self.operation_generation;
         let recording_directory = self.settings.recording_directory.clone();
         let recording_microphone_gain_db = self.settings.recording_microphone_gain_db;
@@ -608,6 +621,7 @@ impl FlashShotApp {
                             recording_directory,
                             recording_microphone_gain_db,
                             recording_system_audio_gain_db,
+                            &token,
                         )
                     })
                     .await;
@@ -710,6 +724,9 @@ impl FlashShotApp {
         {
             return;
         }
+        let cancellation = crate::recording::ProbeCancellationSource::default();
+        let token = cancellation.token();
+        self.recording_audio_probe_cancellation = Some(cancellation);
         self.recording_audio_discovery_in_flight = true;
         self.status = self
             .settings
@@ -724,7 +741,7 @@ impl FlashShotApp {
             async move {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { discover_audio_sources() })
+                    .spawn(async move { discover_audio_sources_cancellable(&token) })
                     .await;
                 if let Some(this) = this.upgrade() {
                     this.update(&mut cx, |this, cx| {
@@ -752,6 +769,7 @@ impl FlashShotApp {
         ) {
             return;
         }
+        self.recording_audio_probe_cancellation = None;
         self.recording_audio_discovery_in_flight = false;
         match result {
             Ok(sources) => {
@@ -937,6 +955,7 @@ impl FlashShotApp {
                 self.reset_tray_recording_to_idle();
             }
         }
+        self.recording_start_probe_cancellation = None;
         self.recording_start_in_flight = false;
         cx.notify();
     }
@@ -1011,8 +1030,9 @@ pub(super) fn start_recording_target(
     recording_directory: Option<PathBuf>,
     recording_microphone_gain_db: i8,
     recording_system_audio_gain_db: i8,
+    cancellation: &crate::recording::ProbeCancellation,
 ) -> std::io::Result<crate::recording::RecordingControl> {
-    let capabilities = discover()?;
+    let capabilities = discover_cancellable(cancellation)?;
     let audio = match audio_selection {
         RecordingAudioSelection::Automatic => {
             RecordingAudioConfig::from_environment()?.source().cloned()
@@ -1029,6 +1049,7 @@ pub(super) fn start_recording_target(
         AudioSource::Microphone { .. } => recording_microphone_gain_db,
         AudioSource::SystemAudio { .. } => recording_system_audio_gain_db,
     });
+    cancellation.check()?;
     start_recording(
         capabilities,
         RecordingRequest {

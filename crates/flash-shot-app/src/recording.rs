@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::bounded_probe::{self, Limits, ProbeKind};
+pub(crate) use crate::bounded_probe::{ProbeCancellation, ProbeCancellationSource};
 use crate::domain::geometry::PhysicalRect;
 use crate::platform::process_group::ProcessGroup;
 use crate::platform::process_pause::set_paused;
@@ -42,6 +44,10 @@ const DSHOW_AUDIO_DEVICE_ARGUMENTS: &[&str] = &[
 /// Maximum time a recording process gets to finalize its container after receiving `q`.
 pub const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const FFMPEG_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const FFMPEG_PROBE_LIMITS: Limits = Limits {
+    stdout: 4 * 1024 * 1024,
+    stderr: 4 * 1024 * 1024,
+};
 const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 
 #[cfg(feature = "dev-tools")]
@@ -161,10 +167,20 @@ pub fn normalize_audio_gain_db(gain_db: i8) -> i8 {
 /// FFmpeg reports DirectShow devices on stderr and exits unsuccessfully after listing them,
 /// so this intentionally does not use the normal successful-probe path.
 pub fn discover_audio_sources() -> io::Result<Vec<AudioSource>> {
-    let capabilities = discover()?;
+    discover_audio_sources_cancellable(&ProbeCancellation::default())
+}
+
+pub(crate) fn discover_audio_sources_cancellable(
+    cancellation: &ProbeCancellation,
+) -> io::Result<Vec<AudioSource>> {
+    let capabilities = discover_cancellable(cancellation)?;
     let mut sources = Vec::new();
     if capabilities.supports_microphone_capture() {
-        let output = run_listing_probe(capabilities.executable(), DSHOW_AUDIO_DEVICE_ARGUMENTS)?;
+        let output = run_listing_probe(
+            capabilities.executable(),
+            DSHOW_AUDIO_DEVICE_ARGUMENTS,
+            cancellation,
+        )?;
         sources.extend(
             parse_dshow_audio_devices(&output)
                 .into_iter()
@@ -176,6 +192,7 @@ pub fn discover_audio_sources() -> io::Result<Vec<AudioSource>> {
             device: "default".to_owned(),
         });
     }
+    cancellation.check()?;
     Ok(sources)
 }
 
@@ -1351,10 +1368,17 @@ fn invalid_recording_transition(state: RecordingState, operation: &'static str) 
 
 /// Locates FFmpeg from an explicit environment override or the process PATH, then probes it.
 pub fn discover() -> io::Result<FfmpegCapabilities> {
+    discover_cancellable(&ProbeCancellation::default())
+}
+
+pub(crate) fn discover_cancellable(
+    cancellation: &ProbeCancellation,
+) -> io::Result<FfmpegCapabilities> {
     let executable = executable_from(env::var_os(FFMPEG_PATH_ENV));
-    let version_output = run_probe(&executable, VERSION_ARGUMENTS)?;
-    let format_output = run_probe(&executable, FORMAT_ARGUMENTS)?;
-    let device_output = run_probe(&executable, DEVICE_ARGUMENTS)?;
+    let version_output = run_probe(&executable, VERSION_ARGUMENTS, cancellation)?;
+    let format_output = run_probe(&executable, FORMAT_ARGUMENTS, cancellation)?;
+    let device_output = run_probe(&executable, DEVICE_ARGUMENTS, cancellation)?;
+    cancellation.check()?;
 
     let version = parse_version(&combined_output(&version_output)).ok_or_else(|| {
         io::Error::new(
@@ -1402,8 +1426,18 @@ fn audio_source_from_config(
     }
 }
 
-fn run_probe(executable: &OsStr, arguments: &[&str]) -> io::Result<Output> {
-    let output = run_probe_output(executable, arguments)?;
+fn run_probe(
+    executable: &OsStr,
+    arguments: &[&str],
+    cancellation: &ProbeCancellation,
+) -> io::Result<Output> {
+    require_probe_success(
+        run_probe_output(executable, arguments, cancellation)?,
+        arguments,
+    )
+}
+
+fn require_probe_success(output: Output, arguments: &[&str]) -> io::Result<Output> {
     if output.status.success() {
         return Ok(output);
     }
@@ -1418,20 +1452,29 @@ fn run_probe(executable: &OsStr, arguments: &[&str]) -> io::Result<Output> {
     )))
 }
 
-fn run_listing_probe(executable: &Path, arguments: &[&str]) -> io::Result<String> {
+fn run_listing_probe(
+    executable: &Path,
+    arguments: &[&str],
+    cancellation: &ProbeCancellation,
+) -> io::Result<String> {
+    // DirectShow may return nonzero after a successful read-only listing.
+    // Preserve the complete stdout/stderr; do not discard the listing.
     Ok(combined_output(&run_probe_output(
         executable.as_os_str(),
         arguments,
+        cancellation,
     )?))
 }
 
-fn run_probe_output(executable: &OsStr, arguments: &[&str]) -> io::Result<Output> {
-    let mut child = Command::new(executable)
-        .args(arguments)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
+fn run_probe_output(
+    executable: &OsStr,
+    arguments: &[&str],
+    cancellation: &ProbeCancellation,
+) -> io::Result<Output> {
+    let mut command = Command::new(executable);
+    command.args(arguments);
+    run_probe_command(&mut command, FFMPEG_PROBE_TIMEOUT, cancellation).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
             io::Error::new(
                 error.kind(),
                 format!(
@@ -1439,40 +1482,31 @@ fn run_probe_output(executable: &OsStr, arguments: &[&str]) -> io::Result<Output
                     executable.to_string_lossy()
                 ),
             )
-        })?;
-    wait_for_probe_child(&mut child, FFMPEG_PROBE_TIMEOUT)?;
-    child.wait_with_output()
+        } else {
+            error
+        }
+    })
 }
 
-/// Polls a read-only FFmpeg probe and kills it if discovery exceeds its time budget.
-fn wait_for_probe_child(child: &mut Child, timeout: Duration) -> io::Result<()> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return Ok(()),
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!(
-                        "FFmpeg probe exceeded {} ms and was terminated",
-                        timeout.as_millis()
-                    ),
-                ));
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        }
-    }
+fn run_probe_command(
+    command: &mut Command,
+    timeout: Duration,
+    cancellation: &ProbeCancellation,
+) -> io::Result<Output> {
+    bounded_probe::run_limited(
+        ProbeKind::Ffmpeg,
+        command,
+        timeout,
+        FFMPEG_PROBE_LIMITS,
+        cancellation,
+    )
 }
 
 fn combined_output(output: &Output) -> String {
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !text.is_empty() && !text.ends_with('\n') && !output.stderr.is_empty() {
+        text.push('\n');
+    }
     text.push_str(&String::from_utf8_lossy(&output.stderr));
     text
 }
@@ -1568,17 +1602,12 @@ mod tests {
         first_diagnostic_line, graceful_stop_input, last_diagnostic_line,
         parse_dshow_audio_devices, parse_input_formats, parse_version, publish_recording_output,
         read_bounded_diagnostics, recording_worker, staging_recording_output_path,
-        wait_for_probe_child,
     };
     use crate::domain::geometry::PhysicalRect;
-    use std::{
-        ffi::OsString,
-        io::Cursor,
-        path::PathBuf,
-        process::{Command, Stdio},
-        sync::Arc,
-        time::Duration,
-    };
+    use std::{ffi::OsString, io::Cursor, path::PathBuf, sync::Arc, time::Duration};
+
+    #[cfg(windows)]
+    use std::process::{Command, Stdio};
 
     const FORMATS: &str = "\
  File formats:\n\
@@ -1602,28 +1631,6 @@ mod tests {
     #[test]
     fn ffmpeg_probes_have_a_bounded_timeout() {
         assert_eq!(FFMPEG_PROBE_TIMEOUT, Duration::from_secs(10));
-    }
-
-    #[test]
-    fn stuck_ffmpeg_probes_are_terminated_at_the_deadline() {
-        let mut command = if cfg!(windows) {
-            let mut command = Command::new("cmd");
-            command.args(["/C", "ping -n 5 127.0.0.1 >NUL"]);
-            command
-        } else {
-            let mut command = Command::new("sh");
-            command.args(["-c", "sleep 2"]);
-            command
-        };
-        let mut child = command
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-
-        let error = wait_for_probe_child(&mut child, Duration::from_millis(100)).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-        assert!(child.try_wait().unwrap().is_some());
     }
 
     #[test]
@@ -2521,3 +2528,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "recording/probe_tests.rs"]
+mod probe_tests;
