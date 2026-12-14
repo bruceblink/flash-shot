@@ -15,6 +15,19 @@ pub(crate) const CHUNK_BYTES: usize = 16 * 1024;
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(2);
 pub(crate) const REAP_TIMEOUT: Duration = Duration::from_secs(2);
 
+// Keep the synthetic child substitution and observations exclusive to the
+// explicit dev tool, never normal product startup or ordinary tests.
+#[cfg(all(windows, feature = "dev-tools"))]
+pub(crate) fn native_probe_quit_phase() -> Option<String> {
+    if std::env::var("FLASH_SHOT_DEV_TOOL").as_deref() != Ok("overlay-interaction-acceptance") {
+        return None;
+    }
+    match std::env::var("FLASH_SHOT_B6B2_QUIT_CASE") {
+        Ok(phase) if matches!(phase.as_str(), "support" | "audio") => Some(phase),
+        _ => None,
+    }
+}
+
 /// Only the UI-owned source signals cancellation when dropped. Workers
 /// hold a read-only token and cannot cancel a different operation.
 #[derive(Debug, Default)]
@@ -36,6 +49,8 @@ impl Drop for ProbeCancellationSource {
 struct ProbeFlags {
     cancelled: AtomicBool,
     cleanup_unconfirmed: AtomicBool,
+    #[cfg(all(windows, feature = "dev-tools"))]
+    acceptance_child: std::sync::Mutex<Option<(u32, std::os::windows::io::OwnedHandle)>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -58,6 +73,34 @@ impl ProbeCancellation {
 
     pub(crate) fn cleanup_confirmed(&self) -> bool {
         !self.0.cleanup_unconfirmed.load(Ordering::Acquire)
+    }
+
+    // Only the explicit native acceptance fixture registers an observation
+    // handle. The handle refers to the exact owned child, not a reused PID.
+    #[cfg(all(windows, feature = "dev-tools"))]
+    fn observe_acceptance_child(&self, child: &Child) -> io::Result<()> {
+        use std::os::windows::io::AsHandle;
+        let handle = child.as_handle().try_clone_to_owned()?;
+        *self
+            .0
+            .acceptance_child
+            .lock()
+            .map_err(|_| io::Error::other("acceptance child observation lock poisoned"))? =
+            Some((child.id(), handle));
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "dev-tools"))]
+    pub(crate) fn acceptance_live_child_pid(&self) -> Option<u32> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{
+            Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject,
+        };
+        let observation = self.0.acceptance_child.lock().ok()?;
+        let (pid, handle) = observation.as_ref()?;
+        // SAFETY: the owned duplicate stays valid for this zero-time wait.
+        let running = unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } == WAIT_TIMEOUT;
+        running.then_some(*pid)
     }
 
     pub(crate) fn check(&self) -> io::Result<()> {
@@ -381,7 +424,23 @@ pub(crate) fn run_limited_with_read_check(
             cancellation.mark_cleanup_unconfirmed();
         }
     })?;
+    #[cfg(all(windows, feature = "dev-tools"))]
+    let acceptance_phase = match native_probe_quit_phase().as_deref() {
+        Some(phase @ ("support" | "audio"))
+            if matches!(kind, ProbeKind::Ffmpeg)
+                && command
+                    .get_args()
+                    .any(|arg| arg == "testsrc2=size=16x16:rate=1") =>
+        {
+            Some(phase.to_owned())
+        }
+        _ => None,
+    };
     let result = (|| {
+        #[cfg(all(windows, feature = "dev-tools"))]
+        if acceptance_phase.is_some() {
+            cancellation.observe_acceptance_child(&child)?;
+        }
         let stdout = child
             .stdout
             .take()
@@ -471,6 +530,18 @@ pub(crate) fn run_limited_with_read_check(
                 cancellation.mark_cleanup_unconfirmed();
                 cleanup_error(&error, &cleanup, kind)
             })?;
+            #[cfg(all(windows, feature = "dev-tools"))]
+            if let Some(phase) = acceptance_phase
+                && error.kind() == io::ErrorKind::Interrupted
+                && cancellation.cleanup_confirmed()
+            {
+                // stop() has already reaped the direct child and confirmed
+                // the owned Windows Job Object has zero active processes.
+                println!(
+                    "B6B2_PROBE_CANCELLED phase={phase} pid={} cleanup_confirmed=true",
+                    child.id()
+                );
+            }
             Err(error)
         }
     }

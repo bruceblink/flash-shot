@@ -595,6 +595,12 @@ impl Options {
                         "recording-quit-stopping" => {
                             CaptureScenarioOption::RecordingQuit(RecordingQuitPhase::Stopping)
                         }
+                        "recording-quit-support" => {
+                            CaptureScenarioOption::RecordingQuit(RecordingQuitPhase::Support)
+                        }
+                        "recording-quit-audio" => {
+                            CaptureScenarioOption::RecordingQuit(RecordingQuitPhase::Audio)
+                        }
                         "save-failure-retry" => CaptureScenarioOption::SaveFailureRetry,
                         "save-permission-retry" => CaptureScenarioOption::SavePermissionRetry,
                         "save-dialog-permission-retry" => {
@@ -605,7 +611,7 @@ impl Options {
                         "shortcut-actions" => CaptureScenarioOption::ShortcutActions,
                         _ => {
                             return Err(
-                                "capture scenario must be 'copy-only', 'copy-cancellation-race', 'clipboard-contention-retry', 'recording-failure-retry', 'recording-quit-active', 'recording-quit-paused', 'recording-quit-starting', 'recording-quit-stopping', 'narrow-edge', 'selection-boundary-matrix', 'pins-coexist', 'selection-transform', 'scroll-roundtrip', 'recognition', 'annotation-regression', 'tool-group', 'toolbar-drag', 'save-failure-retry', 'save-permission-retry', 'save-dialog-permission-retry', 'editable-project-save', 'smart-target', or 'shortcut-actions'"
+                                "capture scenario must be 'copy-only', 'copy-cancellation-race', 'clipboard-contention-retry', 'recording-failure-retry', 'recording-quit-active', 'recording-quit-paused', 'recording-quit-starting', 'recording-quit-stopping', 'recording-quit-support', 'recording-quit-audio', 'narrow-edge', 'selection-boundary-matrix', 'pins-coexist', 'selection-transform', 'scroll-roundtrip', 'recognition', 'annotation-regression', 'tool-group', 'toolbar-drag', 'save-failure-retry', 'save-permission-retry', 'save-dialog-permission-retry', 'editable-project-save', 'smart-target', or 'shortcut-actions'"
                     .to_owned(),
                             );
                         }
@@ -787,7 +793,7 @@ fn parse_theme(value: Option<OsString>) -> Result<ThemeMode, String> {
 }
 
 fn usage() -> String {
-    "usage: overlay-interaction-acceptance --allow-input [--allow-system-clipboard] [--copy-trigger <toolbar|enter>] [--capture-scenario <copy-only|copy-cancellation-race|clipboard-contention-retry|recording-failure-retry|recording-quit-active|recording-quit-paused|recording-quit-starting|recording-quit-stopping|narrow-edge|selection-boundary-matrix|pins-coexist|selection-transform|scroll-roundtrip|recognition|annotation-regression|tool-group|toolbar-drag|save-failure-retry|save-permission-retry|save-dialog-permission-retry|editable-project-save|smart-target|shortcut-actions> [--scroll-export <cancel|copy|save> [--allow-system-clipboard]] | --record-target <area|window>] [--output-dir <path>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
+    "usage: overlay-interaction-acceptance --allow-input [--allow-system-clipboard] [--copy-trigger <toolbar|enter>] [--capture-scenario <copy-only|copy-cancellation-race|clipboard-contention-retry|recording-failure-retry|recording-quit-active|recording-quit-paused|recording-quit-starting|recording-quit-stopping|recording-quit-support|recording-quit-audio|narrow-edge|selection-boundary-matrix|pins-coexist|selection-transform|scroll-roundtrip|recognition|annotation-regression|tool-group|toolbar-drag|save-failure-retry|save-permission-retry|save-dialog-permission-retry|editable-project-save|smart-target|shortcut-actions> [--scroll-export <cancel|copy|save> [--allow-system-clipboard]] | --record-target <area|window>] [--output-dir <path>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
 }
 
 /// Refuses before GPUI starts unless the caller explicitly authorizes global input injection.
@@ -2542,6 +2548,9 @@ struct RecordingStateReport {
     starting: bool,
     stopping: bool,
     paused: bool,
+    support_probe: bool,
+    audio_probe: bool,
+    probe_pid: Option<u32>,
     target: Option<String>,
     target_bounds: Option<PhysicalRect>,
     progress_frame: u64,
@@ -2557,6 +2566,9 @@ impl RecordingStateReport {
             starting: state.starting,
             stopping: state.stopping,
             paused: state.paused,
+            support_probe: state.support_probe,
+            audio_probe: state.audio_probe,
+            probe_pid: state.probe_pid,
             target: state.target,
             target_bounds: state.target_bounds,
             progress_frame: state.progress_frame,
@@ -15216,6 +15228,9 @@ mod tests {
             starting: false,
             stopping: false,
             paused: false,
+            support_probe: false,
+            audio_probe: false,
+            probe_pid: None,
             target: None,
             target_bounds: None,
             progress_frame: 0,
@@ -15896,6 +15911,14 @@ mod tests {
             (
                 "recording-quit-stopping",
                 flash_shot::RecordingQuitPhase::Stopping,
+            ),
+            (
+                "recording-quit-support",
+                flash_shot::RecordingQuitPhase::Support,
+            ),
+            (
+                "recording-quit-audio",
+                flash_shot::RecordingQuitPhase::Audio,
             ),
         ] {
             let options = Options::parse_from(arguments(&[

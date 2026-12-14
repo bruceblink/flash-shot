@@ -88,7 +88,7 @@ function Invoke-QuitEvidenceProcess {
     }
 }
 
-foreach ($phase in @('active','paused','starting','stopping')) {
+foreach ($phase in @('active','paused','starting','stopping','support','audio')) {
     $caseRoot = Join-Path $EvidenceRoot $phase
     $null = New-Item -ItemType Directory -Path $caseRoot
     $sessions = Join-Path $caseRoot 'sessions'
@@ -97,7 +97,8 @@ foreach ($phase in @('active','paused','starting','stopping')) {
         '--allow-input','--capture-scenario',"recording-quit-$phase",'--locale','en','--theme','dark',
         '--timeout-ms','30000','--output-dir',$sessions
     ) -OutputRoot $caseRoot -Name 'app' -TimeoutMs 120000 -Application
-    $outcome = if ($phase -eq 'starting') { 'no_worker' } else { 'published' }
+    $probePhase = $phase -in @('support','audio')
+    $outcome = if ($phase -eq 'starting' -or $probePhase) { 'no_worker' } else { 'published' }
     foreach ($marker in @("B6B2_APP_QUIT_CONFIRMED phase=$phase outcome=$outcome","B6B2_NATIVE_QUIT_RETURNED phase=$phase")) {
         if ([regex]::Matches($run.Stdout,"(?m)^$([regex]::Escape($marker))\r?$").Count -ne 1) {
             throw "Missing unique production Quit or natural return marker: $marker"
@@ -118,8 +119,33 @@ foreach ($phase in @('active','paused','starting','stopping')) {
         'paused' { $state.active -and -not $state.starting -and $state.paused -and -not $state.stopping }
         'starting' { -not $state.active -and $state.starting -and -not $state.paused -and -not $state.stopping }
         'stopping' { $state.active -and -not $state.starting -and -not $state.paused -and $state.stopping }
+        'support' { -not $state.active -and -not $state.starting -and -not $state.paused -and -not $state.stopping -and $state.support_probe -and -not $state.audio_probe -and $state.probe_pid -gt 0 }
+        'audio' { -not $state.active -and -not $state.starting -and -not $state.paused -and -not $state.stopping -and $state.audio_probe -and -not $state.support_probe -and $state.probe_pid -gt 0 }
     }
     if (-not $valid) { throw "$phase pre-Quit state did not match the requested phase." }
+    if (-not $probePhase -and ($state.support_probe -or $state.audio_probe -or $null -ne $state.probe_pid)) {
+        throw "$phase unexpectedly had an active probe."
+    }
+    if ($probePhase) {
+        $probePid = [uint32]$state.probe_pid
+        if ($probePid -in $before -or $probePid -eq $run.ProcessId) {
+            throw "$phase did not observe a new owned probe child."
+        }
+        $receipt = "B6B2_PROBE_CANCELLED phase=$phase pid=$probePid cleanup_confirmed=true"
+        $receiptPattern = "(?m)^$([regex]::Escape($receipt))\r?$"
+        if ([regex]::Matches($run.Stdout,$receiptPattern).Count -ne 1) {
+            throw "$phase missing verified cancellation and process-group cleanup receipt for PID $probePid."
+        }
+        $receiptIndex = $run.Stdout.IndexOf($receipt,[StringComparison]::Ordinal)
+        $quitIndex = $run.Stdout.IndexOf("B6B2_APP_QUIT_CONFIRMED phase=$phase outcome=no_worker",[StringComparison]::Ordinal)
+        if ($receiptIndex -lt 0 -or $quitIndex -lt 0 -or $receiptIndex -ge $quitIndex) {
+            throw "$phase did not confirm probe cleanup before approving Quit."
+        }
+        $liveChild = Get-Process -Id $probePid -ErrorAction SilentlyContinue
+        if ($null -ne $liveChild -and $liveChild.ProcessName -eq 'ffmpeg') {
+            throw "$phase observed probe PID $probePid still running after Quit."
+        }
+    }
     $recordings = Join-Path $reports[0].Directory.FullName 'recordings'
     $files = @()
     if (Test-Path -LiteralPath $recordings -PathType Container) {
@@ -131,9 +157,14 @@ foreach ($phase in @('active','paused','starting','stopping')) {
     $live = @(Get-Process -Name ffmpeg -ErrorAction SilentlyContinue |
         Where-Object { $_.SessionId -eq $sessionId -and $_.Id -notin $before })
     if ($live.Count -ne 0) { throw "$phase left new FFmpeg processes in the isolated session." }
-    if ($phase -eq 'starting') {
-        if ($files.Count -ne 0) { throw 'Cancelled startup unexpectedly created recording files.' }
-        'PASS: starting; no worker; no recording files; natural exit' | Set-Content -LiteralPath (Join-Path $caseRoot 'verified.txt')
+    if ($phase -eq 'starting' -or $probePhase) {
+        if ($files.Count -ne 0) { throw "$phase unexpectedly created recording files." }
+        if ($probePhase) {
+            @("PASS: $phase; owned live probe cancelled; verified cleanup before Quit; no recording files; natural exit",
+                "PROBE_PID=$probePid") | Set-Content -LiteralPath (Join-Path $caseRoot 'verified.txt')
+        } else {
+            'PASS: starting; no worker; no recording files; natural exit' | Set-Content -LiteralPath (Join-Path $caseRoot 'verified.txt')
+        }
         continue
     }
     if ($state.target -ne 'display' -or $state.progress_frame -lt 10 -or $state.progress_time_us -le 0) {
@@ -166,5 +197,5 @@ foreach ($phase in @('active','paused','starting','stopping')) {
         "DURATION=$($media.format.duration)","WIDTH=$($streams[0].width)","HEIGHT=$($streams[0].height)") |
         Set-Content -LiteralPath (Join-Path $caseRoot 'verified.txt')
 }
-'PASS: four native application recording quit phases, natural exit, and independent media verification' |
+'PASS: four recording and two live probe Quit phases, natural exit, resource cleanup, and independent media verification' |
     Set-Content -LiteralPath $status

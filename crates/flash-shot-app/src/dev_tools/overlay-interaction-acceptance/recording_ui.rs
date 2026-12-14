@@ -905,12 +905,33 @@ pub(super) fn execute_quit(
         controller,
         Some(&idle),
     )?;
-    click_recording_control(
-        context,
-        controller.handle,
-        recording_controls::ButtonKind::Primary,
-    )?;
-    let state = if phase == RecordingQuitPhase::Starting {
+    if phase.is_probe() {
+        // Trigger the actual product handler through the acceptance bridge;
+        // this does not claim a physical support/audio button click.
+        let (reply, received) = mpsc::sync_channel(1);
+        context
+            .interaction_commands
+            .send_blocking(OverlayInteractionAcceptanceCommand::BeginRecordingProbe {
+                phase,
+                reply,
+            })
+            .map_err(|_| io::Error::other("Begin probe command closed"))?;
+        received
+            .recv_timeout(context.timeout)
+            .map_err(|error| io::Error::other(format!("probe admission unavailable: {error}")))?
+            .map_err(io::Error::other)?;
+    } else {
+        click_recording_control(
+            context,
+            controller.handle,
+            recording_controls::ButtonKind::Primary,
+        )?;
+    }
+    let state = if phase.is_probe() {
+        wait_for_recording_state(context, "live owned probe before Quit", |state| {
+            phase.matches(state)
+        })?
+    } else if phase == RecordingQuitPhase::Starting {
         wait_for_recording_state(context, "starting recording before Quit", |state| {
             phase.matches(state)
         })?
