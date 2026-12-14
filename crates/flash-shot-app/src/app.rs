@@ -12,6 +12,22 @@ mod scroll_control;
 mod view;
 mod workflow;
 
+/// The current app entity is the single normal Quit coordinator. A startup
+/// failure with no entity may quit directly; it cannot own a recording.
+struct RecordingQuitTarget(gpui::WeakEntity<FlashShotApp>);
+impl gpui::Global for RecordingQuitTarget {}
+
+pub(crate) fn request_application_quit(cx: &mut gpui::App) {
+    let target = cx
+        .try_global::<RecordingQuitTarget>()
+        .and_then(|target| target.0.upgrade());
+    if let Some(app) = target {
+        app.update(cx, |app, cx| app.request_recording_quit(cx));
+    } else {
+        cx.quit();
+    }
+}
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
@@ -148,6 +164,7 @@ pub struct FlashShotApp {
     manual_scroll_finish_in_flight: bool,
     manual_scroll_auto_capture: Option<PendingAutoScroll>,
     recording_control: Option<crate::recording::RecordingControl>,
+    recording_exit_gate: crate::recording::RecordingExitGate,
     // Acceptance-only flag that renders live Record controls without starting an FFmpeg worker.
     recording_acceptance_active: bool,
     recording_progress: crate::recording::RecordingProgress,
@@ -739,6 +756,7 @@ impl FlashShotApp {
             async {}
         });
         let app = cx.entity().downgrade();
+        cx.set_global(RecordingQuitTarget(app.clone()));
         let window_closed = cx.on_window_closed(move |cx, window_id| {
             if let Some(app) = app.upgrade() {
                 app.update(cx, |app, cx| {
@@ -883,6 +901,7 @@ impl FlashShotApp {
             manual_scroll_finish_in_flight: false,
             manual_scroll_auto_capture: None,
             recording_control: None,
+            recording_exit_gate: crate::recording::RecordingExitGate::default(),
             recording_acceptance_active: false,
             recording_progress: Default::default(),
             recording_start_in_flight: false,
@@ -1389,7 +1408,7 @@ impl FlashShotApp {
                         }
                         crate::SettingsInteractionAcceptanceCommand::Quit(reply) => {
                             let _ = reply.send(());
-                            cx.quit();
+                            this.request_recording_quit(cx);
                         }
                     });
                 }
@@ -1456,7 +1475,7 @@ impl FlashShotApp {
                         }
                         crate::HistoryResourceAcceptanceCommand::Quit(reply) => {
                             let _ = reply.send(());
-                            cx.quit();
+                            this.request_recording_quit(cx);
                         }
                     });
                 }
@@ -1697,8 +1716,7 @@ impl FlashShotApp {
                             this.update(&mut cx, |this, cx| this.check_for_updates(cx));
                         }
                         TrayEvent::QuitRequested => {
-                            cx.update(|cx| cx.quit());
-                            break;
+                            this.update(&mut cx, |this, cx| this.request_recording_quit(cx));
                         }
                     }
                 }

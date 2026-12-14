@@ -300,6 +300,8 @@ pub enum UiText {
     RecordingSupportCheckInProgress,
     RecordingStoppingAlready,
     RecordingStopFailed,
+    RecordingQuitPreparing,
+    RecordingQuitBlocked,
     RecordingWaitDirectoryCheck,
     RecordingFinishScreenshotFirst,
     RecordingPreparingDisplay,
@@ -1044,6 +1046,10 @@ impl UiText {
             Self::RecordingSupportCheckInProgress => "Checking FFmpeg recording support...",
             Self::RecordingStoppingAlready => "Screen recording is already stopping...",
             Self::RecordingStopFailed => "Could not stop screen recording: {error}",
+            Self::RecordingQuitPreparing => "Finishing recording before exit...",
+            Self::RecordingQuitBlocked => {
+                "Exit deferred: {error}. Retry after recording cleanup completes."
+            }
             Self::RecordingWaitDirectoryCheck => "Wait for the recording folder check to finish",
             Self::RecordingFinishScreenshotFirst => {
                 "Finish or cancel the current screenshot before recording"
@@ -1916,6 +1922,8 @@ impl UiText {
             Self::RecordingSupportCheckInProgress => "正在检查 FFmpeg 录屏支持...",
             Self::RecordingStoppingAlready => "屏幕录制正在停止...",
             Self::RecordingStopFailed => "无法停止屏幕录制：{error}",
+            Self::RecordingQuitPreparing => "正在结束录屏后退出...",
+            Self::RecordingQuitBlocked => "暂缓退出：{error}。请在录屏清理完成后重试。",
             Self::RecordingWaitDirectoryCheck => "请等待录屏目录检查完成",
             Self::RecordingFinishScreenshotFirst => "请先完成或取消当前截图，再开始录屏",
             Self::RecordingPreparingDisplay => "正在检查 FFmpeg 并准备显示器录屏...",

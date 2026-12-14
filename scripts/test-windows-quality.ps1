@@ -204,6 +204,13 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b6a_conflicting_output_abandons_only_current_staging'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b6a_published_receipt_survives_full_event_queue'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::completion_tests::b6a_worker_stop_timeout_reports_abandonment_after_cleanup'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b1_quit_without_recording_seals_admission_and_is_idempotent'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b1_pending_start_is_not_mistaken_for_idle_and_cannot_launch_after_seal'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b1_timeout_reopen_does_not_admit_a_second_pending_start'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b1_quit_waits_for_registered_worker_and_publishes_before_success'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b1_stale_ui_control_drop_does_not_drop_exit_tracking'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b1_already_stopping_worker_can_be_waited_by_quit'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::exit_gate::tests::b6b1_cleanup_unconfirmed_is_not_permission_to_quit'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.
