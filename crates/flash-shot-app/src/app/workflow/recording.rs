@@ -4,6 +4,67 @@ use super::*;
 use crate::i18n::{Locale, UiText};
 
 impl FlashShotApp {
+    /// Coordinate ordinary application exit before GPUI's short quit hook.
+    /// Keep the event loop alive while the independently tracked recording
+    /// preparation and worker finish. A failed wait defers the exit.
+    pub(in crate::app) fn request_recording_quit(&mut self, cx: &mut Context<Self>) {
+        match self.recording_exit_gate.begin_shutdown() {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                self.report_recording_quit_blocked(&error, cx);
+                return;
+            }
+        }
+        // Invalidate any pending UI result, but keep its preparation permit
+        // tracked until the actual background task returns.
+        if self.recording_start_in_flight {
+            self.cancel_recording_start(cx);
+        }
+        self.recording_start_probe_cancellation = None;
+        self.recording_support_probe_cancellation = None;
+        self.recording_audio_probe_cancellation = None;
+        self.status = self
+            .settings
+            .locale
+            .text(UiText::RecordingQuitPreparing)
+            .to_owned();
+        cx.notify();
+        let gate = self.recording_exit_gate.clone();
+        cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let result = cx.background_executor().spawn(async move {
+                    gate.wait_for_shutdown(crate::recording::RECORDING_QUIT_WAIT)
+                }).await;
+                if let Some(this) = this.upgrade() {
+                    this.update(&mut cx, |this, cx| match result {
+                        Ok(completion) => {
+                            log::info!(target: "flash_shot::recording", "recording_quit_confirmed completion={completion:?}");
+                            cx.quit();
+                        }
+                        Err(error) => {
+                            if let Err(reopen) = this.recording_exit_gate.reopen() {
+                                log::error!(target: "flash_shot::recording", "recording_quit_gate_reopen_failed error={reopen}");
+                            }
+                            this.report_recording_quit_blocked(&error, cx);
+                        }
+                    });
+                }
+            }
+        }).detach();
+    }
+
+    fn report_recording_quit_blocked(&mut self, error: &std::io::Error, cx: &mut Context<Self>) {
+        log::error!(target: "flash_shot::recording", "recording_quit_deferred error={error}");
+        self.status = self.settings.locale.format_template(
+            UiText::RecordingQuitBlocked,
+            &[("error", &error.to_string())],
+        );
+        self.show_settings_window(cx);
+        cx.notify();
+    }
+
     /// Owns the display recording command lifecycle and keeps repeated stop/pause input harmless
     /// while FFmpeg finishes its graceful container shutdown.
     pub(in crate::app) fn toggle_display_recording(&mut self, cx: &mut Context<Self>) {
@@ -542,6 +603,16 @@ impl FlashShotApp {
         self.frame = None;
         self.preview = None;
         self.selection_drag.clear();
+        let permit = match self.recording_exit_gate.begin_start() {
+            Ok(permit) => permit,
+            Err(error) => {
+                self.recording_start_in_flight = false;
+                self.reset_tray_recording_to_idle();
+                self.status = recording_start_failure_status(self.settings.locale, &error);
+                cx.notify();
+                return;
+            }
+        };
         let cancellation = crate::recording::ProbeCancellationSource::default();
         let token = cancellation.token();
         self.recording_start_probe_cancellation = Some(cancellation);
@@ -579,7 +650,7 @@ impl FlashShotApp {
                             recording_directory,
                             recording_microphone_gain_db,
                             recording_system_audio_gain_db,
-                            &token,
+                            (permit, token),
                         )
                     })
                     .await;
@@ -600,6 +671,16 @@ impl FlashShotApp {
         display: RecordingDisplaySelection,
         cx: &mut Context<Self>,
     ) {
+        let permit = match self.recording_exit_gate.begin_start() {
+            Ok(permit) => permit,
+            Err(error) => {
+                self.recording_start_in_flight = false;
+                self.reset_tray_recording_to_idle();
+                self.status = recording_start_failure_status(self.settings.locale, &error);
+                cx.notify();
+                return;
+            }
+        };
         let cancellation = crate::recording::ProbeCancellationSource::default();
         let token = cancellation.token();
         self.recording_start_probe_cancellation = Some(cancellation);
@@ -621,7 +702,7 @@ impl FlashShotApp {
                             recording_directory,
                             recording_microphone_gain_db,
                             recording_system_audio_gain_db,
-                            &token,
+                            (permit, token),
                         )
                     })
                     .await;
@@ -1030,9 +1111,13 @@ pub(super) fn start_recording_target(
     recording_directory: Option<PathBuf>,
     recording_microphone_gain_db: i8,
     recording_system_audio_gain_db: i8,
-    cancellation: &crate::recording::ProbeCancellation,
+    preparation: (
+        crate::recording::RecordingStartPermit,
+        crate::recording::ProbeCancellation,
+    ),
 ) -> std::io::Result<crate::recording::RecordingControl> {
-    let capabilities = discover_cancellable(cancellation)?;
+    let (permit, cancellation) = preparation;
+    let capabilities = discover_cancellable(&cancellation)?;
     let audio = match audio_selection {
         RecordingAudioSelection::Automatic => {
             RecordingAudioConfig::from_environment()?.source().cloned()
@@ -1050,7 +1135,7 @@ pub(super) fn start_recording_target(
         AudioSource::SystemAudio { .. } => recording_system_audio_gain_db,
     });
     cancellation.check()?;
-    start_recording(
+    permit.start(
         capabilities,
         RecordingRequest {
             target,
@@ -1059,6 +1144,7 @@ pub(super) fn start_recording_target(
             frame_rate: 30,
             output,
         },
+        &cancellation,
     )
 }
 

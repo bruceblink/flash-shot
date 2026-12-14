@@ -1116,7 +1116,7 @@ fn run_native_application(
     let _guard = runtime.enter();
     gpui_platform::application().run(move |cx| {
         cx.set_menus(build_menus());
-        cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+        cx.on_action(|_: &Quit, cx: &mut App| app::request_application_quit(cx));
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("ctrl-q", Quit, None),

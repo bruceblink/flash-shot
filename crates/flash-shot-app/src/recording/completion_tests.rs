@@ -86,7 +86,7 @@ fn b6a_stop_wait_joins_worker_after_publication() {
         .wait_for_completion(Duration::from_millis(30))
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-    assert!(control.worker.is_some());
+    assert!(control.worker.lock().unwrap().is_some());
     assert!(!output.exists());
     let completion = control.stop_and_wait(Duration::from_secs(5)).unwrap();
     assert_eq!(
@@ -95,7 +95,7 @@ fn b6a_stop_wait_joins_worker_after_publication() {
             output: output.clone()
         }
     );
-    assert!(control.worker.is_none());
+    assert!(control.worker.lock().unwrap().is_none());
     assert_eq!(fs::read(&output).unwrap(), b"fixture-complete");
     assert!(!staging.exists());
     // An already completed worker is safe to stop/wait again.
@@ -122,7 +122,7 @@ fn b6a_paused_worker_resumes_before_graceful_stop() {
             output: output.clone()
         }
     );
-    assert!(control.worker.is_none());
+    assert!(control.worker.lock().unwrap().is_none());
     assert_eq!(fs::read(&output).unwrap(), b"paused-fixture-complete");
     assert!(!staging.exists());
 }

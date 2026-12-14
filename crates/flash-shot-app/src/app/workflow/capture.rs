@@ -843,6 +843,22 @@ impl FlashShotApp {
     }
 
     pub(in crate::app) fn shutdown(&mut self, _cx: &mut Context<Self>) {
+        // Ordinary menu/tray Quit already sealed and waited asynchronously.
+        // For a platform-triggered quit that bypassed the coordinator, make
+        // one bounded synchronous observation; GPUI cannot veto that exit.
+        // Do not depend on its 200 ms async quit-future budget.
+        self.recording_start_probe_cancellation = None;
+        match self.recording_exit_gate.begin_shutdown().and_then(|_| {
+            self.recording_exit_gate
+                .wait_for_shutdown(crate::recording::RECORDING_QUIT_WAIT)
+        }) {
+            Ok(completion) => {
+                log::info!(target: "flash_shot::recording", "shutdown_recording_confirmed completion={completion:?}")
+            }
+            Err(error) => {
+                log::error!(target: "flash_shot::recording", "shutdown_recording_unconfirmed error={error}")
+            }
+        }
         // A shutdown cannot undo a native clipboard write already in progress, but it can still
         // prevent a prepared selection from committing after the app begins closing.
         if let Some(copy) = self.selection_copy.take() {

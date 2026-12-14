@@ -94,7 +94,7 @@ use crate::{
     },
     recording::{
         AudioSource, RecordingAudioConfig, RecordingEvent, RecordingProgress, RecordingRequest,
-        RecordingTarget, discover_audio_sources_cancellable, discover_cancellable, start_recording,
+        RecordingTarget, discover_audio_sources_cancellable, discover_cancellable,
     },
     settings::UserSettings,
     update::{UpdateAvailability, UpdateConfig},

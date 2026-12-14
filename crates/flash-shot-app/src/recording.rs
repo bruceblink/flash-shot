@@ -23,6 +23,10 @@ use crate::domain::geometry::PhysicalRect;
 use crate::platform::process_group::ProcessGroup;
 use crate::platform::process_pause::set_paused;
 
+#[path = "recording/exit_gate.rs"]
+mod exit_gate;
+pub(crate) use exit_gate::{RECORDING_QUIT_WAIT, RecordingExitGate, RecordingStartPermit};
+
 const FFMPEG_PATH_ENV: &str = "FLASH_SHOT_FFMPEG";
 const MICROPHONE_DEVICE_ENV: &str = "FLASH_SHOT_RECORDING_MICROPHONE";
 const SYSTEM_AUDIO_DEVICE_ENV: &str = "FLASH_SHOT_RECORDING_SYSTEM_AUDIO";
@@ -402,7 +406,7 @@ pub struct RecordingControl {
     commands: Arc<RecordingCommands>,
     events: async_channel::Receiver<RecordingEvent>,
     target: RecordingTarget,
-    worker: Option<JoinHandle<()>>,
+    worker: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 impl RecordingControl {
@@ -418,32 +422,17 @@ impl RecordingControl {
         self.events.clone()
     }
 
-    /// Waits for a terminal result and the worker thread to finish within
-    /// the supplied budget. This does not consume UI events. A timeout
-    /// preserves the control and can be retried; it is not a cleanup receipt.
+    /// Shares only the worker-completion capability, not the UI receiver.
+    fn wait_handle(&self) -> RecordingWaitHandle {
+        RecordingWaitHandle {
+            commands: Arc::clone(&self.commands),
+            worker: Arc::clone(&self.worker),
+        }
+    }
+
+    /// Waits for the terminal result and actual thread exit, without consuming UI events.
     pub fn wait_for_completion(&mut self, timeout: Duration) -> io::Result<RecordingCompletion> {
-        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid recording completion deadline",
-            )
-        })?;
-        let completion = self.commands.wait_for_completion(timeout)?;
-        if let Some(worker) = self.worker.as_ref() {
-            while !worker.is_finished() {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(recording_completion_timeout());
-                }
-                thread::sleep(remaining.min(Duration::from_millis(2)));
-            }
-        }
-        if let Some(worker) = self.worker.take() {
-            worker
-                .join()
-                .map_err(|_| io::Error::other("recording worker panicked; cleanup not verified"))?;
-        }
-        Ok(completion)
+        self.wait_handle().wait_for_completion(timeout)
     }
 
     /// Idempotently requests ordinary graceful Stop and waits for its result.
@@ -456,6 +445,59 @@ impl RecordingControl {
     /// The immutable capture target accepted when this worker was started.
     pub const fn target(&self) -> &RecordingTarget {
         &self.target
+    }
+}
+
+/// The shutdown coordinator can retain this handle even after the UI drops
+/// a stale or completed RecordingControl. There is still only one join.
+#[derive(Clone)]
+struct RecordingWaitHandle {
+    commands: Arc<RecordingCommands>,
+    worker: Arc<Mutex<Option<JoinHandle<()>>>>,
+}
+
+impl RecordingWaitHandle {
+    fn request_stop(&self) {
+        self.commands.stop_requested.store(true, Ordering::Release);
+    }
+
+    fn wait_for_completion(&self, timeout: Duration) -> io::Result<RecordingCompletion> {
+        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid recording completion deadline",
+            )
+        })?;
+        let completion = self.commands.wait_for_completion(timeout)?;
+        loop {
+            {
+                let mut worker = self
+                    .worker
+                    .lock()
+                    .map_err(|_| io::Error::other("recording join lock poisoned"))?;
+                match worker.as_ref() {
+                    None => return Ok(completion),
+                    Some(handle) if handle.is_finished() => {
+                        // The thread has exited; join cannot wait for recording
+                        // work. Serialize join so another waiter cannot race it.
+                        worker
+                            .take()
+                            .expect("finished handle exists")
+                            .join()
+                            .map_err(|_| {
+                                io::Error::other("recording worker panicked; cleanup not verified")
+                            })?;
+                        return Ok(completion);
+                    }
+                    Some(_) => {}
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(recording_completion_timeout());
+            }
+            thread::sleep(remaining.min(Duration::from_millis(2)));
+        }
     }
 }
 
@@ -631,7 +673,7 @@ fn launch_recording_worker(
         commands,
         events: event_rx,
         target,
-        worker: Some(worker),
+        worker: Arc::new(Mutex::new(Some(worker))),
     })
 }
 
