@@ -6,9 +6,9 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::bounded_probe::{self, Limits, ProbeKind};
+use crate::bounded_probe::{self, Limits, PipeRead, ProbeKind, pipes};
 pub(crate) use crate::bounded_probe::{ProbeCancellation, ProbeCancellationSource};
 use crate::domain::geometry::PhysicalRect;
 use crate::platform::process_group::ProcessGroup;
@@ -53,6 +53,11 @@ const FFMPEG_PROBE_LIMITS: Limits = Limits {
     stderr: 4 * 1024 * 1024,
 };
 const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
+const MAX_PROGRESS_PENDING_BYTES: usize = 64 * 1024;
+const RECORDING_DRAIN_CHUNK: usize = 16 * 1024;
+const RECORDING_DRAIN_TURNS: usize = 16;
+const RECORDING_EOF_TIMEOUT: Duration = Duration::from_millis(500);
+const RECORDING_REAP_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cfg(feature = "dev-tools")]
 static RECORDING_START_FAILURE_ONCE_CONSUMED: AtomicBool = AtomicBool::new(false);
@@ -398,6 +403,7 @@ pub enum RecordingCompletion {
         message: String,
         staging: PathBuf,
         staging_removed: bool,
+        resources_released: bool,
     },
 }
 
@@ -624,6 +630,7 @@ impl Drop for RecordingWorkerLifecycle {
                     message: "recording worker ended before reporting verified cleanup".to_owned(),
                     staging: self.staging.clone(),
                     staging_removed: false,
+                    resources_released: false,
                 });
         }
     }
@@ -737,20 +744,34 @@ fn record_to_completion(
             "acceptance-injected recording startup failure".to_owned(),
         );
     }
-    let process = match RecordingProcess::start(command) {
+    // The cleanup receipt survives all startup/worker Drop paths. Never
+    // publish or remove staging while owned process resources are unconfirmed.
+    let resources = Arc::new(AtomicBool::new(true));
+    let process = match RecordingProcess::start_tracked(command, Arc::clone(&resources)) {
         Ok(process) => process,
-        Err(error) => return abandon_recording(staging_output, error.to_string()),
+        Err(error) => {
+            return abandon_after_resources(staging_output, error.to_string(), &resources);
+        }
     };
     if events.try_send(RecordingEvent::Started).is_err() {
         drop(process);
-        return abandon_recording(
+        return abandon_after_resources(
             staging_output,
             "recording start event could not be delivered".to_owned(),
+            &resources,
         );
     }
-    // run_recording_process owns the child and its reader threads. It drops
-    // them before returning, so cleanup/publication precedes the receipt.
-    match run_recording_process(process, commands, events, stop_timeout) {
+    let outcome = run_recording_process(process, commands, events, stop_timeout);
+    if !resources.load(Ordering::Acquire) {
+        let message = match outcome {
+            RecordingWorkerOutcome::Completed => {
+                "recording completed but owned resources are unconfirmed".to_owned()
+            }
+            RecordingWorkerOutcome::Failed(message) => message,
+        };
+        return abandon_after_resources(staging_output, message, &resources);
+    }
+    match outcome {
         RecordingWorkerOutcome::Completed => {
             match publish_recording_output(staging_output, &output) {
                 Ok(()) => RecordingCompletion::Published { output },
@@ -771,9 +792,8 @@ fn consume_recording_start_failure_injection() -> bool {
         && !RECORDING_START_FAILURE_ONCE_CONSUMED.swap(true, Ordering::AcqRel)
 }
 
-/// Runs one already-started process and returns only after its child and reader threads are owned
-/// by this scope. Returning the outcome lets the caller clean a failed staging file after this
-/// function drops the process and releases Windows file handles.
+/// The worker owns both pipes and the child. Drop performs bounded cleanup;
+/// the caller checks the separate resource receipt before touching staging.
 fn run_recording_process(
     mut process: RecordingProcess,
     commands: Arc<RecordingCommands>,
@@ -897,6 +917,23 @@ fn cleanup_partial_recording_output(staging: &Path) -> io::Result<()> {
     }
 }
 
+/// Preserve the staging path if the child/owned group is not confirmed gone.
+fn abandon_after_resources(
+    staging: &Path,
+    message: String,
+    resources: &AtomicBool,
+) -> RecordingCompletion {
+    if resources.load(Ordering::Acquire) {
+        return abandon_recording(staging, message);
+    }
+    RecordingCompletion::Abandoned {
+        message: format!("{message}; recording process cleanup unconfirmed; staging retained"),
+        staging: staging.to_owned(),
+        staging_removed: false,
+        resources_released: false,
+    }
+}
+
 /// Cleans only the current staging file and retains the cleanup result.
 fn abandon_recording(staging: &Path, message: String) -> RecordingCompletion {
     let (message, staging_removed) = match cleanup_partial_recording_output(staging) {
@@ -914,6 +951,7 @@ fn abandon_recording(staging: &Path, message: String) -> RecordingCompletion {
         message,
         staging: staging.to_owned(),
         staging_removed,
+        resources_released: true,
     }
 }
 
@@ -995,30 +1033,66 @@ impl ProgressParser {
     }
 }
 
-/// Owns a single FFmpeg child process and guarantees cleanup when the owner is dropped.
+/// Owns a single FFmpeg child and both output pipes on the recording worker.
+/// There are no detached reader threads, nor a join that waits on inherited
+/// pipe handles after the direct child exits.
 pub struct RecordingProcess {
     child: Option<Child>,
     process_group: ProcessGroup,
     stdin: Option<ChildStdin>,
-    progress: Arc<Mutex<RecordingProgress>>,
-    stdout_reader: Option<JoinHandle<io::Result<RecordingProgress>>>,
-    stderr_reader: Option<JoinHandle<io::Result<Vec<u8>>>>,
+    stdout: Option<ChildStdout>,
+    stderr: Option<ChildStderr>,
+    parser: ProgressParser,
+    progress: RecordingProgress,
+    diagnostics: Vec<u8>,
+    resources: Arc<AtomicBool>,
+    released: bool,
+}
+
+/// Bound polling after requesting termination, and confirm the owned Job
+/// Object has no active processes. On non-Windows the existing platform
+/// stub tracks only the direct child (device-free tests).
+fn terminate_recording_child(child: &mut Option<Child>, group: &ProcessGroup) -> io::Result<()> {
+    let deadline = Instant::now() + RECORDING_REAP_TIMEOUT;
+    let _ = group.terminate();
+    if let Some(process) = child.as_mut() {
+        let _ = process.kill();
+        loop {
+            if process.try_wait()?.is_some() {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "recording child reap deadline exceeded",
+                ));
+            }
+            thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
+        child.take();
+    }
+    group.wait_for_empty(deadline.saturating_duration_since(Instant::now()))
+}
+
+fn note_unconfirmed_cleanup(resources: &AtomicBool, error: &io::Error) {
+    resources.store(false, Ordering::Release);
+    log::error!(target: "flash_shot::recording", "recording_resource_cleanup_unconfirmed error={error}");
 }
 
 /// Owns the child and Job Object while startup is still fallible.
-///
-/// Any setup error before the recording process is fully constructed drops this guard, which
-/// terminates and reaps the child instead of leaving an untracked FFmpeg process behind.
 struct StartupChildCleanup {
     child: Option<Child>,
     process_group: Option<ProcessGroup>,
+    resources: Arc<AtomicBool>,
 }
 
 impl StartupChildCleanup {
-    fn new(child: Child, process_group: ProcessGroup) -> Self {
+    fn new(child: Child, process_group: ProcessGroup, resources: Arc<AtomicBool>) -> Self {
         Self {
             child: Some(child),
             process_group: Some(process_group),
+            resources,
         }
     }
 
@@ -1033,14 +1107,12 @@ impl StartupChildCleanup {
         process_group.assign(child)
     }
 
-    /// Returns the child for taking its three pipes while this guard remains armed.
     fn child_mut(&mut self) -> &mut Child {
         self.child
             .as_mut()
             .expect("startup cleanup guard must own its child")
     }
 
-    /// Disarms cleanup only after all startup-owned resources have been transferred successfully.
     fn into_parts(mut self) -> (Child, ProcessGroup) {
         (
             self.child
@@ -1051,32 +1123,32 @@ impl StartupChildCleanup {
                 .expect("startup cleanup guard must own its Job Object"),
         )
     }
-
-    /// Terminates and reaps the child before an early startup error is returned.
-    fn terminate_and_reap(&mut self) {
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        if let Some(process_group) = self.process_group.as_ref() {
-            let _ = process_group.terminate();
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    }
 }
 
 impl Drop for StartupChildCleanup {
     fn drop(&mut self) {
-        self.terminate_and_reap();
+        if self.child.is_some()
+            && let Some(group) = self.process_group.as_ref()
+            && let Err(error) = terminate_recording_child(&mut self.child, group)
+        {
+            note_unconfirmed_cleanup(&self.resources, &error);
+        }
     }
 }
 
 impl RecordingProcess {
-    /// Starts FFmpeg with piped control input and continuously drained stderr.
+    /// Starts FFmpeg with exclusively owned, pollable output pipes.
     pub fn start(command: FfmpegCommand) -> io::Result<Self> {
+        Self::start_tracked(command, Arc::new(AtomicBool::new(true)))
+    }
+
+    fn start_tracked(command: FfmpegCommand, resources: Arc<AtomicBool>) -> io::Result<Self> {
+        Self::start_command(command.into_command(), resources)
+    }
+
+    fn start_command(mut command: Command, resources: Arc<AtomicBool>) -> io::Result<Self> {
         let process_group = ProcessGroup::create()?;
         let child = command
-            .into_command()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1084,7 +1156,7 @@ impl RecordingProcess {
             .map_err(|error| {
                 io::Error::new(error.kind(), format!("could not start FFmpeg: {error}"))
             })?;
-        let mut startup = StartupChildCleanup::new(child, process_group);
+        let mut startup = StartupChildCleanup::new(child, process_group, Arc::clone(&resources));
         startup.assign()?;
         let stdin = startup.child_mut().stdin.take().ok_or_else(|| {
             io::Error::other("FFmpeg control input pipe was not available after startup")
@@ -1095,55 +1167,77 @@ impl RecordingProcess {
         let stderr = startup.child_mut().stderr.take().ok_or_else(|| {
             io::Error::other("FFmpeg diagnostic pipe was not available after startup")
         })?;
-        let progress = Arc::new(Mutex::new(RecordingProgress::default()));
-        let progress_target = Arc::clone(&progress);
-        let stdout_reader = match thread::Builder::new()
-            .name("flash-shot-recording-progress".to_owned())
-            .spawn(move || read_progress(stdout, progress_target))
-        {
-            Ok(reader) => reader,
-            Err(error) => {
-                startup.terminate_and_reap();
-                return Err(io::Error::new(
-                    error.kind(),
-                    format!("could not start FFmpeg progress reader: {error}"),
-                ));
-            }
-        };
-        let stderr_reader = match thread::Builder::new()
-            .name("flash-shot-recording-diagnostics".to_owned())
-            .spawn(move || read_bounded_diagnostics(stderr))
-        {
-            Ok(reader) => reader,
-            Err(error) => {
-                startup.terminate_and_reap();
-                let _ = stdout_reader.join();
-                return Err(io::Error::new(
-                    error.kind(),
-                    format!("could not start FFmpeg diagnostic reader: {error}"),
-                ));
-            }
-        };
+        pipes::prepare(&stdout)?;
+        pipes::prepare(&stderr)?;
         let (child, process_group) = startup.into_parts();
         Ok(Self {
             child: Some(child),
             process_group,
             stdin: Some(stdin),
-            progress,
-            stdout_reader: Some(stdout_reader),
-            stderr_reader: Some(stderr_reader),
+            stdout: Some(stdout),
+            stderr: Some(stderr),
+            parser: ProgressParser::default(),
+            progress: RecordingProgress::default(),
+            diagnostics: Vec::new(),
+            resources,
+            released: false,
         })
     }
 
-    /// Returns the latest parsed FFmpeg `-progress` snapshot without blocking on process output.
-    pub fn progress(&self) -> io::Result<RecordingProgress> {
-        self.progress
-            .lock()
-            .map(|progress| *progress)
-            .map_err(|_| io::Error::other("FFmpeg progress state lock poisoned"))
+    /// One fair, bounded drain batch. A continuously productive stream
+    /// cannot prevent the worker from checking process/control state.
+    fn drain_batch(&mut self) -> io::Result<()> {
+        let mut buffer = [0_u8; RECORDING_DRAIN_CHUNK];
+        for _ in 0..RECORDING_DRAIN_TURNS {
+            let mut progressed = false;
+            if let Some(stdout) = self.stdout.as_mut() {
+                match pipes::read(stdout, &mut buffer)? {
+                    PipeRead::Pending => {}
+                    PipeRead::Closed => {
+                        self.stdout.take();
+                        self.parser.finish();
+                        self.progress = self.parser.progress();
+                        progressed = true;
+                    }
+                    PipeRead::Bytes(n) => {
+                        if let Some(snapshot) = self.parser.push(&buffer[..n]) {
+                            self.progress = snapshot;
+                        }
+                        if self.parser.pending.len() > MAX_PROGRESS_PENDING_BYTES {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "FFmpeg progress line exceeded retention limit",
+                            ));
+                        }
+                        progressed = true;
+                    }
+                }
+            }
+            if let Some(stderr) = self.stderr.as_mut() {
+                match pipes::read(stderr, &mut buffer)? {
+                    PipeRead::Pending => {}
+                    PipeRead::Closed => {
+                        self.stderr.take();
+                        progressed = true;
+                    }
+                    PipeRead::Bytes(n) => {
+                        retain_diagnostics(&mut self.diagnostics, &buffer[..n]);
+                        progressed = true;
+                    }
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+        Ok(())
     }
 
-    /// Suspends or resumes all FFmpeg threads through the platform process boundary.
+    /// Return the last completed progress snapshot from this worker's drain.
+    pub fn progress(&self) -> io::Result<RecordingProgress> {
+        Ok(self.progress)
+    }
+
     pub fn set_paused(&self, paused: bool) -> io::Result<()> {
         let child = self
             .child
@@ -1152,24 +1246,23 @@ impl RecordingProcess {
         set_paused(child.id(), paused)
     }
 
-    /// Waits for natural completion and returns the bounded FFmpeg diagnostic output.
+    /// Natural recording duration is caller-controlled. Always drain both
+    /// streams while waiting; final EOF observation is independently bounded.
     pub fn wait_for_exit(&mut self) -> io::Result<RecordingExit> {
-        let status = self
-            .child
-            .take()
-            .ok_or_else(|| io::Error::other("recording process has already been reaped"))?
-            .wait()?;
-        self.stdin.take();
-        self.complete(status)
+        loop {
+            if let Some(exit) = self.try_wait_for_exit()? {
+                return Ok(exit);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
-    /// Non-blockingly observes a naturally exited recording process.
     pub fn try_wait_for_exit(&mut self) -> io::Result<Option<RecordingExit>> {
-        let Some(child) = self.child.as_mut() else {
-            return Err(io::Error::other(
-                "recording process has already been reaped",
-            ));
-        };
+        self.drain_batch()?;
+        let child = self
+            .child
+            .as_mut()
+            .ok_or_else(|| io::Error::other("recording process has already been reaped"))?;
         let Some(status) = child.try_wait()? else {
             return Ok(None);
         };
@@ -1178,132 +1271,108 @@ impl RecordingProcess {
         self.complete(status).map(Some)
     }
 
-    /// Requests a container-safe FFmpeg stop, then kills only after the timeout expires.
+    /// Request graceful FFmpeg finalization. A timeout does not masquerade
+    /// as a clean exit: perform bounded forced cleanup and retain its result.
     pub fn stop_gracefully(&mut self, timeout: Duration) -> io::Result<RecordingExit> {
+        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid recording stop deadline",
+            )
+        })?;
         let stdin = self
             .stdin
             .take()
             .ok_or_else(|| io::Error::other("recording process control input is unavailable"))?;
         write_graceful_stop(stdin)?;
-        let deadline = Instant::now() + timeout;
         loop {
-            let child = self
-                .child
-                .as_mut()
-                .ok_or_else(|| io::Error::other("recording process has already been reaped"))?;
-            if let Some(status) = child.try_wait()? {
-                self.child.take();
-                return self.complete(status);
+            if let Some(exit) = self.try_wait_for_exit()? {
+                return Ok(exit);
             }
-            if Instant::now() >= deadline {
-                let mut child = self.child.take().expect("checked above");
-                let _ = self.process_group.terminate();
-                let _ = child.kill();
-                let _ = child.wait();
-                self.join_progress()?;
-                let diagnostic = self.join_diagnostics()?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                self.force_cleanup()?;
+                let diagnostic = String::from_utf8_lossy(&self.diagnostics);
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!(
                         "FFmpeg did not stop within {} ms and was terminated{}",
                         timeout.as_millis(),
-                        diagnostic_suffix(&diagnostic),
+                        diagnostic_suffix(&diagnostic)
                     ),
                 ));
             }
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(remaining.min(Duration::from_millis(10)));
         }
     }
 
     fn complete(&mut self, status: ExitStatus) -> io::Result<RecordingExit> {
-        self.join_progress()?;
-        let diagnostic = self.join_diagnostics()?;
-        let exit = RecordingExit {
-            success: status.success(),
-            diagnostic,
-        };
-        if exit.success {
-            Ok(exit)
+        // Reaping the direct child does not prove the pipe writers or owned
+        // descendants are gone. Never wait unboundedly for their EOF.
+        let deadline = Instant::now() + RECORDING_EOF_TIMEOUT;
+        while self.stdout.is_some() || self.stderr.is_some() {
+            self.drain_batch()?;
+            if self.stdout.is_none() && self.stderr.is_none() {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                self.force_cleanup()?;
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "FFmpeg exited but output pipes did not reach EOF; recording abandoned",
+                ));
+            }
+            thread::sleep(remaining.min(Duration::from_millis(2)));
+        }
+        if let Err(error) = self
+            .process_group
+            .wait_for_empty(deadline.saturating_duration_since(Instant::now()))
+        {
+            self.force_cleanup()?;
+            return Err(io::Error::other(format!(
+                "FFmpeg exited but its owned process group was not empty: {error}"
+            )));
+        }
+        self.released = true;
+        let diagnostic = String::from_utf8_lossy(&self.diagnostics).trim().to_owned();
+        if status.success() {
+            Ok(RecordingExit {
+                success: true,
+                diagnostic,
+            })
         } else {
             Err(io::Error::other(format!(
                 "FFmpeg exited with {status}{}",
-                diagnostic_suffix(&exit.diagnostic),
+                diagnostic_suffix(&diagnostic)
             )))
         }
     }
 
-    fn join_progress(&mut self) -> io::Result<()> {
-        let Some(reader) = self.stdout_reader.take() else {
+    fn force_cleanup(&mut self) -> io::Result<()> {
+        self.stdin.take();
+        self.stdout.take();
+        self.stderr.take();
+        if self.released {
             return Ok(());
-        };
-        let progress = reader
-            .join()
-            .map_err(|_| io::Error::other("FFmpeg progress reader panicked"))??;
-        let mut current = self
-            .progress
-            .lock()
-            .map_err(|_| io::Error::other("FFmpeg progress state lock poisoned"))?;
-        *current = progress;
-        Ok(())
-    }
-
-    fn join_diagnostics(&mut self) -> io::Result<String> {
-        let Some(reader) = self.stderr_reader.take() else {
-            return Ok(String::new());
-        };
-        let bytes = reader
-            .join()
-            .map_err(|_| io::Error::other("FFmpeg diagnostic reader panicked"))??;
-        Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+        }
+        // One bounded attempt, even if the caller later drops this process.
+        // A failed receipt stays unconfirmed; do not add another hidden wait.
+        self.released = true;
+        match terminate_recording_child(&mut self.child, &self.process_group) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                note_unconfirmed_cleanup(&self.resources, &error);
+                Err(error)
+            }
+        }
     }
 }
 
 impl Drop for RecordingProcess {
     fn drop(&mut self) {
-        self.stdin.take();
-        if let Some(mut child) = self.child.take() {
-            let _ = self.process_group.terminate();
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if let Some(reader) = self.stderr_reader.take() {
-            let _ = reader.join();
-        }
-        if let Some(reader) = self.stdout_reader.take() {
-            let _ = reader.join();
-        }
+        let _ = self.force_cleanup();
     }
-}
-
-fn read_progress(
-    mut stdout: impl Read,
-    progress: Arc<Mutex<RecordingProgress>>,
-) -> io::Result<RecordingProgress> {
-    let mut parser = ProgressParser::default();
-    let mut buffer = [0_u8; 4096];
-    loop {
-        let read = stdout.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        if let Some(snapshot) = parser.push(&buffer[..read]) {
-            update_progress(&progress, snapshot)?;
-        }
-    }
-    if let Some(snapshot) = parser.finish() {
-        update_progress(&progress, snapshot)?;
-    }
-    Ok(parser.progress())
-}
-
-fn update_progress(
-    target: &Mutex<RecordingProgress>,
-    progress: RecordingProgress,
-) -> io::Result<()> {
-    *target
-        .lock()
-        .map_err(|_| io::Error::other("FFmpeg progress state lock poisoned"))? = progress;
-    Ok(())
 }
 
 fn write_graceful_stop(mut stdin: ChildStdin) -> io::Result<()> {
@@ -1311,7 +1380,24 @@ fn write_graceful_stop(mut stdin: ChildStdin) -> io::Result<()> {
     stdin.flush()
 }
 
-fn read_bounded_diagnostics(mut stderr: impl Read) -> io::Result<Vec<u8>> {
+fn retain_diagnostics(retained: &mut Vec<u8>, bytes: &[u8]) {
+    if bytes.len() >= MAX_DIAGNOSTIC_BYTES {
+        retained.clear();
+        retained.extend_from_slice(&bytes[bytes.len() - MAX_DIAGNOSTIC_BYTES..]);
+        return;
+    }
+    let overflow = retained
+        .len()
+        .saturating_add(bytes.len())
+        .saturating_sub(MAX_DIAGNOSTIC_BYTES);
+    if overflow > 0 {
+        retained.drain(..overflow);
+    }
+    retained.extend_from_slice(bytes);
+}
+
+#[cfg(test)]
+fn read_bounded_diagnostics(mut stderr: impl std::io::Read) -> io::Result<Vec<u8>> {
     let mut retained = Vec::new();
     let mut buffer = [0_u8; 4096];
     loop {
@@ -1319,21 +1405,7 @@ fn read_bounded_diagnostics(mut stderr: impl Read) -> io::Result<Vec<u8>> {
         if read == 0 {
             break;
         }
-        // Retain the latest stderr bytes because FFmpeg writes the actionable failure after
-        // startup banners. Keeping only the prefix can hide the real reason a recording stopped.
-        if read >= MAX_DIAGNOSTIC_BYTES {
-            retained.clear();
-            retained.extend_from_slice(&buffer[read - MAX_DIAGNOSTIC_BYTES..read]);
-            continue;
-        }
-        let overflow = retained
-            .len()
-            .saturating_add(read)
-            .saturating_sub(MAX_DIAGNOSTIC_BYTES);
-        if overflow > 0 {
-            retained.drain(..overflow);
-        }
-        retained.extend_from_slice(&buffer[..read]);
+        retain_diagnostics(&mut retained, &buffer[..read]);
     }
     Ok(retained)
 }
@@ -2595,8 +2667,8 @@ mod tests {
         assert!(error.to_string().contains("was terminated"));
         assert!(process.child.is_none());
         assert!(process.stdin.is_none());
-        assert!(process.stdout_reader.is_none());
-        assert!(process.stderr_reader.is_none());
+        assert!(process.stdout.is_none());
+        assert!(process.stderr.is_none());
         assert!(process.try_wait_for_exit().is_err());
     }
 
@@ -2620,7 +2692,11 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let startup = StartupChildCleanup::new(child, process_group);
+        let startup = StartupChildCleanup::new(
+            child,
+            process_group,
+            Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        );
         startup.assign().unwrap();
 
         drop(startup);
@@ -2742,3 +2818,7 @@ mod probe_tests;
 #[cfg(test)]
 #[path = "recording/completion_tests.rs"]
 mod completion_tests;
+
+#[cfg(test)]
+#[path = "recording/cleanup_tests.rs"]
+mod cleanup_tests;

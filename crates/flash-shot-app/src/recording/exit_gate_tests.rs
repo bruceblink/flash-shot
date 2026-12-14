@@ -210,8 +210,43 @@ fn b6b1_cleanup_unconfirmed_is_not_permission_to_quit() {
         message: "cleanup failed".into(),
         staging: staging.clone(),
         staging_removed: false,
+        resources_released: true,
     })
     .unwrap_err();
     assert!(error.to_string().contains("cleanup unconfirmed"));
     assert!(staging.is_dir());
+}
+
+#[test]
+fn b6b2_cleanup_retry_accepts_only_absence_after_confirmed_resources() {
+    let dir = FixtureDir::new();
+    let staging = dir.path(".retained.part.mp4");
+    fs::write(&staging, b"partial").unwrap();
+    let receipt = RecordingCompletion::Abandoned {
+        message: "initial removal failed".into(),
+        staging: staging.clone(),
+        staging_removed: false,
+        resources_released: true,
+    };
+    assert!(confirm_cleanup(receipt.clone()).is_err());
+    assert_eq!(fs::read(&staging).unwrap(), b"partial");
+    fs::remove_file(&staging).unwrap();
+    let recovered = confirm_cleanup(receipt).unwrap();
+    assert!(matches!(
+        recovered,
+        RecordingCompletion::Abandoned {
+            staging_removed: true,
+            resources_released: true,
+            ..
+        }
+    ));
+    assert!(
+        confirm_cleanup(RecordingCompletion::Abandoned {
+            message: "process cleanup unknown".into(),
+            staging,
+            staging_removed: false,
+            resources_released: false
+        })
+        .is_err()
+    );
 }
