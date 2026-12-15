@@ -2240,6 +2240,26 @@ fn recording_audio_selection_cycles_from_auto_to_off_then_local_sources() {
 }
 
 #[test]
+fn s2a_long_microphone_label_is_shortened_without_changing_device_identity() {
+    let source = AudioSource::Microphone {
+        device: "S2a fixture microphone".to_owned(),
+    };
+    let selection = next_recording_audio_selection(
+        super::RecordingAudioSelection::Disabled,
+        std::slice::from_ref(&source),
+    );
+    assert_eq!(selection, super::RecordingAudioSelection::Source(source));
+    assert_eq!(
+        recording_audio_selection_label(Locale::English, &selection),
+        "mic: S2a fixture micropho..."
+    );
+    assert_eq!(
+        recording_audio_selection_label(Locale::SimplifiedChinese, &selection),
+        "麦克风：S2a fixture micropho..."
+    );
+}
+
+#[test]
 fn recording_audio_gain_follows_its_source_and_disappears_when_audio_is_off() {
     let mut settings = crate::settings::UserSettings::default();
     settings.recording_microphone_gain_db = -12;

@@ -585,7 +585,7 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
     let window_demoted = window_z_order.restore();
     let report = Report {
         schema: if options.exercise_record_gain_source_cycle {
-            12
+            13
         } else if options.exercise_record_gain {
             11
         } else if options.exercise_pin_appearance {
@@ -903,9 +903,13 @@ fn exercise_recording_gain_source_cycle(
     let path = options.output_dir.join("settings.json");
     let automatic = locale.text(UiText::RecordingAudioAutomatic);
     let disabled = locale.text(UiText::RecordingAudioDisabled);
+    // The visible label intentionally uses the production 20-character limit.
+    // Keep the full source identity separately; a matching shortened label alone is insufficient.
+    const MICROPHONE_DEVICE: &str = "S2a fixture microphone";
+    const MICROPHONE_DISPLAY: &str = "S2a fixture micropho...";
     let microphone = locale.format_template(
         UiText::RecordingAudioMicrophone,
-        &[("device", "S2a fixture microphone")],
+        &[("device", MICROPHONE_DISPLAY)],
     );
     let system = locale.text(UiText::RecordingAudioSystem);
     let gain_labels = [
@@ -919,16 +923,24 @@ fn exercise_recording_gain_source_cycle(
         ("automatic", automatic, Some(automatic_index)),
     ];
     let observe = |action: String,
+                   name: &'static str,
                    selection: &str,
                    index: Option<usize>,
                    expected: [i8; 2],
                    status: String|
      -> Result<RecordingGainCycleStep, Box<dyn std::error::Error>> {
         let gain = index.map(|index| (gain_labels[index].to_owned(), expected[index]));
+        let device = match name {
+            "microphone" => Some(MICROPHONE_DEVICE),
+            "system" => Some("default"),
+            _ => None,
+        };
         let state = wait_for_settings_state(&options.commands, options.timeout, |state| {
             state.section == "record"
                 && state.locale == locale.label()
                 && state.recording_audio_label == selection
+                && state.recording_audio_kind == name
+                && state.recording_audio_explicit_device.as_deref() == device
                 && !state.recording_audio_discovery_in_flight
                 && state.recording_audio_target.is_some()
                 && state.recording_gain == gain
@@ -951,6 +963,8 @@ fn exercise_recording_gain_source_cycle(
         Ok(RecordingGainCycleStep {
             action,
             selection: state.recording_audio_label,
+            selection_kind: state.recording_audio_kind,
+            explicit_device: state.recording_audio_explicit_device,
             observed_gain: state.recording_gain.map(|(_, gain)| gain),
             saved_values: expected,
             observed_status: state.status,
@@ -973,6 +987,7 @@ fn exercise_recording_gain_source_cycle(
                 locale.format_template(UiText::RecordingAudioChanged, &[("audio", selection)]);
             steps.push(observe(
                 format!("cycle-{pass}-{name}"),
+                name,
                 selection,
                 index,
                 *values,
@@ -986,6 +1001,13 @@ fn exercise_recording_gain_source_cycle(
                 let index = index.expect("explicit source has gain");
                 let state = snapshot_until(&options.commands, Instant::now() + options.timeout)?;
                 if state.recording_audio_label != selection
+                    || state.recording_audio_kind != name
+                    || state.recording_audio_explicit_device.as_deref()
+                        != Some(if name == "microphone" {
+                            MICROPHONE_DEVICE
+                        } else {
+                            "default"
+                        })
                     || state.recording_audio_discovery_in_flight
                 {
                     return Err(io::Error::other("source changed before gain adjustment").into());
@@ -1006,6 +1028,7 @@ fn exercise_recording_gain_source_cycle(
                 );
                 steps.push(observe(
                     format!("cycle-{pass}-{name}-adjust"),
+                    name,
                     selection,
                     Some(index),
                     *values,
@@ -1568,7 +1591,7 @@ fn wait_for_settings_state(
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!(
-                    "settings state did not reach the expected lifecycle: {} (section={}, entries={}, filtered_entries={}, selected={}, filter={}, query={:?}, search_active={}, history_limit={}, retention_target={:?}, clear_confirmation={}, clear_scope={}, session={}, selection={:?}, overlays={}, pinned_window_count={}, pinned_appearances={})",
+                    "settings state did not reach the expected lifecycle: {} (section={}, entries={}, filtered_entries={}, selected={}, filter={}, query={:?}, search_active={}, history_limit={}, retention_target={:?}, clear_confirmation={}, clear_scope={}, session={}, selection={:?}, overlays={}, pinned_window_count={}, pinned_appearances={}, audio_kind={}, audio_label={:?}, explicit_device={:?}, audio_busy={}, gain={:?}, gain_values={:?}, audio_target={:?}, gain_targets={:?})",
                     state.status,
                     state.section,
                     state.history_entry_count,
@@ -1585,7 +1608,15 @@ fn wait_for_settings_state(
                     state.capture_selection_bounds,
                     state.overlay_window_count,
                     state.pinned_window_count,
-                    state.pinned_appearances.len()
+                    state.pinned_appearances.len(),
+                    state.recording_audio_kind,
+                    state.recording_audio_label,
+                    state.recording_audio_explicit_device,
+                    state.recording_audio_discovery_in_flight,
+                    state.recording_gain,
+                    state.recording_gain_values,
+                    state.recording_audio_target,
+                    state.recording_gain_targets
                 ),
             ));
         }

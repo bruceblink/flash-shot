@@ -34,8 +34,8 @@ try {
     "AUDIO_FIXTURE_SHA256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $fixture).Hash.ToLowerInvariant())" |
         Add-Content -LiteralPath (Join-Path $EvidenceRoot 'identity.txt')
     $cases = @(
-        @{ Name='microphone-en'; Source='microphone'; Locale='en'; ReportLocale='English'; Mic=1; System=-6; Labels=@('off','mic: S2a fixture microphone','system audio','auto'); Error='Could not save recording audio gain:' },
-        @{ Name='system-zh'; Source='system'; Locale='zh-CN'; ReportLocale='简体中文'; Mic=-6; System=1; Labels=@('关闭','麦克风：S2a fixture microphone','系统声音','自动'); Error='无法保存录屏音频增益：' }
+        @{ Name='microphone-en'; Source='microphone'; Locale='en'; ReportLocale='English'; Mic=1; System=-6; Labels=@('off','mic: S2a fixture micropho...','system audio','auto'); Error='Could not save recording audio gain:' },
+        @{ Name='system-zh'; Source='system'; Locale='zh-CN'; ReportLocale='简体中文'; Mic=-6; System=1; Labels=@('关闭','麦克风：S2a fixture micropho...','系统声音','自动'); Error='无法保存录屏音频增益：' }
     )
     $actions = @('gain-mouse-increase','gain-keyboard-coarse','gain-keyboard-fine','gain-shift-mouse-increase','gain-shift-mouse-decrease','gain-mouse-decrease','gain-mouse-reset','gain-locked-save','gain-retry')
     $gains = @(1,7,6,12,6,5,0,0,1)
@@ -86,7 +86,7 @@ try {
         $session = Join-Path $caseRoot "session-$nativePid"
         $report = Get-Content -Raw -LiteralPath (Join-Path $session 'report.json') | ConvertFrom-Json
         $gain = $report.recording_gain
-        if ($report.schema -ne 12 -or $report.status -ne 'passed' -or -not $report.input_authorized -or
+        if ($report.schema -ne 13 -or $report.status -ne 'passed' -or -not $report.input_authorized -or
             $report.locale -ne $case.ReportLocale -or
             $gain.source -ne $case.Source -or -not $gain.locked_save_preserved_bytes -or
             $gain.steps.Count -ne $actions.Count -or -not $report.cleanup.cursor_restored -or
@@ -107,6 +107,7 @@ try {
         $cycles = $gain.source_cycle_steps
         if ($cycles.Count -ne 10) { throw 'Missing source cycle evidence.' }
         $cycleNames = @('disabled','microphone','system','automatic')
+        $cycleDevices = @($null,'S2a fixture microphone','default',$null)
         $mic = $case.Mic
         $system = $case.System
         $i = 0
@@ -121,7 +122,8 @@ try {
                 }
                 $action = "cycle-$pass-$name"
                 $step = $cycles[$i++]
-                if ($step.action -ne $action -or $step.selection -ne $case.Labels[$j] -or
+                if ($step.action -ne $action -or $step.selection -cne $case.Labels[$j] -or
+                    $step.selection_kind -cne $name -or $step.explicit_device -cne $cycleDevices[$j] -or
                     $step.observed_gain -ne $expectedGain -or $step.saved_values.Count -ne 2 -or
                     $step.saved_values[0] -ne $mic -or $step.saved_values[1] -ne $system -or
                     $step.screenshot -ne "$action.png" -or
@@ -133,7 +135,8 @@ try {
                     else { $system++; $expectedGain = $system }
                     $action = "cycle-$pass-$name-adjust"
                     $step = $cycles[$i++]
-                    if ($step.action -ne $action -or $step.selection -ne $case.Labels[$j] -or
+                    if ($step.action -ne $action -or $step.selection -cne $case.Labels[$j] -or
+                        $step.selection_kind -cne $name -or $step.explicit_device -cne $cycleDevices[$j] -or
                         $step.observed_gain -ne $expectedGain -or $step.saved_values.Count -ne 2 -or
                         $step.saved_values[0] -ne $mic -or $step.saved_values[1] -ne $system -or
                         $step.screenshot -ne "$action.png" -or

@@ -1489,6 +1489,23 @@ impl FlashShotApp {
                                     this.settings.locale,
                                     &this.recording_audio,
                                 ),
+                                recording_audio_kind: match &this.recording_audio {
+                                    RecordingAudioSelection::Automatic => "automatic",
+                                    RecordingAudioSelection::Disabled => "disabled",
+                                    RecordingAudioSelection::Source(
+                                        crate::recording::AudioSource::Microphone { .. },
+                                    ) => "microphone",
+                                    RecordingAudioSelection::Source(
+                                        crate::recording::AudioSource::SystemAudio { .. },
+                                    ) => "system",
+                                },
+                                recording_audio_explicit_device: match &this.recording_audio {
+                                    RecordingAudioSelection::Source(
+                                        crate::recording::AudioSource::Microphone { device }
+                                        | crate::recording::AudioSource::SystemAudio { device },
+                                    ) => Some(device.clone()),
+                                    _ => None,
+                                },
                                 recording_audio_discovery_in_flight: this
                                     .recording_audio_discovery_in_flight,
                                 recording_audio_target: {

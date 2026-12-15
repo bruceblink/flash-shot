@@ -140,6 +140,8 @@ struct RecordingGainReport {
 struct RecordingGainCycleStep {
     action: String,
     selection: String,
+    selection_kind: &'static str,
+    explicit_device: Option<String>,
     observed_gain: Option<i8>,
     saved_values: [i8; 2],
     observed_status: String,
