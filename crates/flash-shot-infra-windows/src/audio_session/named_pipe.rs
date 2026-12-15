@@ -20,7 +20,7 @@ impl PipeCancel {
         self.0.store(true, Ordering::Release);
     }
 
-    fn check(&self) -> io::Result<()> {
+    pub(super) fn check(&self) -> io::Result<()> {
         if self.0.load(Ordering::Acquire) {
             Err(io::Error::new(
                 io::ErrorKind::Interrupted,
@@ -287,6 +287,10 @@ mod platform {
 
         pub fn name(&self) -> &str {
             &self.name
+        }
+
+        pub fn format(&self) -> LoopbackPcmFormat {
+            self.format
         }
 
         pub fn connect(self, timeout: Duration, cancel: &PipeCancel) -> io::Result<PcmPipeWriter> {
