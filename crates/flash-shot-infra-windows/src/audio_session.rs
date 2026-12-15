@@ -7,6 +7,7 @@ use crate::audio_pcm::{LoopbackPcmFormat, LoopbackPcmPacket};
 
 #[cfg(any(windows, test))]
 mod capture;
+pub mod transport;
 use std::{io, marker::PhantomData, rc::Rc};
 
 const MAX_ENDPOINT_ID_UTF16: usize = 4096;
@@ -67,11 +68,15 @@ pub struct LoopbackPacketPosition {
 /// When the timestamp error flag is set, position is absent.
 #[derive(Debug, PartialEq)]
 pub struct CapturedLoopbackPacket {
+    format: LoopbackPcmFormat,
     pcm: LoopbackPcmPacket<'static>,
     position: Option<LoopbackPacketPosition>,
 }
 
 impl CapturedLoopbackPacket {
+    pub fn format(&self) -> LoopbackPcmFormat {
+        self.format
+    }
     pub fn pcm(&self) -> &LoopbackPcmPacket<'static> {
         &self.pcm
     }

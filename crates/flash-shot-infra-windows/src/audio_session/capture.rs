@@ -136,7 +136,11 @@ impl<B: Backend> Acquisition<'_, B> {
                 qpc_100ns: h.qpc_100ns,
             })
         };
-        Ok(CapturedLoopbackPacket { pcm, position })
+        Ok(CapturedLoopbackPacket {
+            format,
+            pcm,
+            position,
+        })
     }
 }
 
