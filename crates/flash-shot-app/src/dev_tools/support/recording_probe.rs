@@ -26,6 +26,9 @@ struct ProbeStream {
     codec_name: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
+    sample_rate: Option<String>,
+    channels: Option<u32>,
+    duration: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,9 +44,26 @@ pub(crate) struct MediaMetadata {
     pub(crate) duration_seconds: f64,
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) struct AudioMediaMetadata {
+    pub(crate) video: MediaMetadata,
+    pub(crate) sample_rate: u32,
+    pub(crate) channels: u32,
+    pub(crate) audio_duration_seconds: f64,
+}
+
 /// Verifies a finalized silent recording using the FFprobe installed beside FFmpeg.
 /// Inspect every stream: selecting only video would hide unexpected audio or extra streams.
 pub(crate) fn probe_media(ffmpeg: &Path, output: &Path) -> io::Result<MediaMetadata> {
+    parse_media_probe(&probe_recording_json(ffmpeg, output)?)
+}
+
+/// An audio-enabled acceptance must contain exactly one video and one AAC stream.
+pub(crate) fn probe_audio_media(ffmpeg: &Path, output: &Path) -> io::Result<AudioMediaMetadata> {
+    parse_audio_media_probe(&probe_recording_json(ffmpeg, output)?)
+}
+
+fn probe_recording_json(ffmpeg: &Path, output: &Path) -> io::Result<Vec<u8>> {
     let ffprobe = ffmpeg.with_file_name(if cfg!(windows) {
         "ffprobe.exe"
     } else {
@@ -56,7 +76,7 @@ pub(crate) fn probe_media(ffmpeg: &Path, output: &Path) -> io::Result<MediaMetad
             String::from_utf8_lossy(&result.stderr).trim()
         )));
     }
-    parse_media_probe(&result.stdout)
+    Ok(result.stdout)
 }
 
 fn run_ffprobe(ffprobe: &Path, output: &Path) -> io::Result<Output> {
@@ -75,7 +95,7 @@ fn silent_media_probe_arguments(output: &Path) -> Vec<OsString> {
         "-v",
         "error",
         "-show_entries",
-        "stream=codec_type,codec_name,width,height:format=duration",
+        "stream=codec_type,codec_name,width,height,sample_rate,channels,duration:format=duration",
         "-of",
         "json",
     ]
@@ -83,6 +103,35 @@ fn silent_media_probe_arguments(output: &Path) -> Vec<OsString> {
     .to_vec();
     arguments.push(output.as_os_str().to_owned());
     arguments
+}
+
+/// Fully decodes both expected streams without creating another media artifact.
+/// Successful decoding is not evidence of an audible signal or gain accuracy.
+pub(crate) fn decode_audio_video(ffmpeg: &Path, input: &Path) -> io::Result<()> {
+    let arguments = ["-hide_banner", "-v", "error", "-xerror", "-nostdin", "-i"]
+        .map(OsString::from)
+        .into_iter()
+        .chain([input.as_os_str().to_owned()])
+        .chain(["-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"].map(OsString::from));
+    let mut child = Command::new(ffmpeg)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    wait_for_child(
+        &mut child,
+        Duration::from_secs(30),
+        "FFmpeg full audio/video decode",
+    )?;
+    let result = child.wait_with_output()?;
+    if !result.status.success() {
+        return Err(io::Error::other(format!(
+            "FFmpeg rejected full audio/video decode: {}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        )));
+    }
+    Ok(())
 }
 
 /// Decodes one bounded video frame into PNG for native recording content verification.
@@ -261,6 +310,68 @@ pub(crate) fn parse_media_probe(stdout: &[u8]) -> io::Result<MediaMetadata> {
             "silent recording must contain only a video stream",
         ));
     }
+    video_metadata(stream, probe.format.as_ref())
+}
+
+fn parse_audio_media_probe(stdout: &[u8]) -> io::Result<AudioMediaMetadata> {
+    let probe: ProbeOutput = serde_json::from_slice(stdout).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid FFprobe JSON: {error}"),
+        )
+    })?;
+    let [first, second] = probe.streams.as_slice() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "audio recording must contain exactly two streams",
+        ));
+    };
+    let (video, audio) = match (first.codec_type.as_deref(), second.codec_type.as_deref()) {
+        (Some("video"), Some("audio")) => (first, second),
+        (Some("audio"), Some("video")) => (second, first),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "audio recording must contain exactly one video and one audio stream",
+            ));
+        }
+    };
+    if video.codec_name.as_deref() != Some("h264") || audio.codec_name.as_deref() != Some("aac") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "audio recording must contain H.264 video and AAC audio",
+        ));
+    }
+    let sample_rate = audio
+        .sample_rate
+        .as_deref()
+        .and_then(|rate| rate.parse::<u32>().ok())
+        .filter(|rate| *rate > 0)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "FFprobe reported no valid audio sample rate",
+            )
+        })?;
+    let channels = audio
+        .channels
+        .filter(|channels| *channels > 0)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "FFprobe reported no valid audio channel count",
+            )
+        })?;
+    let audio_duration_seconds = positive_duration(audio.duration.as_deref(), "audio stream")?;
+    Ok(AudioMediaMetadata {
+        video: video_metadata(video, probe.format.as_ref())?,
+        sample_rate,
+        channels,
+        audio_duration_seconds,
+    })
+}
+
+fn video_metadata(stream: &ProbeStream, format: Option<&ProbeFormat>) -> io::Result<MediaMetadata> {
     let codec_name = stream
         .codec_name
         .as_ref()
@@ -278,18 +389,10 @@ pub(crate) fn parse_media_probe(stdout: &[u8]) -> io::Result<MediaMetadata> {
             "FFprobe reported no video height",
         )
     })?;
-    let duration = probe
-        .format
-        .and_then(|format| format.duration)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "FFprobe reported no duration"))?
-        .parse::<f64>()
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid FFprobe duration"))?;
-    if !duration.is_finite() || duration <= 0.0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "FFprobe reported an empty recording",
-        ));
-    }
+    let duration = positive_duration(
+        format.and_then(|format| format.duration.as_deref()),
+        "recording",
+    )?;
     Ok(MediaMetadata {
         codec_name: codec_name.to_owned(),
         width,
@@ -298,11 +401,24 @@ pub(crate) fn parse_media_probe(stdout: &[u8]) -> io::Result<MediaMetadata> {
     })
 }
 
+fn positive_duration(value: Option<&str>, label: &str) -> io::Result<f64> {
+    let duration = value
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|duration| duration.is_finite() && *duration > 0.0)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("FFprobe reported no positive {label} duration"),
+            )
+        })?;
+    Ok(duration)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_media_probe, silent_media_probe_arguments, video_frame_arguments,
-        video_frame_series_arguments,
+        parse_audio_media_probe, parse_media_probe, silent_media_probe_arguments,
+        video_frame_arguments, video_frame_series_arguments,
     };
     use std::{ffi::OsString, path::Path};
 
@@ -314,7 +430,7 @@ mod tests {
                 "-v",
                 "error",
                 "-show_entries",
-                "stream=codec_type,codec_name,width,height:format=duration",
+                "stream=codec_type,codec_name,width,height,sample_rate,channels,duration:format=duration",
                 "-of",
                 "json",
                 "recording.mp4",
@@ -344,6 +460,158 @@ mod tests {
         ] {
             assert!(probe(streams).is_err());
         }
+    }
+
+    #[test]
+    fn s2b_audio_probe_requires_exactly_one_valid_aac_track() {
+        let video =
+            serde_json::json!({"codec_type":"video","codec_name":"h264","width":640,"height":360});
+        let audio = serde_json::json!({"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":2,"duration":"2.35"});
+        let probe = |streams: Vec<serde_json::Value>| {
+            parse_audio_media_probe(
+                &serde_json::to_vec(
+                    &serde_json::json!({"streams":streams,"format":{"duration":"2.4"}}),
+                )
+                .unwrap(),
+            )
+        };
+        for streams in [
+            vec![video.clone(), audio.clone()],
+            vec![audio.clone(), video.clone()],
+        ] {
+            let valid = probe(streams).unwrap();
+            assert_eq!(
+                (
+                    valid.video.width,
+                    valid.video.height,
+                    valid.sample_rate,
+                    valid.channels
+                ),
+                (640, 360, 48000, 2)
+            );
+            assert_eq!(valid.audio_duration_seconds, 2.35);
+        }
+        for streams in [
+            vec![video.clone()],
+            vec![audio.clone()],
+            vec![video.clone(), audio.clone(), audio.clone()],
+            vec![video.clone(), video.clone()],
+            vec![
+                video.clone(),
+                serde_json::json!({"codec_type":"subtitle","codec_name":"mov_text"}),
+            ],
+            vec![
+                video.clone(),
+                serde_json::json!({"codec_type":"audio","codec_name":"mp3","sample_rate":"48000","channels":2,"duration":"2.35"}),
+            ],
+            vec![
+                video.clone(),
+                serde_json::json!({"codec_type":"audio","codec_name":"aac","sample_rate":"0","channels":2,"duration":"2.35"}),
+            ],
+            vec![
+                video.clone(),
+                serde_json::json!({"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":0,"duration":"2.35"}),
+            ],
+            vec![
+                video.clone(),
+                serde_json::json!({"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":2,"duration":"0"}),
+            ],
+            vec![
+                video,
+                serde_json::json!({"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":2}),
+            ],
+        ] {
+            assert!(probe(streams).is_err());
+        }
+    }
+
+    /// Real tools, synthetic files only. No capture input is opened.
+    #[test]
+    fn s2b_real_audio_media_verifier_when_requested() {
+        let Some(root) = std::env::var_os("FLASH_SHOT_S2B_AUDIO_MEDIA_ROOT") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        let exe = std::path::PathBuf::from(
+            std::env::var_os("FLASH_SHOT_FFMPEG").expect("explicit FFmpeg"),
+        );
+        assert!(exe.is_file());
+        std::fs::create_dir(&root).unwrap();
+        let positive = root.join("synthetic-aac.mp4");
+        let negative = root.join("synthetic-silent.mp4");
+        for (path, with_audio) in [(&positive, true), (&negative, false)] {
+            let mut command = std::process::Command::new(&exe);
+            command.args([
+                "-hide_banner",
+                "-v",
+                "error",
+                "-nostdin",
+                "-n",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:r=10",
+            ]);
+            if with_audio {
+                command.args([
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=1000:sample_rate=48000",
+                    "-c:a",
+                    "aac",
+                ]);
+            }
+            command
+                .args(["-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+                .arg(path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped());
+            let mut child = command.spawn().unwrap();
+            super::wait_for_child(
+                &mut child,
+                std::time::Duration::from_secs(30),
+                "synthetic media generation",
+            )
+            .unwrap();
+            let result = child.wait_with_output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let verified = super::probe_audio_media(&exe, &positive).unwrap();
+        assert_eq!(verified.video.codec_name, "h264");
+        assert_eq!(
+            (
+                verified.video.width,
+                verified.video.height,
+                verified.sample_rate,
+                verified.channels
+            ),
+            (64, 64, 48000, 1)
+        );
+        super::decode_audio_video(&exe, &positive).unwrap();
+        assert!(super::probe_media(&exe, &positive).is_err());
+        assert!(super::probe_audio_media(&exe, &negative).is_err());
+        assert!(super::decode_audio_video(&exe, &negative).is_err());
+        super::probe_media(&exe, &negative).unwrap();
+        let report = serde_json::json!({
+            "schema_version": 1, "source": "lavfi_synthetic", "physical_capture_performed": false,
+            "audio_sample_rate": verified.sample_rate, "audio_channels": verified.channels,
+            "audio_duration_seconds": verified.audio_duration_seconds, "full_decode": true,
+            "silent_rejected_by_audio_gate": true, "aac_rejected_by_silent_gate": true,
+        });
+        std::fs::write(
+            root.join("report.json"),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+        println!(
+            "S2B_AUDIO_MEDIA_VERIFIER_PASS synthetic=true full_decode=true physical_capture=false"
+        );
     }
 
     #[test]
