@@ -46,6 +46,7 @@ struct Options {
     exercise_record_start: bool,
     exercise_record_success: bool,
     exercise_record_gain: bool,
+    exercise_record_gain_source_cycle: bool,
     exercise_library_format: bool,
     exercise_library_search_selection: bool,
     exercise_library_single_delete: bool,
@@ -131,6 +132,20 @@ struct RecordingGainReport {
     steps: Vec<RecordingGainStep>,
     locked_save_preserved_bytes: bool,
     saved_values: [i8; 2],
+    source_cycle_steps: Vec<RecordingGainCycleStep>,
+}
+
+#[cfg(windows)]
+#[derive(Serialize)]
+struct RecordingGainCycleStep {
+    action: String,
+    selection: String,
+    selection_kind: &'static str,
+    explicit_device: Option<String>,
+    observed_gain: Option<i8>,
+    saved_values: [i8; 2],
+    observed_status: String,
+    screenshot: String,
 }
 
 #[cfg(windows)]
@@ -264,6 +279,7 @@ impl Options {
             exercise_record_start: false,
             exercise_record_success: false,
             exercise_record_gain: false,
+            exercise_record_gain_source_cycle: false,
             exercise_library_format: false,
             exercise_library_search_selection: false,
             exercise_library_single_delete: false,
@@ -290,6 +306,9 @@ impl Options {
                 "--exercise-record-start" => options.exercise_record_start = true,
                 "--exercise-record-success" => options.exercise_record_success = true,
                 "--exercise-record-gain" => options.exercise_record_gain = true,
+                "--exercise-record-gain-source-cycle" => {
+                    options.exercise_record_gain_source_cycle = true
+                }
                 "--exercise-library-format" => options.exercise_library_format = true,
                 "--exercise-library-search-selection" => {
                     options.exercise_library_search_selection = true
@@ -351,6 +370,9 @@ impl Options {
         if library_exercise_count > 1 {
             return Err("Library interaction exercises must run separately".to_owned());
         }
+        if options.exercise_record_gain_source_cycle && !options.exercise_record_gain {
+            return Err("source cycling requires --exercise-record-gain".to_owned());
+        }
         if options.exercise_record_gain
             && (options.width < 900
                 || options.height < 700
@@ -374,7 +396,7 @@ impl Options {
 }
 
 fn usage() -> String {
-    "usage: settings-interaction-acceptance --allow-input [--exercise-app-update] [--exercise-record-support] [--exercise-record-start] [--exercise-record-success] [--exercise-record-gain] [--exercise-library-format] [--exercise-library-search-selection] [--exercise-library-single-delete] [--exercise-library-open-copy] [--exercise-library-retention] [--exercise-library-pin] [--exercise-pin-appearance] [--output-dir <path>] [--width <px>] [--height <px>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
+    "usage: settings-interaction-acceptance --allow-input [--exercise-app-update] [--exercise-record-support] [--exercise-record-start] [--exercise-record-success] [--exercise-record-gain] [--exercise-record-gain-source-cycle] [--exercise-library-format] [--exercise-library-search-selection] [--exercise-library-single-delete] [--exercise-library-open-copy] [--exercise-library-retention] [--exercise-library-pin] [--exercise-pin-appearance] [--output-dir <path>] [--width <px>] [--height <px>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
 }
 
 fn required_value(value: Option<std::ffi::OsString>, name: &str) -> Result<String, String> {
@@ -448,6 +470,26 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&options.output_dir)?;
     let output_dir = std::path::absolute(&options.output_dir)?;
     let session_dir = output_dir.join(format!("session-{}", std::process::id()));
+    if options.exercise_record_gain_source_cycle {
+        // Only the dedicated test executable and a fresh per-case log are accepted.
+        // The CI script compiles this executable directly from the fixture source.
+        let executable = std::env::var_os("FLASH_SHOT_FFMPEG").map(PathBuf::from);
+        let log = std::env::var_os("FLASH_SHOT_S2A_AUDIO_FIXTURE_LOG").map(PathBuf::from);
+        if !executable.as_ref().is_some_and(|path| {
+            path.is_absolute()
+                && path.is_file()
+                && path
+                    .file_name()
+                    .is_some_and(|name| name == "s2a-audio-fixture.exe")
+        }) || log.as_ref() != Some(&output_dir.join("audio-probes.log"))
+            || output_dir.join("audio-probes.log").exists()
+        {
+            return Err(io::Error::other(
+                "source cycling requires the isolated audio probe fixture and a fresh per-case log",
+            )
+            .into());
+        }
+    }
     if options.exercise_record_gain {
         // Never reuse or overwrite an existing profile.
         fs::create_dir(&session_dir)?;
@@ -498,8 +540,8 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     }
     let settings_path = session_dir.join("settings.json");
     if options.exercise_record_gain {
-        // A named device is only an Automatic-selection fixture. No device discovery or
-        // recording is requested. Require exactly one configured fixture before any input.
+        // A named device is only an Automatic-selection fixture. No physical device
+        // discovery or recording is requested. Require exactly one fixture before any input.
         let mic = std::env::var("FLASH_SHOT_RECORDING_MICROPHONE").ok();
         let system = std::env::var("FLASH_SHOT_RECORDING_SYSTEM_AUDIO").ok();
         match (mic.as_deref(), system.as_deref()) {
@@ -534,6 +576,7 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         exercise_record_start: options.exercise_record_start,
         exercise_record_success: options.exercise_record_success,
         exercise_record_gain: options.exercise_record_gain,
+        exercise_record_gain_source_cycle: options.exercise_record_gain_source_cycle,
         exercise_library_format: options.exercise_library_format,
         exercise_library_search_selection: options.exercise_library_search_selection,
         exercise_library_single_delete: options.exercise_library_single_delete,
@@ -778,6 +821,10 @@ mod tests {
             "700",
         ];
         assert!(parse(&valid).unwrap().exercise_record_gain);
+        let mut cycle = valid.to_vec();
+        cycle.push("--exercise-record-gain-source-cycle");
+        assert!(parse(&cycle).unwrap().exercise_record_gain_source_cycle);
+        assert!(parse(&["--allow-input", "--exercise-record-gain-source-cycle"]).is_err());
         assert!(parse(&valid[1..]).is_err());
         assert!(parse(&valid[..2]).is_err());
         for incompatible in [
@@ -804,6 +851,7 @@ mod tests {
         assert!(!options.exercise_record_start);
         assert!(!options.exercise_record_success);
         assert!(!options.exercise_record_gain);
+        assert!(!options.exercise_record_gain_source_cycle);
         assert!(!options.exercise_library_format);
         assert!(!options.exercise_library_search_selection);
         assert!(!options.exercise_library_single_delete);
