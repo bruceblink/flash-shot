@@ -20,5 +20,5 @@ log.workspace = true
 [target.'cfg(windows)'.dependencies]
 arboard.workspace = true
 windows = { workspace = true, features = ["Win32_Media_Audio", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
-windows-sys.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_IO", "Win32_System_Pipes"] }
 winreg.workspace = true

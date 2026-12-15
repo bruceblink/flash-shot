@@ -172,6 +172,13 @@ try {
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::transport::tests::s2b_pcm_transport_cross_thread_transfer_finish_and_timeout'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::transport::tests::s2b_pcm_transport_repeated_backpressure_preserves_every_sequence'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::transport::tests::s2b_pcm_transport_mutex_poison_fails_closed'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::named_pipe::tests::s2b_pcm_pipe_partial_and_zero_writes_preserve_exact_bytes'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::named_pipe::tests::s2b_pcm_pipe_deadline_and_cancel_are_terminal'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::named_pipe::tests::s2b_pcm_pipe_failure_does_not_retry_or_round_partial_prefix'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::named_pipe::tests::native::s2b_pcm_pipe_native_early_client_roundtrip_and_eof'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::named_pipe::tests::native::s2b_pcm_pipe_native_connect_timeout_cancel_and_peer_loss'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::named_pipe::tests::native::s2b_pcm_pipe_native_late_client_and_cancelled_write'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::named_pipe::tests::native::s2b_pcm_pipe_native_stalled_reader_has_bounded_failure'
     }
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::support::recording_probe::tests::s2b_audio_probe_requires_exactly_one_valid_aac_track'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_requires_explicit_authorization_and_exact_configuration'
