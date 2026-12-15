@@ -2,8 +2,8 @@
 //!
 //! No audio endpoint or FFmpeg process is opened here. Accept only explicitly
 //! supported interleaved little-endian mono/stereo formats; never downmix or
-//! reinterpret an unsupported format. A future capture adapter owns COM buffers
-//! and must release them independently of these validated, borrowed packet bytes.
+//! reinterpret an unsupported format. The capture adapter owns COM buffers
+//! and releases them independently of these validated, borrowed packet bytes.
 
 use std::{borrow::Cow, io};
 
@@ -249,6 +249,28 @@ impl<'a> LoopbackPcmPacket<'a> {
             frames,
             flags,
             bytes,
+        })
+    }
+
+    /// Copies borrowed samples with a bounded fallible allocation, or moves
+    /// the already-owned silent samples without a second allocation.
+    #[cfg(any(windows, test))]
+    pub(crate) fn try_into_owned(self) -> io::Result<LoopbackPcmPacket<'static>> {
+        let bytes = match self.bytes {
+            Cow::Owned(bytes) => bytes,
+            Cow::Borrowed(samples) => {
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(samples.len())
+                    .map_err(io::Error::other)?;
+                bytes.extend_from_slice(samples);
+                bytes
+            }
+        };
+        Ok(LoopbackPcmPacket {
+            frames: self.frames,
+            flags: self.flags,
+            bytes: Cow::Owned(bytes),
         })
     }
 

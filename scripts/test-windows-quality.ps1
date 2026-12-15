@@ -158,10 +158,42 @@ try {
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::tests::s2b_native_session_requires_explicit_authorization_and_bounded_exact_identity'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::tests::s2b_native_session_bounds_engine_buffer_before_exposing_session'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::native::tests::s2b_native_mix_format_guard_rejects_null_and_bounded_malformed_headers'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture::tests::s2b_capture_start_read_stop_and_owned_packet_outlives_backend'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture::tests::s2b_capture_silence_preserves_flags_and_invalid_timestamp_never_reads_data'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture::tests::s2b_capture_empty_and_probe_or_acquire_failures_never_release'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture::tests::s2b_capture_malformed_acquisitions_release_zero_and_poison'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture::tests::s2b_capture_release_stop_and_start_failures_do_not_retry'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture::tests::s2b_capture_unwind_releases_zero_and_drop_stops_once'
     }
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::support::recording_probe::tests::s2b_audio_probe_requires_exactly_one_valid_aac_track'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_requires_explicit_authorization_and_exact_configuration'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_never_substitutes_a_missing_candidate'
+    if ($env:FLASH_SHOT_S2B_NATIVE_CAPTURE_REQUIRED -eq 'true') {
+      if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Native WASAPI capture lifecycle gate requires a disposable hosted Windows runner.'
+      }
+      $previousCaptureRequired = $env:FLASH_SHOT_S2B_NATIVE_CAPTURE_REQUIRED
+      try {
+        $env:FLASH_SHOT_S2B_NATIVE_CAPTURE_REQUIRED = '1'
+        Invoke-CheckedCargo -Name 's2b-native-capture' -CargoArgs @('test','--locked','-p','flash-shot-infra-windows','--lib','--target','x86_64-pc-windows-msvc','audio_session::tests::s2b_native_capture_lifecycle_when_requested','--','--exact','--nocapture')
+        $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 's2b-native-capture.log')
+        $blocked = [regex]::Matches($log,'S2B_NATIVE_CAPTURE_BLOCKED no_default=true active_count=([0-9]+) capture_started=false')
+        $started = [regex]::Matches($log,'S2B_NATIVE_CAPTURE_LIFECYCLE_STARTED packets=([01]) stopped=true persisted=false')
+        if ($log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or ($blocked.Count + $started.Count) -ne 1) {
+          throw 'Native WASAPI capture lifecycle evidence is missing or ambiguous.'
+        }
+        if ($blocked.Count -eq 1) {
+          if ([int]$blocked[0].Groups[1].Value -gt 1024) { throw 'Invalid active render endpoint count.' }
+          'BLOCKED: no default render endpoint; capture lifecycle and packets not verified' | Set-Content -LiteralPath (Join-Path $evidence 's2b-native-capture-gate.txt')
+        } elseif ($started[0].Groups[1].Value -eq '0') {
+          'PASS: native Start/Stop only; BLOCKED: no packet observed; no samples persisted' | Set-Content -LiteralPath (Join-Path $evidence 's2b-native-capture-gate.txt')
+        } else {
+          'PASS: native Start/Stop and one bounded packet; no samples persisted; no end-to-end verification' | Set-Content -LiteralPath (Join-Path $evidence 's2b-native-capture-gate.txt')
+        }
+      } finally {
+        $env:FLASH_SHOT_S2B_NATIVE_CAPTURE_REQUIRED = $previousCaptureRequired
+      }
+    }
     if ($env:FLASH_SHOT_S2B_NATIVE_SESSION_REQUIRED -eq 'true') {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Native WASAPI preparation gate requires a disposable hosted Windows runner.'
