@@ -205,6 +205,10 @@ impl CaptureWorker {
         changed
     }
 
+    pub(super) fn is_finished(&self) -> bool {
+        self.worker.as_ref().is_some_and(JoinHandle::is_finished)
+    }
+
     /// A deadline expires without consuming the JoinHandle. Retain and retry
     /// this method after cancellation. Native COM calls cannot be forcibly
     /// interrupted by the application; only an actual join is a cleanup receipt.
@@ -249,14 +253,14 @@ impl Drop for CaptureWorker {
     }
 }
 
-trait PreparedSource {
+pub(super) trait PreparedSource {
     type Running: RunningSource;
     fn format(&self) -> LoopbackPcmFormat;
     fn engine_frames(&self) -> u32;
     fn start(self) -> io::Result<Self::Running>;
 }
 
-trait RunningSource {
+pub(super) trait RunningSource {
     fn read_packet(&mut self) -> io::Result<Option<CapturedLoopbackPacket>>;
     fn stop(self) -> io::Result<()>;
 }
@@ -299,7 +303,7 @@ pub fn spawn_loopback_worker(
     })
 }
 
-fn spawn_worker<P: PreparedSource>(
+pub(super) fn spawn_worker<P: PreparedSource>(
     config: CaptureWorkerConfig,
     prepare: impl FnOnce() -> io::Result<P> + Send + 'static,
 ) -> io::Result<CaptureWorker> {

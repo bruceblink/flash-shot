@@ -48,7 +48,7 @@ pub struct PcmPipeReceipt {
     pub bytes: u64,
 }
 
-fn pump_packets(
+pub(super) fn pump_packets(
     mut receiver: PcmTransportReceiver,
     limits: PcmPipeLimits,
     cancel: &PipeCancel,
