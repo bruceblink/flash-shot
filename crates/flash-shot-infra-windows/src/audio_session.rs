@@ -6,6 +6,8 @@
 use crate::audio_pcm::{LoopbackPcmFormat, LoopbackPcmPacket};
 
 #[cfg(any(windows, test))]
+pub mod audio_pipeline;
+#[cfg(any(windows, test))]
 mod capture;
 #[cfg(any(windows, test))]
 pub mod capture_worker;

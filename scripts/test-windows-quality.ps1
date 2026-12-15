@@ -189,6 +189,13 @@ try {
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture_worker::tests::s2b_capture_worker_errors_never_publish_normal_finish'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture_worker::tests::s2b_capture_worker_timeout_keeps_join_handle_and_preparation_expires'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture_worker::tests::s2b_capture_worker_running_cancel_wakes_fifo_and_joins'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::audio_pipeline::tests::s2b_audio_pipeline_prepares_before_start_and_drains_exact_receipts'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::audio_pipeline::tests::s2b_audio_pipeline_setup_or_child_spawn_failure_never_starts_capture'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::audio_pipeline::tests::s2b_audio_pipeline_early_pipe_exit_cancels_capture'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::audio_pipeline::tests::s2b_audio_pipeline_capture_or_stop_error_never_publishes_receipt'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::audio_pipeline::tests::s2b_audio_pipeline_rejects_empty_or_unequal_receipts'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::audio_pipeline::tests::s2b_audio_pipeline_join_timeout_retains_unfinished_capture'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::audio_pipeline::tests::s2b_audio_pipeline_native_pipe_exact_bytes_and_eof'
     }
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::support::recording_probe::tests::s2b_audio_probe_requires_exactly_one_valid_aac_track'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_requires_explicit_authorization_and_exact_configuration'
