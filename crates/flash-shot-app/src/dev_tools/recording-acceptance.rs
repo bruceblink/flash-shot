@@ -11,7 +11,10 @@ use flash_shot::{
     domain::geometry::PhysicalRect,
     platform::display::{DisplayProvider, SystemDisplayProvider},
     platform::window_inspector::SystemWindowInspector,
-    recording::{RecordingEvent, RecordingRequest, RecordingTarget, discover, start_recording},
+    recording::{
+        RecordingCompletion, RecordingEvent, RecordingRequest, RecordingTarget, discover,
+        start_recording,
+    },
 };
 use serde::Serialize;
 
@@ -74,6 +77,7 @@ impl Options {
 struct AcceptanceReport {
     schema_version: u32,
     target: &'static str,
+    source_bounds: PhysicalRect,
     ffmpeg_version: String,
     output: PathBuf,
     output_bytes: u64,
@@ -81,6 +85,8 @@ struct AcceptanceReport {
     width: u32,
     height: u32,
     duration_seconds: f64,
+    audio_stream_count: u32,
+    worker_joined: bool,
     pause_observed: bool,
     resume_observed: bool,
     maximum_progress_frame: u64,
@@ -123,7 +129,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
     let (target_name, target) = resolve_target(options.target)?;
-    let control = start_recording(
+    let source_bounds = match &target {
+        RecordingTarget::Display { bounds }
+        | RecordingTarget::Region { bounds }
+        | RecordingTarget::Window { bounds, .. } => *bounds,
+    };
+    let mut control = start_recording(
         capabilities.clone(),
         RecordingRequest {
             target,
@@ -155,14 +166,35 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         matches!(event, RecordingEvent::Finished { .. })
     })?;
 
+    match control.wait_for_completion(EVENT_TIMEOUT)? {
+        RecordingCompletion::Published { output: published } if published == output => {}
+        completion => {
+            return Err(io::Error::other(format!(
+                "recording did not confirm the expected published output: {completion:?}"
+            ))
+            .into());
+        }
+    }
+    if observed.maximum_progress_frame == 0 {
+        return Err(io::Error::other("recording never reported positive progress").into());
+    }
     let metadata = fs::metadata(&output)?;
     if metadata.len() == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "recorded MP4 is empty").into());
     }
     let media = probe_media(capabilities.executable(), &output)?;
+    if media.codec_name != "h264"
+        || media.width != ((source_bounds.width() + 1) & !1)
+        || media.height != ((source_bounds.height() + 1) & !1)
+    {
+        return Err(
+            io::Error::other("silent recording did not match H.264 target dimensions").into(),
+        );
+    }
     let report = AcceptanceReport {
-        schema_version: 2,
+        schema_version: 3,
         target: target_name,
+        source_bounds,
         ffmpeg_version: capabilities.version().to_owned(),
         output,
         output_bytes: metadata.len(),
@@ -170,6 +202,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         width: media.width,
         height: media.height,
         duration_seconds: media.duration_seconds,
+        audio_stream_count: 0,
+        worker_joined: true,
         pause_observed: observed.pause,
         resume_observed: observed.resume,
         maximum_progress_frame: observed.maximum_progress_frame,
@@ -395,7 +429,7 @@ mod tests {
     #[test]
     fn media_probe_requires_a_valid_video_stream_and_duration() {
         let metadata = parse_media_probe(
-            br#"{"streams":[{"codec_name":"h264","width":520,"height":640}],"format":{"duration":"2.8"}}"#,
+            br#"{"streams":[{"codec_type":"video","codec_name":"h264","width":520,"height":640}],"format":{"duration":"2.8"}}"#,
         )
         .unwrap();
         assert_eq!(
@@ -409,7 +443,7 @@ mod tests {
         );
         assert!(parse_media_probe(br#"{"streams":[],"format":{"duration":"2.8"}}"#).is_err());
         assert!(parse_media_probe(
-            br#"{"streams":[{"codec_name":"h264","width":520,"height":640}],"format":{"duration":"0"}}"#
+            br#"{"streams":[{"codec_type":"video","codec_name":"h264","width":520,"height":640}],"format":{"duration":"0"}}"#
         )
         .is_err());
     }
