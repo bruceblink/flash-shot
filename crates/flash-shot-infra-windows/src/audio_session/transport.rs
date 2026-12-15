@@ -220,6 +220,15 @@ impl PcmTransportSender {
         self.shared.format
     }
 
+    /// Observe closure without acquiring a new packet (including empty-device polls).
+    pub fn check_open(&self) -> Result<(), PcmSendFailure> {
+        match self.shared.lock().status {
+            Status::Open => Ok(()),
+            Status::Finished => Err(PcmSendFailure::Finished),
+            Status::Aborted(reason) => Err(PcmSendFailure::Aborted(reason)),
+        }
+    }
+
     pub fn usage(&self) -> PcmQueueUsage {
         let state = self.shared.lock();
         PcmQueueUsage {
