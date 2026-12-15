@@ -1466,6 +1466,25 @@ impl FlashShotApp {
                                     .recording_progress
                                     .frame
                                     .unwrap_or_default(),
+                                recording_gain: workflow::recording_audio_gain_view(
+                                    this.settings.locale,
+                                    &this.recording_audio,
+                                    &this.settings,
+                                ),
+                                recording_gain_values: [
+                                    this.settings.recording_microphone_gain_db,
+                                    this.settings.recording_system_audio_gain_db,
+                                ],
+                                recording_gain_targets: {
+                                    #[cfg(feature = "dev-tools")]
+                                    {
+                                        view::recording_gain_acceptance_targets()
+                                    }
+                                    #[cfg(not(feature = "dev-tools"))]
+                                    {
+                                        None
+                                    }
+                                },
                                 export_format: this.export_format_label().to_owned(),
                                 status: this.status.clone(),
                             });

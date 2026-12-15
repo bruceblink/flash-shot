@@ -317,6 +317,9 @@ pub struct SettingsInteractionState {
     pub recording_stopping: bool,
     pub recording_target: Option<String>,
     pub recording_progress_frames: u64,
+    pub recording_gain: Option<(String, i8)>,
+    pub recording_gain_values: [i8; 2],
+    pub recording_gain_targets: Option<[(i32, i32); 3]>,
     pub export_format: String,
     pub status: String,
 }

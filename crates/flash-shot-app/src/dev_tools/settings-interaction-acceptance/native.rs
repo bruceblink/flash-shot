@@ -165,9 +165,92 @@ fn set_window_not_topmost(window: NativeWindow) -> bool {
 pub(super) fn snapshot(
     commands: &async_channel::Sender<SettingsInteractionAcceptanceCommand>,
 ) -> Result<SettingsInteractionState, Box<dyn std::error::Error>> {
+    Ok(snapshot_until(
+        commands,
+        Instant::now() + Duration::from_secs(2),
+    )?)
+}
+
+#[cfg(windows)]
+/// Waits for one fresh observation using the caller's absolute deadline. Sending the
+/// command and waiting for the reply share the same budget; no input is replayed.
+pub(super) fn snapshot_until(
+    commands: &async_channel::Sender<SettingsInteractionAcceptanceCommand>,
+    deadline: Instant,
+) -> io::Result<SettingsInteractionState> {
+    request_until(
+        commands,
+        deadline,
+        SettingsInteractionAcceptanceCommand::Snapshot,
+    )
+}
+
+#[cfg(windows)]
+fn send_until<T>(
+    commands: &async_channel::Sender<T>,
+    mut command: T,
+    deadline: Instant,
+) -> io::Result<()> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "settings command queue deadline exceeded",
+            ));
+        }
+        match commands.try_send(command) {
+            Ok(()) => return Ok(()),
+            Err(async_channel::TrySendError::Closed(_)) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "settings command channel closed",
+                ));
+            }
+            Err(async_channel::TrySendError::Full(pending)) => {
+                command = pending;
+                thread::sleep(remaining.min(Duration::from_millis(5)));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn request_until<C, R>(
+    commands: &async_channel::Sender<C>,
+    deadline: Instant,
+    make_command: impl FnOnce(mpsc::SyncSender<R>) -> C,
+) -> io::Result<R> {
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    commands.send_blocking(SettingsInteractionAcceptanceCommand::Snapshot(reply_tx))?;
-    Ok(reply_rx.recv_timeout(Duration::from_secs(2))?)
+    send_until(commands, make_command(reply_tx), deadline)?;
+    // A separate reply channel per request means a late response can never
+    // satisfy a subsequent observation. The producer never waits for capacity.
+    reply_rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => io::Error::new(
+                io::ErrorKind::TimedOut,
+                "settings command reply deadline exceeded",
+            ),
+            mpsc::RecvTimeoutError::Disconnected => io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "settings command reply channel closed",
+            ),
+        })
+}
+
+#[cfg(windows)]
+/// Bounded cleanup request after an input error; the outer process watchdog is
+/// still responsible for failing if the GPUI thread cannot exit naturally.
+pub(super) fn quit_until(
+    commands: &async_channel::Sender<SettingsInteractionAcceptanceCommand>,
+    deadline: Instant,
+) -> io::Result<()> {
+    request_until(
+        commands,
+        deadline,
+        SettingsInteractionAcceptanceCommand::Quit,
+    )
 }
 
 #[cfg(windows)]
@@ -604,6 +687,38 @@ fn move_and_click(window: NativeWindow, x: i32, y: i32) -> io::Result<()> {
 }
 
 #[cfg(windows)]
+/// Converts a measured GPUI client point to the current screen position and checks ownership.
+pub(super) fn click_gain_target(window: NativeWindow, point: (i32, i32)) -> io::Result<()> {
+    use windows_sys::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetClientRect, WindowFromPoint},
+    };
+    guard_foreground(window)?;
+    let mut rect = RECT::default();
+    if unsafe { GetClientRect(window.handle, &mut rect) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if point.0 < rect.left || point.0 >= rect.right || point.1 < rect.top || point.1 >= rect.bottom
+    {
+        return Err(io::Error::other("gain target is outside the client area"));
+    }
+    let mut screen = POINT {
+        x: point.0,
+        y: point.1,
+    };
+    if unsafe { ClientToScreen(window.handle, &mut screen) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { GetAncestor(WindowFromPoint(screen), GA_ROOT) } != window.handle {
+        return Err(io::Error::other(
+            "gain target is not owned by the settings window",
+        ));
+    }
+    move_and_click(window, screen.x, screen.y)
+}
+
+#[cfg(windows)]
 /// Aborts global input if another desktop window took focus after the acceptance window was raised.
 fn guard_foreground(window: NativeWindow) -> io::Result<()> {
     let foreground = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
@@ -869,5 +984,86 @@ pub(super) fn visible_window_except(
         count => Err(io::Error::other(format!(
             "expected at most one visible editor window, found {count}"
         ))),
+    }
+}
+
+#[cfg(all(windows, test))]
+mod snapshot_deadline_tests {
+    use super::*;
+
+    #[test]
+    fn delayed_response_uses_the_remaining_operation_budget() {
+        let (tx, rx) = async_channel::bounded::<mpsc::SyncSender<u8>>(1);
+        let worker = thread::spawn(move || {
+            let reply = rx.recv_blocking().unwrap();
+            thread::sleep(Duration::from_millis(40));
+            reply.send(7).unwrap();
+            assert!(rx.try_recv().is_err());
+        });
+        assert_eq!(
+            request_until(
+                &tx,
+                Instant::now() + Duration::from_secs(2),
+                std::convert::identity
+            )
+            .unwrap(),
+            7
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn full_queue_obeys_deadline_without_replacing_pending_command() {
+        let (tx, rx) = async_channel::bounded::<mpsc::SyncSender<u8>>(1);
+        let (previous, _reply) = mpsc::sync_channel(1);
+        tx.try_send(previous).unwrap();
+        let error = request_until(
+            &tx,
+            Instant::now() + Duration::from_millis(30),
+            std::convert::identity,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("queue"));
+        assert_eq!(rx.len(), 1);
+    }
+
+    #[test]
+    fn late_reply_is_not_reused_by_the_next_observation() {
+        let (tx, rx) = async_channel::bounded::<mpsc::SyncSender<u8>>(1);
+        let error = request_until(
+            &tx,
+            Instant::now() + Duration::from_millis(30),
+            std::convert::identity,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("reply"));
+        let expired = rx.try_recv().unwrap();
+        assert!(expired.send(1).is_err());
+        let worker = thread::spawn(move || rx.recv_blocking().unwrap().send(2).unwrap());
+        assert_eq!(
+            request_until(
+                &tx,
+                Instant::now() + Duration::from_secs(2),
+                std::convert::identity
+            )
+            .unwrap(),
+            2
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn closed_queue_fails_without_waiting_for_timeout() {
+        let (tx, rx) = async_channel::bounded::<mpsc::SyncSender<u8>>(1);
+        drop(rx);
+        let error = request_until(
+            &tx,
+            Instant::now() + Duration::from_secs(2),
+            std::convert::identity,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 }

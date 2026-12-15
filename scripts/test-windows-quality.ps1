@@ -267,6 +267,10 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'settings::tests::s2a_audio_gain_failed_write_preserves_both_values_and_saved_bytes'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'settings::tests::s2a_audio_gain_no_op_does_not_write'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'settings::tests::s2a_audio_gain_locked_target_preserves_saved_bytes_and_allows_retry'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::settings_interaction_acceptance::native::snapshot_deadline_tests::delayed_response_uses_the_remaining_operation_budget'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::settings_interaction_acceptance::native::snapshot_deadline_tests::full_queue_obeys_deadline_without_replacing_pending_command'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::settings_interaction_acceptance::native::snapshot_deadline_tests::late_reply_is_not_reused_by_the_next_observation'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::settings_interaction_acceptance::native::snapshot_deadline_tests::closed_queue_fails_without_waiting_for_timeout'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.
@@ -300,7 +304,7 @@ try {
       Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll::tests::scroll_wheel_delta_rejects_overflow_and_preserves_direction'
       Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll::tests::wheel_message_preserves_signed_delta_and_screen_coordinates'
     }
-    if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B8_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B4_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B6B2_QUIT_REQUIRED -eq 'true') {
+    if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B8_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B4_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B6B2_QUIT_REQUIRED -eq 'true' -or $env:FLASH_SHOT_S2A_GAIN_UI_REQUIRED -eq 'true') {
       $uiEvidence = Join-Path $evidence 'b3-native-ui'
       New-Item -ItemType Directory -Path $uiEvidence -Force | Out-Null
       $sessionId = (Get-Process -Id $PID).SessionId
@@ -318,6 +322,9 @@ try {
       $exe = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\flash-shot.exe'
       if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B8_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
         & .\scripts\test-b3-native-ui.ps1 -EvidenceRoot $uiEvidence -Executable $exe
+      }
+      if ($env:FLASH_SHOT_S2A_GAIN_UI_REQUIRED -eq 'true') {
+        & .\scripts\test-recording-gain-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 's2a-gain-native-ui') -Executable $exe
       }
       if ($env:FLASH_SHOT_B4_UI_REQUIRED -eq 'true') {
         & .\scripts\test-gpui-upgrade-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'b4-native-ui') -Executable $exe -ScrollCorrectness
