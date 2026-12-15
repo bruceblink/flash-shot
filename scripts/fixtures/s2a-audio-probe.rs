@@ -44,7 +44,7 @@ fn main() -> ExitCode {
     if !path.is_absolute()
         || path
             .file_name()
-            .is_none_or(|name| name != "audio-probes.log")
+            .is_none_or(|name| name != "audio-probes.log" && name != "restart-audio-probes.log")
     {
         return ExitCode::from(2);
     }

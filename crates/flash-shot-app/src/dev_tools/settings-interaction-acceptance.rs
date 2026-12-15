@@ -47,6 +47,7 @@ struct Options {
     exercise_record_success: bool,
     exercise_record_gain: bool,
     exercise_record_gain_source_cycle: bool,
+    resume_record_gain_session: Option<u32>,
     exercise_library_format: bool,
     exercise_library_search_selection: bool,
     exercise_library_single_delete: bool,
@@ -81,6 +82,8 @@ struct Report {
     action_steps: Vec<ActionStepReport>,
     recording_success: Option<RecordingSuccessReport>,
     recording_gain: Option<RecordingGainReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recording_gain_restart: Option<RecordingGainRestartReport>,
     library_search_selection: Option<LibrarySearchSelectionReport>,
     library_single_delete: Option<LibrarySingleDeleteReport>,
     library_open_copy: Option<LibraryOpenCopyReport>,
@@ -133,6 +136,25 @@ struct RecordingGainReport {
     locked_save_preserved_bytes: bool,
     saved_values: [i8; 2],
     source_cycle_steps: Vec<RecordingGainCycleStep>,
+}
+
+#[cfg(windows)]
+struct RecordingGainRestartProfile {
+    previous_pid: u32,
+    directory: PathBuf,
+    saved_values: [i8; 2],
+}
+
+#[cfg(windows)]
+#[derive(Serialize)]
+struct RecordingGainRestartReport {
+    previous_pid: u32,
+    process_pid: u32,
+    saved_values: [i8; 2],
+    initial_gain: i8,
+    initial_screenshot: String,
+    source_cycle_steps: Vec<RecordingGainCycleStep>,
+    settings_preserved_bytes: bool,
 }
 
 #[cfg(windows)]
@@ -280,6 +302,7 @@ impl Options {
             exercise_record_success: false,
             exercise_record_gain: false,
             exercise_record_gain_source_cycle: false,
+            resume_record_gain_session: None,
             exercise_library_format: false,
             exercise_library_search_selection: false,
             exercise_library_single_delete: false,
@@ -308,6 +331,17 @@ impl Options {
                 "--exercise-record-gain" => options.exercise_record_gain = true,
                 "--exercise-record-gain-source-cycle" => {
                     options.exercise_record_gain_source_cycle = true
+                }
+                "--resume-record-gain-session" => {
+                    let session = required_value(args.next(), "resume-record-gain-session")?;
+                    let pid = session
+                        .strip_prefix("session-")
+                        .and_then(|value| value.parse::<u32>().ok())
+                        .filter(|pid| *pid != 0 && session == format!("session-{pid}"))
+                        .ok_or_else(|| "resume requires a session-<pid> name".to_owned())?;
+                    if options.resume_record_gain_session.replace(pid).is_some() {
+                        return Err("resume session must be specified only once".to_owned());
+                    }
                 }
                 "--exercise-library-format" => options.exercise_library_format = true,
                 "--exercise-library-search-selection" => {
@@ -373,7 +407,10 @@ impl Options {
         if options.exercise_record_gain_source_cycle && !options.exercise_record_gain {
             return Err("source cycling requires --exercise-record-gain".to_owned());
         }
-        if options.exercise_record_gain
+        if options.resume_record_gain_session.is_some() && options.exercise_record_gain {
+            return Err("restart must not seed or change gain settings".to_owned());
+        }
+        if (options.exercise_record_gain || options.resume_record_gain_session.is_some())
             && (options.width < 900
                 || options.height < 700
                 || options.exercise_record_support
@@ -396,7 +433,7 @@ impl Options {
 }
 
 fn usage() -> String {
-    "usage: settings-interaction-acceptance --allow-input [--exercise-app-update] [--exercise-record-support] [--exercise-record-start] [--exercise-record-success] [--exercise-record-gain] [--exercise-record-gain-source-cycle] [--exercise-library-format] [--exercise-library-search-selection] [--exercise-library-single-delete] [--exercise-library-open-copy] [--exercise-library-retention] [--exercise-library-pin] [--exercise-pin-appearance] [--output-dir <path>] [--width <px>] [--height <px>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
+    "usage: settings-interaction-acceptance --allow-input [--exercise-app-update] [--exercise-record-support] [--exercise-record-start] [--exercise-record-success] [--exercise-record-gain] [--exercise-record-gain-source-cycle] [--resume-record-gain-session <session-pid>] [--exercise-library-format] [--exercise-library-search-selection] [--exercise-library-single-delete] [--exercise-library-open-copy] [--exercise-library-retention] [--exercise-library-pin] [--exercise-pin-appearance] [--output-dir <path>] [--width <px>] [--height <px>] [--timeout-ms <3000-60000>] [--settle-ms <100-5000>] [--locale <en|zh-CN>] [--theme <dark|light>]".to_owned()
 }
 
 fn required_value(value: Option<std::ffi::OsString>, name: &str) -> Result<String, String> {
@@ -464,13 +501,97 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+/// Only a completed sibling acceptance session may supply a restart profile.
+#[cfg(any(windows, test))]
+fn restart_profile_directory(
+    root: &std::path::Path,
+    previous: u32,
+    current: u32,
+) -> io::Result<PathBuf> {
+    if previous == 0 || previous == current {
+        return Err(io::Error::other(
+            "restart requires a different prior process",
+        ));
+    }
+    let root = root.canonicalize()?;
+    let directory = root.join(format!("session-{previous}"));
+    if !fs::symlink_metadata(&directory)?.is_dir() || directory.canonicalize()? != directory {
+        return Err(io::Error::other(
+            "restart profile is not an isolated sibling directory",
+        ));
+    }
+    for name in ["settings.json", "report.json"] {
+        let path = directory.join(name);
+        if !fs::symlink_metadata(&path)?.is_file() || path.canonicalize()? != path {
+            return Err(io::Error::other(
+                "restart profile requires regular local files",
+            ));
+        }
+    }
+    Ok(directory)
+}
+
+/// Verify the prior evidence and load the exact original settings bytes through the product loader.
+#[cfg(any(windows, test))]
+fn load_restart_settings(
+    directory: &std::path::Path,
+    exit_path: &std::path::Path,
+    previous_pid: u32,
+    locale: Locale,
+    theme: ThemeMode,
+    expected: [i8; 2],
+) -> io::Result<(UserSettings, PathBuf, Vec<u8>)> {
+    let exit = fs::read_to_string(exit_path)?;
+    if !exit
+        .lines()
+        .eq([format!("PID={previous_pid}").as_str(), "EXIT=0"])
+    {
+        return Err(io::Error::other("prior process did not exit successfully"));
+    }
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join("report.json"))?)
+            .map_err(io::Error::other)?;
+    if report["schema"] != 13
+        || report["status"] != "passed"
+        || report["locale"] != locale.label()
+        || report["theme"] != theme.label()
+        || report["recording_gain"]["saved_values"] != serde_json::json!(expected)
+    {
+        return Err(io::Error::other(
+            "prior source-cycle report does not match restart case",
+        ));
+    }
+    let bytes = fs::read(directory.join("settings.json"))?;
+    let (settings, path) = UserSettings::load(directory)?;
+    if path != directory.join("settings.json")
+        || [
+            settings.recording_microphone_gain_db,
+            settings.recording_system_audio_gain_db,
+        ] != expected
+        || settings.locale != locale
+        || settings.theme_mode != theme
+        || fs::read(&path)? != bytes
+    {
+        return Err(io::Error::other(
+            "loaded profile does not match the previous session",
+        ));
+    }
+    Ok((settings, path, bytes))
+}
+
 #[cfg(windows)]
 /// Creates an isolated GPUI settings process and the worker that sends authorized desktop input.
 fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&options.output_dir)?;
     let output_dir = std::path::absolute(&options.output_dir)?;
     let session_dir = output_dir.join(format!("session-{}", std::process::id()));
-    if options.exercise_record_gain_source_cycle {
+    let restarting = options.resume_record_gain_session.is_some();
+    if options.exercise_record_gain_source_cycle || restarting {
+        let log_name = if restarting {
+            "restart-audio-probes.log"
+        } else {
+            "audio-probes.log"
+        };
         // Only the dedicated test executable and a fresh per-case log are accepted.
         // The CI script compiles this executable directly from the fixture source.
         let executable = std::env::var_os("FLASH_SHOT_FFMPEG").map(PathBuf::from);
@@ -481,8 +602,8 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 && path
                     .file_name()
                     .is_some_and(|name| name == "s2a-audio-fixture.exe")
-        }) || log.as_ref() != Some(&output_dir.join("audio-probes.log"))
-            || output_dir.join("audio-probes.log").exists()
+        }) || log.as_ref() != Some(&output_dir.join(log_name))
+            || output_dir.join(log_name).exists()
         {
             return Err(io::Error::other(
                 "source cycling requires the isolated audio probe fixture and a fresh per-case log",
@@ -490,7 +611,7 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
     }
-    if options.exercise_record_gain {
+    if options.exercise_record_gain || restarting {
         // Never reuse or overwrite an existing profile.
         fs::create_dir(&session_dir)?;
     } else {
@@ -538,18 +659,45 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         fs::create_dir_all(&recording_dir)?;
         settings.recording_directory = Some(recording_dir);
     }
-    let settings_path = session_dir.join("settings.json");
-    if options.exercise_record_gain {
+    let mut settings_path = session_dir.join("settings.json");
+    let mut restart_profile = None;
+    let mut restart_bytes = None;
+    if options.exercise_record_gain || restarting {
         // A named device is only an Automatic-selection fixture. No physical device
         // discovery or recording is requested. Require exactly one fixture before any input.
         let mic = std::env::var("FLASH_SHOT_RECORDING_MICROPHONE").ok();
         let system = std::env::var("FLASH_SHOT_RECORDING_SYSTEM_AUDIO").ok();
-        match (mic.as_deref(), system.as_deref()) {
-            (Some("S2a fixture microphone"), None) => settings.recording_system_audio_gain_db = -6,
-            (None, Some("S2a fixture system")) => settings.recording_microphone_gain_db = -6,
+        let expected = match (mic.as_deref(), system.as_deref()) {
+            (Some("S2a fixture microphone"), None) => [2, -5],
+            (None, Some("S2a fixture system")) => [-5, 2],
             _ => return Err(io::Error::other("exactly one S2a fixture source is required").into()),
+        };
+        if let Some(previous_pid) = options.resume_record_gain_session {
+            let directory = restart_profile_directory(&output_dir, previous_pid, process::id())?;
+            let (loaded, loaded_path, bytes) = load_restart_settings(
+                &directory,
+                &output_dir.join("process-exit.txt"),
+                previous_pid,
+                options.locale,
+                options.theme,
+                expected,
+            )?;
+            settings = loaded;
+            settings_path = loaded_path;
+            restart_bytes = Some(bytes);
+            restart_profile = Some(RecordingGainRestartProfile {
+                previous_pid,
+                directory,
+                saved_values: expected,
+            });
+        } else {
+            if expected[0] == 2 {
+                settings.recording_system_audio_gain_db = -6;
+            } else {
+                settings.recording_microphone_gain_db = -6;
+            }
+            settings.save(&settings_path)?;
         }
-        settings.save(&settings_path)?;
     }
     if options.exercise_record_support || options.exercise_record_start {
         // SAFETY: the isolated runner sets this before starting GPUI or the input worker, and
@@ -577,6 +725,7 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         exercise_record_success: options.exercise_record_success,
         exercise_record_gain: options.exercise_record_gain,
         exercise_record_gain_source_cycle: options.exercise_record_gain_source_cycle,
+        restart_profile,
         exercise_library_format: options.exercise_library_format,
         exercise_library_search_selection: options.exercise_library_search_selection,
         exercise_library_single_delete: options.exercise_library_single_delete,
@@ -608,7 +757,7 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         performance,
         history,
         settings,
-        settings_path,
+        settings_path.clone(),
         SettingsInteractionAcceptanceOptions {
             width: options.width as f32,
             height: options.height as f32,
@@ -644,6 +793,11 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         remove_acceptance_history_root(&history_dir)?;
     }
     application_result?;
+    if let Some(bytes) = restart_bytes
+        && fs::read(&settings_path)? != bytes
+    {
+        return Err(io::Error::other("restart changed the original profile").into());
+    }
     if let Ok(error) = input_error_rx.try_recv() {
         return Err(io::Error::other(error).into());
     }
@@ -842,6 +996,104 @@ mod tests {
     }
 
     #[test]
+    fn s2a_restart_requires_prior_session_name_and_no_mutating_exercise() {
+        let parse = |args: &[&str]| Options::parse_args(args.iter().copied().map(OsString::from));
+        let valid = [
+            "--allow-input",
+            "--resume-record-gain-session",
+            "session-123",
+            "--width",
+            "980",
+            "--height",
+            "700",
+        ];
+        assert_eq!(parse(&valid).unwrap().resume_record_gain_session, Some(123));
+        for name in [
+            "../session-123",
+            "session-0",
+            "session-0123",
+            "session-123/settings.json",
+            "session-4294967296",
+        ] {
+            let mut args = valid;
+            args[2] = name;
+            assert!(parse(&args).is_err(), "{name}");
+        }
+        assert!(parse(&valid[1..]).is_err());
+        assert!(parse(&valid[..3]).is_err());
+        for flag in [
+            "--exercise-record-gain",
+            "--exercise-record-gain-source-cycle",
+            "--exercise-record-start",
+            "--exercise-record-success",
+            "--exercise-app-update",
+            "--exercise-library-format",
+            "--exercise-pin-appearance",
+        ] {
+            let mut args = valid.to_vec();
+            args.push(flag);
+            assert!(parse(&args).is_err(), "{flag}");
+        }
+    }
+
+    #[test]
+    fn s2a_restart_requires_distinct_existing_profile_files() {
+        let root =
+            std::env::temp_dir().join(format!("flash-shot-restart-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&root).unwrap();
+        let session = root.join("session-123");
+        std::fs::create_dir(&session).unwrap();
+        assert!(super::restart_profile_directory(&root, 123, 123).is_err());
+        assert!(super::restart_profile_directory(&root, 123, 456).is_err());
+        let mut settings = super::UserSettings::default();
+        settings.locale = super::Locale::English;
+        settings.theme_mode = super::ThemeMode::Dark;
+        settings.recording_microphone_gain_db = 2;
+        settings.recording_system_audio_gain_db = -5;
+        let path = session.join("settings.json");
+        settings.save(&path).unwrap();
+        assert!(super::restart_profile_directory(&root, 123, 456).is_err());
+        let report = serde_json::json!({
+            "schema": 13, "status": "passed",
+            "locale": settings.locale.label(), "theme": settings.theme_mode.label(),
+            "recording_gain": {"saved_values": [2, -5]}
+        });
+        std::fs::write(
+            session.join("report.json"),
+            serde_json::to_vec(&report).unwrap(),
+        )
+        .unwrap();
+        let directory = super::restart_profile_directory(&root, 123, 456).unwrap();
+        assert_eq!(directory, session.canonicalize().unwrap());
+        let exit_path = root.join("process-exit.txt");
+        let load = |pid, expected| {
+            super::load_restart_settings(
+                &directory,
+                &exit_path,
+                pid,
+                settings.locale,
+                settings.theme_mode,
+                expected,
+            )
+        };
+        std::fs::write(&exit_path, "PID=123\nEXIT=1\n").unwrap();
+        assert!(load(123, [2, -5]).is_err());
+        std::fs::write(&exit_path, "PID=123\nEXIT=0\n").unwrap();
+        assert!(load(124, [2, -5]).is_err());
+        assert!(load(123, [-5, 2]).is_err());
+        let (loaded, loaded_path, bytes) = load(123, [2, -5]).unwrap();
+        assert_eq!(loaded.recording_microphone_gain_db, 2);
+        assert_eq!(loaded.recording_system_audio_gain_db, -5);
+        assert_eq!(loaded_path, directory.join("settings.json"));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::write(&path, b"{}").unwrap();
+        assert!(load(123, [2, -5]).is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert!(load(123, [2, -5]).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn input_requires_the_explicit_opt_in_argument() {
         assert!(Options::parse_args(std::iter::empty()).is_err());
         let options = Options::parse_args([OsString::from("--allow-input")].into_iter()).unwrap();
@@ -852,6 +1104,7 @@ mod tests {
         assert!(!options.exercise_record_success);
         assert!(!options.exercise_record_gain);
         assert!(!options.exercise_record_gain_source_cycle);
+        assert!(options.resume_record_gain_session.is_none());
         assert!(!options.exercise_library_format);
         assert!(!options.exercise_library_search_selection);
         assert!(!options.exercise_library_single_delete);
