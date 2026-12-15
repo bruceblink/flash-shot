@@ -9,6 +9,8 @@ use crate::audio_pcm::{LoopbackPcmFormat, LoopbackPcmPacket};
 mod capture;
 #[cfg(any(windows, test))]
 pub mod named_pipe;
+#[cfg(any(windows, test))]
+pub mod pipe_stream;
 pub mod transport;
 use std::{io, marker::PhantomData, rc::Rc};
 

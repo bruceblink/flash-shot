@@ -179,6 +179,9 @@ try {
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::named_pipe::tests::native::s2b_pcm_pipe_native_connect_timeout_cancel_and_peer_loss'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::named_pipe::tests::native::s2b_pcm_pipe_native_late_client_and_cancelled_write'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::named_pipe::tests::native::s2b_pcm_pipe_native_stalled_reader_has_bounded_failure'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::pipe_stream::tests::s2b_pipe_pump_fifo_silence_and_exact_receipt'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::pipe_stream::tests::s2b_pipe_pump_rejects_continuity_flags_before_writing'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::pipe_stream::tests::s2b_pipe_pump_idle_cancel_abort_and_sink_failure_are_terminal'
     }
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::support::recording_probe::tests::s2b_audio_probe_requires_exactly_one_valid_aac_track'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_requires_explicit_authorization_and_exact_configuration'
@@ -265,6 +268,9 @@ try {
         $env:FLASH_SHOT_S2B_CORE_AUDIO_REPORT = $previousCoreAudioReport
       }
     }
+    if ($env:FLASH_SHOT_S2B_PIPE_REQUIRED -eq 'true' -and $env:FLASH_SHOT_B5_PROBE_REQUIRED -ne 'true') {
+      throw 'Real FFmpeg PCM pipe gate requires the real FFmpeg support gate.'
+    }
     if ($env:FLASH_SHOT_B5_PROBE_REQUIRED -eq 'true') {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Real FFmpeg support gate requires a disposable hosted Windows runner.'
@@ -307,6 +313,44 @@ try {
         if ([regex]::Matches($log,'B5_PROBE_REAL_SUPPORT_PASS version=[^\r\n]+ inputs=[1-9][0-9]* display=true').Count -ne 1 -or
             $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
           throw 'Actual FFmpeg support check did not produce required pass evidence.'
+        }
+        if ($env:FLASH_SHOT_S2B_PIPE_REQUIRED -eq 'true') {
+          $previousPipeRoot = $env:FLASH_SHOT_S2B_PIPE_EVIDENCE_ROOT
+          $pipeRoot = Join-Path $evidence 's2b-ffmpeg-pipe'
+          try {
+            $env:FLASH_SHOT_S2B_PIPE_EVIDENCE_ROOT = $pipeRoot
+            Invoke-CheckedCargo -Name 's2b-ffmpeg-pipe' -CargoArgs @('test','--locked','-p','flash-shot-infra-windows','--lib','--target','x86_64-pc-windows-msvc','audio_session::pipe_stream::tests::real::s2b_real_ffmpeg_named_pipe_roundtrip_when_requested','--','--exact','--nocapture')
+            $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 's2b-ffmpeg-pipe.log')
+            if ([regex]::Matches($log,'S2B_PCM_PIPE_ROUNDTRIP_PASS cases=8 bytes=1603407 peer_exit_rejected=true physical_capture=false').Count -ne 1 -or
+                $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
+              throw 'Actual FFmpeg named pipe roundtrip did not provide exact pass evidence.'
+            }
+            $samples = [ordered]@{s16le=2;s24le=3;s32le=4;f32le=4}
+            $receipts = @()
+            foreach ($format in $samples.Keys) {
+              foreach ($channels in @(1,2)) {
+                $name = "$format-$channels"
+                $bytes = 41113 * $channels * $samples[$format]
+                $marker = "S2B_PCM_PIPE_CASE name=$name frames=41113 bytes=$bytes exit=0 exact=true"
+                if ([regex]::Matches($log,[regex]::Escape($marker)).Count -ne 1) { throw "Missing actual FFmpeg pipe case $name" }
+                $expected = Join-Path $pipeRoot "$name-expected.raw"
+                $received = Join-Path $pipeRoot "$name-received.raw"
+                $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $expected).Hash.ToLowerInvariant()
+                $receivedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $received).Hash.ToLowerInvariant()
+                if ((Get-Item -LiteralPath $expected).Length -ne $bytes -or
+                    (Get-Item -LiteralPath $received).Length -ne $bytes -or $expectedHash -cne $receivedHash) {
+                  throw "Actual FFmpeg pipe payload mismatch: $name"
+                }
+                $receipts += [ordered]@{name=$name; frames=41113; bytes=$bytes; expected_sha256=$expectedHash; received_sha256=$receivedHash}
+              }
+            }
+            [ordered]@{schema_version=1; source='synthetic_pcm_fifo_named_pipe'; ffmpeg_sha256=$toolHash; physical_capture_performed=$false; peer_exit_rejected=$true; cases=$receipts} |
+              ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pipeRoot 'report.json')
+            'PASS: actual FFmpeg named pipe exact PCM through EOF; peer early exit rejected; no device opened' |
+              Set-Content -LiteralPath (Join-Path $pipeRoot 'gate.txt')
+          } finally {
+            $env:FLASH_SHOT_S2B_PIPE_EVIDENCE_ROOT = $previousPipeRoot
+          }
         }
         if ($env:FLASH_SHOT_S2B_PCM_REQUIRED -eq 'true') {
           $previousPcmRoot = $env:FLASH_SHOT_S2B_PCM_EVIDENCE_ROOT
