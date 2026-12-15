@@ -8,6 +8,8 @@ use crate::audio_pcm::{LoopbackPcmFormat, LoopbackPcmPacket};
 #[cfg(any(windows, test))]
 mod capture;
 #[cfg(any(windows, test))]
+pub mod capture_worker;
+#[cfg(any(windows, test))]
 pub mod named_pipe;
 #[cfg(any(windows, test))]
 pub mod pipe_stream;

@@ -182,6 +182,13 @@ try {
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::pipe_stream::tests::s2b_pipe_pump_fifo_silence_and_exact_receipt'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::pipe_stream::tests::s2b_pipe_pump_rejects_continuity_flags_before_writing'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_session::pipe_stream::tests::s2b_pipe_pump_idle_cancel_abort_and_sink_failure_are_terminal'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture_worker::tests::s2b_capture_worker_prepares_then_starts_stops_and_drains'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture_worker::tests::s2b_capture_worker_cancel_before_start_never_opens_capture'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture_worker::tests::s2b_capture_worker_backpressure_and_consumer_loss_stop_capture'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture_worker::tests::s2b_capture_worker_pending_packet_survives_stop_and_backpressure'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture_worker::tests::s2b_capture_worker_errors_never_publish_normal_finish'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture_worker::tests::s2b_capture_worker_timeout_keeps_join_handle_and_preparation_expires'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::capture_worker::tests::s2b_capture_worker_running_cancel_wakes_fifo_and_joins'
     }
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::support::recording_probe::tests::s2b_audio_probe_requires_exactly_one_valid_aac_track'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_requires_explicit_authorization_and_exact_configuration'
