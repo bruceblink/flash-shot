@@ -460,3 +460,45 @@ fn s2b_real_audio_inventory_when_requested() {
         microphones.len()
     );
 }
+
+/// Explicit hosted-Windows preflight of native metadata only. Ordinary test
+/// runs never call Core Audio, and this probe never activates IAudioClient.
+#[cfg(windows)]
+#[test]
+fn s2b_real_native_render_inventory_when_requested() {
+    let Some(report_path) = std::env::var_os("FLASH_SHOT_S2B_CORE_AUDIO_REPORT") else {
+        return;
+    };
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted")
+    );
+    let inventory = flash_shot_infra_windows::audio_endpoint::discover_render_endpoints().unwrap();
+    let ids = inventory.active_ids();
+    let default_id = inventory.default_multimedia_id();
+    assert!(default_id.is_none_or(|id| ids.iter().any(|candidate| candidate == id)));
+    let report = serde_json::json!({
+        "schema_version": 1,
+        "source": "Windows Core Audio IMMDeviceEnumerator",
+        "flow": "render",
+        "state": "active",
+        "default_role": "multimedia",
+        "active_endpoint_ids": ids,
+        "default_endpoint_id": default_id,
+        "native_loopback_verified": false,
+        "capture_performed": false,
+        "capture_verified": false,
+    });
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(report_path)
+        .unwrap();
+    serde_json::to_writer_pretty(&mut file, &report).unwrap();
+    file.sync_all().unwrap();
+    println!(
+        "S2B_CORE_AUDIO_INVENTORY_PASS active_endpoints={} default_present={} loopback_verified=false",
+        ids.len(),
+        default_id.is_some()
+    );
+}
