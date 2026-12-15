@@ -144,6 +144,10 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b5_probe_live_read_error_and_owned_child_reap'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b5_probe_missing_executable_and_read_only_arguments'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::support::recording_probe::tests::s2b_silent_probe_inspects_all_streams_and_rejects_unexpected_audio'
+    foreach ($logName in @('workspace-tests','workspace-all-features-tests')) {
+      Assert-ExecutedTest -LogName $logName -TestName 'recording::tests::s2b_dshow_tagged_audio_listing_preserves_names_and_rejects_non_audio'
+      Assert-ExecutedTest -LogName $logName -TestName 'recording::tests::s2b_dshow_explicit_type_overrides_legacy_section'
+    }
     if ($env:FLASH_SHOT_B5_PROBE_REQUIRED -eq 'true') {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Real FFmpeg support gate requires a disposable hosted Windows runner.'
@@ -186,6 +190,39 @@ try {
         if ([regex]::Matches($log,'B5_PROBE_REAL_SUPPORT_PASS version=[^\r\n]+ inputs=[1-9][0-9]* display=true').Count -ne 1 -or
             $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
           throw 'Actual FFmpeg support check did not produce required pass evidence.'
+        }
+        if ($env:FLASH_SHOT_S2B_AUDIO_PREFLIGHT_REQUIRED -eq 'true') {
+          $previousReport = $env:FLASH_SHOT_S2B_AUDIO_PREFLIGHT_REPORT
+          $reportPath = Join-Path $evidence 's2b-audio-preflight.json'
+          try {
+            $env:FLASH_SHOT_S2B_AUDIO_PREFLIGHT_REPORT = $reportPath
+            Invoke-CheckedCargo -Name 's2b-audio-preflight' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','recording::probe_tests::s2b_real_audio_inventory_when_requested','--','--exact','--nocapture')
+            $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 's2b-audio-preflight.log')
+            $report = Get-Content -Raw -LiteralPath $reportPath | ConvertFrom-Json
+            if ([regex]::Matches($log,'S2B_AUDIO_PREFLIGHT_PASS dshow=(true|false) microphone_candidates=[0-9]+ wasapi=(true|false) capture_verified=false').Count -ne 1 -or
+                $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
+                $report.schema_version -ne 1 -or $report.ffmpeg_executable -cne $ffmpeg -or
+                [string]::IsNullOrWhiteSpace($report.ffmpeg_version) -or
+                $report.capture_performed -ne $false -or $report.capture_verified -ne $false -or
+                $report.probe_cleanup_confirmed -ne $true) {
+              throw 'Real audio inventory preflight did not produce the required read-only evidence.'
+            }
+            $micCount = @($report.microphone_candidates).Count
+            $systemCount = @($report.system_audio_candidates).Count
+            $expectedMic = if (-not $report.dshow_supported) { 'backend_unsupported' } elseif ($micCount -eq 0) { 'no_candidate_listed' } else { 'candidate_listed_unverified' }
+            $expectedSystem = if ($report.wasapi_supported) { 'default_candidate_unverified' } else { 'backend_unsupported' }
+            if ($report.microphone_status -cne $expectedMic -or $report.system_audio_status -cne $expectedSystem -or
+                ($report.dshow_supported -and [string]::IsNullOrWhiteSpace($report.dshow_listing)) -or
+                (-not $report.dshow_supported -and ($micCount -ne 0 -or $null -ne $report.dshow_listing)) -or
+                ($report.wasapi_supported -and ($systemCount -ne 1 -or $report.system_audio_candidates[0] -cne 'default')) -or
+                (-not $report.wasapi_supported -and $systemCount -ne 0)) {
+              throw 'Audio inventory candidate and capability evidence disagree.'
+            }
+            'PASS: actual read-only audio inventory; BLOCKED: device capture not verified' |
+              Set-Content -LiteralPath (Join-Path $evidence 's2b-audio-preflight-gate.txt')
+          } finally {
+            $env:FLASH_SHOT_S2B_AUDIO_PREFLIGHT_REPORT = $previousReport
+          }
         }
         if ($env:FLASH_SHOT_B6B2_REQUIRED -eq 'true') {
           $previousSyntheticRequired = $env:FLASH_SHOT_B6B2_REAL_REQUIRED

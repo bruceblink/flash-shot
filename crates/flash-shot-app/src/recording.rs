@@ -185,26 +185,48 @@ pub(crate) fn discover_audio_sources_cancellable(
     cancellation: &ProbeCancellation,
 ) -> io::Result<Vec<AudioSource>> {
     let capabilities = discover_cancellable(cancellation)?;
-    let mut sources = Vec::new();
-    if capabilities.supports_microphone_capture() {
-        let output = run_listing_probe(
+    Ok(discover_audio_inventory(&capabilities, cancellation)?.sources)
+}
+
+/// A read-only list of candidates, not evidence that any device can be opened.
+struct AudioInventory {
+    sources: Vec<AudioSource>,
+    #[cfg(all(test, windows))]
+    dshow_listing: Option<String>,
+}
+
+fn discover_audio_inventory(
+    capabilities: &FfmpegCapabilities,
+    cancellation: &ProbeCancellation,
+) -> io::Result<AudioInventory> {
+    let dshow_listing = if capabilities.supports_microphone_capture() {
+        Some(run_listing_probe(
             capabilities.executable(),
             DSHOW_AUDIO_DEVICE_ARGUMENTS,
             cancellation,
-        )?;
-        sources.extend(
-            parse_dshow_audio_devices(&output)
-                .into_iter()
-                .map(|device| AudioSource::Microphone { device }),
-        );
-    }
+        )?)
+    } else {
+        None
+    };
+    let mut sources = dshow_listing
+        .as_deref()
+        .into_iter()
+        .flat_map(parse_dshow_audio_devices)
+        .map(|device| AudioSource::Microphone { device })
+        .collect::<Vec<_>>();
     if capabilities.supports_system_audio_capture() {
+        // This is a backend capability and default endpoint candidate only.
+        // FFmpeg has not opened or verified the endpoint.
         sources.push(AudioSource::SystemAudio {
             device: "default".to_owned(),
         });
     }
     cancellation.check()?;
-    Ok(sources)
+    Ok(AudioInventory {
+        sources,
+        #[cfg(all(test, windows))]
+        dshow_listing,
+    })
 }
 
 /// Explicit local audio selection loaded without probing or opening a device.
@@ -1929,26 +1951,38 @@ fn parse_dshow_audio_devices(output: &str) -> Vec<String> {
     let mut devices = Vec::new();
     let mut in_audio_section = false;
     for line in output.lines() {
-        let line = line.trim();
-        if line.contains("DirectShow audio devices") {
+        // Accept only DirectShow diagnostics, never a quoted device name in
+        // another component's error message.
+        let Some((prefix, message)) = line.trim().split_once(']') else {
+            continue;
+        };
+        if !prefix.starts_with("[dshow @ ") {
+            continue;
+        }
+        let message = message.trim();
+        if message.starts_with("DirectShow audio devices") {
             in_audio_section = true;
             continue;
         }
-        if line.contains("DirectShow video devices") {
+        if message.starts_with("DirectShow video devices") {
             in_audio_section = false;
             continue;
         }
-        if !in_audio_section || line.contains("Alternative name") {
-            continue;
-        }
-        let Some((_, quoted)) = line.split_once('"') else {
-            continue;
-        };
-        let Some((name, _)) = quoted.split_once('"') else {
+        // Older FFmpeg lists quoted names under a section. Newer versions
+        // tag each entry explicitly. An explicit type overrides section state.
+        // Alternative names and other diagnostic lines do not start with a quote.
+        let Some(quoted) = message.strip_prefix('"') else {
             continue;
         };
-        let name = name.trim();
-        if !name.is_empty() && !devices.iter().any(|device| device == name) {
+        let Some((name, suffix)) = quoted.rsplit_once('"') else {
+            continue;
+        };
+        let is_audio = match suffix.trim() {
+            "(audio)" => true,
+            "" => in_audio_section,
+            _ => false,
+        };
+        if is_audio && !name.trim().is_empty() && !devices.iter().any(|device| device == name) {
             devices.push(name.to_owned());
         }
     }
@@ -2073,6 +2107,48 @@ mod tests {
         assert_eq!(
             parse_dshow_audio_devices(DSHOW_DEVICES),
             ["Microphone (USB Audio)", "Line In"]
+        );
+    }
+
+    #[test]
+    fn s2b_dshow_tagged_audio_listing_preserves_names_and_rejects_non_audio() {
+        let listing = r#"
+[dshow @ 000001] "Integrated Camera" (video)
+[dshow @ 000001]   Alternative name "@device_pnp_camera"
+[dshow @ 000001] "麦克风 (USB Audio)" (audio)
+[dshow @ 000001]   Alternative name "@device_cm_audio"
+[dshow @ 000001] "  Line In  " (audio)
+[dshow @ 000001] "麦克风 (USB Audio)" (audio)
+[dshow @ 000001] "" (audio)
+[dshow @ 000001] " " (audio)
+[dshow @ 000001] "Unknown" (none)
+[dshow @ 000001] "Unclassified"
+[other @ 000001] "Not DirectShow" (audio)
+[dshow @ 000001] Could not open audio device "Not a candidate" (audio)
+"#;
+        assert_eq!(
+            parse_dshow_audio_devices(listing),
+            ["麦克风 (USB Audio)", "  Line In  "]
+        );
+        assert!(parse_dshow_audio_devices("[dshow @ 000001] no devices").is_empty());
+    }
+
+    #[test]
+    fn s2b_dshow_explicit_type_overrides_legacy_section() {
+        let listing = r#"
+[dshow @ 000001] DirectShow audio devices
+[dshow @ 000001] "Legacy microphone"
+[dshow @ 000001] "Camera" (video)
+[dshow @ 000001] "Unknown" (none)
+[dshow @ 000001] Failed to open "Unrelated"
+[other @ 000001] "Not DirectShow"
+[dshow @ 000001] DirectShow video devices
+[dshow @ 000001] "Legacy camera"
+[dshow @ 000001] "Tagged microphone" (audio)
+"#;
+        assert_eq!(
+            parse_dshow_audio_devices(listing),
+            ["Legacy microphone", "Tagged microphone"]
         );
     }
 
