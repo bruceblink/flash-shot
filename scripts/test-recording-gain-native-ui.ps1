@@ -10,6 +10,35 @@ $null = New-Item -ItemType Directory -Path $EvidenceRoot -Force
 $status = Join-Path $EvidenceRoot 'ui-status.txt'
 'INCOMPLETE' | Set-Content -LiteralPath $status
 $fixtureDir = $null
+
+function Invoke-NativeGainProcess($start, $caseRoot, $CaseName, $Prefix) {
+    $proc = [Diagnostics.Process]::new()
+    $proc.StartInfo = $start
+    $started = $false
+    try {
+        if (-not $proc.Start()) { throw "Could not start $CaseName." }
+        $started = $true
+        $nativePid = $proc.Id
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(180000)) { throw "$CaseName exceeded its timeout." }
+        if ($proc.ExitCode -ne 0) { throw "$CaseName failed: exit $($proc.ExitCode)." }
+    } finally {
+        try {
+            if ($started) {
+                if (-not $proc.HasExited) { $proc.Kill($true); if (-not $proc.WaitForExit(10000)) { throw 'Native process did not terminate.' } }
+                @("PID=$nativePid","EXIT=$($proc.ExitCode)") | Set-Content -LiteralPath (Join-Path $caseRoot "${Prefix}process-exit.txt")
+                if (-not $stdout.Wait(10000) -or -not $stderr.Wait(10000)) { throw 'Native output streams did not close.' }
+                $stdout.GetAwaiter().GetResult() | Set-Content -LiteralPath (Join-Path $caseRoot "${Prefix}stdout.log")
+                $stderrText = $stderr.GetAwaiter().GetResult()
+                $stderrText | Set-Content -LiteralPath (Join-Path $caseRoot "${Prefix}stderr.log")
+                if ($proc.ExitCode -ne 0) { Write-Host "Native diagnostic ($CaseName): $stderrText" }
+            }
+        } finally { $proc.Dispose() }
+    }
+    return $nativePid
+}
+
 try {
     $sessionId = (Get-Process -Id $PID).SessionId
     if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
@@ -59,30 +88,7 @@ try {
                 '--width','980','--height','700','--timeout-ms','20000','--output-dir',$caseRoot)) {
             $start.ArgumentList.Add($arg)
         }
-        $proc = [Diagnostics.Process]::new()
-        $proc.StartInfo = $start
-        $started = $false
-        try {
-            if (-not $proc.Start()) { throw "Could not start $($case.Name)." }
-            $started = $true
-            $nativePid = $proc.Id
-            $stdout = $proc.StandardOutput.ReadToEndAsync()
-            $stderr = $proc.StandardError.ReadToEndAsync()
-            if (-not $proc.WaitForExit(180000)) { throw "$($case.Name) exceeded its timeout." }
-            if ($proc.ExitCode -ne 0) { throw "$($case.Name) failed: exit $($proc.ExitCode)." }
-        } finally {
-            try {
-                if ($started) {
-                    if (-not $proc.HasExited) { $proc.Kill($true); if (-not $proc.WaitForExit(10000)) { throw 'Native process did not terminate.' } }
-                    @("PID=$nativePid","EXIT=$($proc.ExitCode)") | Set-Content -LiteralPath (Join-Path $caseRoot 'process-exit.txt')
-                    if (-not $stdout.Wait(10000) -or -not $stderr.Wait(10000)) { throw 'Native output streams did not close.' }
-                    $stdout.GetAwaiter().GetResult() | Set-Content -LiteralPath (Join-Path $caseRoot 'stdout.log')
-                    $stderrText = $stderr.GetAwaiter().GetResult()
-                    $stderrText | Set-Content -LiteralPath (Join-Path $caseRoot 'stderr.log')
-                    if ($proc.ExitCode -ne 0) { Write-Host "Native diagnostic ($($case.Name)): $stderrText" }
-                }
-            } finally { $proc.Dispose() }
-        }
+        $nativePid = Invoke-NativeGainProcess $start $caseRoot $case.Name ''
         $session = Join-Path $caseRoot "session-$nativePid"
         $report = Get-Content -Raw -LiteralPath (Join-Path $session 'report.json') | ConvertFrom-Json
         $gain = $report.recording_gain
@@ -155,6 +161,60 @@ try {
         }
         Write-Host "S2A_GAIN_UI_PASS $($case.Name) actions=$($gain.steps.Count) saved=$($gain.saved_values -join ',')"
         Write-Host "S2A_SOURCE_CYCLE_PASS $($case.Name) actions=$($cycles.Count) probes=$($probeLog.Count) saved=$($gain.saved_values -join ',')"
+
+        # Restart the same executable only after the first process exited successfully.
+        # The new process must read the original session settings; no copied or reseeded profile.
+        $profile = Join-Path $session 'settings.json'
+        $beforeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $profile).Hash
+        $start.ArgumentList.Clear()
+        $start.Environment['FLASH_SHOT_S2A_AUDIO_FIXTURE_LOG'] = Join-Path $caseRoot 'restart-audio-probes.log'
+        foreach ($arg in @('--allow-input','--resume-record-gain-session',"session-$nativePid",'--locale',$case.Locale,'--theme','dark',
+                '--width','980','--height','700','--timeout-ms','20000','--output-dir',$caseRoot)) {
+            $start.ArgumentList.Add($arg)
+        }
+        $restartPid = Invoke-NativeGainProcess $start $caseRoot "$($case.Name)-restart" 'restart-'
+        if ($restartPid -eq $nativePid) { throw 'Restart must have a distinct process identity.' }
+        $restartSession = Join-Path $caseRoot "session-$restartPid"
+        $restartReport = Get-Content -Raw -LiteralPath (Join-Path $restartSession 'report.json') | ConvertFrom-Json
+        $restart = $restartReport.recording_gain_restart
+        $automaticGain = if ($case.Source -eq 'microphone') { $mic } else { $system }
+        if ($restartReport.schema -ne 14 -or $restartReport.status -ne 'passed' -or -not $restartReport.input_authorized -or
+            $restartReport.locale -ne $case.ReportLocale -or $restartReport.theme -ne $report.theme -or
+            $null -ne $restartReport.recording_gain -or $restart.previous_pid -ne $nativePid -or $restart.process_pid -ne $restartPid -or
+            -not $restart.settings_preserved_bytes -or $restart.saved_values.Count -ne 2 -or
+            $restart.saved_values[0] -ne $mic -or $restart.saved_values[1] -ne $system -or
+            $restart.initial_gain -ne $automaticGain -or $restart.initial_screenshot -ne 'restart-initial.png' -or
+            (Get-Item -LiteralPath (Join-Path $restartSession $restart.initial_screenshot)).Length -le 0 -or
+            -not $restartReport.cleanup.cursor_restored -or -not $restartReport.cleanup.input_released -or
+            -not $restartReport.cleanup.window_demoted -or -not $restartReport.cleanup.process_exit_requested) {
+            throw "Invalid restart evidence for $($case.Name)."
+        }
+        $restartCycles = $restart.source_cycle_steps
+        if ($restartCycles.Count -ne 4) { throw 'Missing restart source switches.' }
+        $restartGains = @($null, $mic, $system, $automaticGain)
+        for ($j = 0; $j -lt 4; $j++) {
+            $step = $restartCycles[$j]
+            $name = $cycleNames[$j]
+            $action = "cycle-1-$name"
+            if ($step.action -ne $action -or $step.selection -cne $case.Labels[$j] -or
+                $step.selection_kind -cne $name -or $step.explicit_device -cne $cycleDevices[$j] -or
+                $step.observed_gain -ne $restartGains[$j] -or $step.saved_values.Count -ne 2 -or
+                $step.saved_values[0] -ne $mic -or $step.saved_values[1] -ne $system -or
+                $step.screenshot -ne "$action.png" -or
+                (Get-Item -LiteralPath (Join-Path $restartSession $step.screenshot)).Length -le 0) {
+                throw "Invalid restart source switch $action."
+            }
+        }
+        $restartProbes = @(Get-Content -LiteralPath (Join-Path $caseRoot 'restart-audio-probes.log'))
+        $expectedRestartProbes = @('version','formats','devices','listing') * 4
+        $afterHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $profile).Hash
+        if (($restartProbes -join ',') -cne ($expectedRestartProbes -join ',') -or $afterHash -cne $beforeHash -or
+            (Test-Path -LiteralPath (Join-Path $restartSession 'settings.json'))) {
+            throw 'Restart probe sequence or unchanged original settings check failed.'
+        }
+        @("PREVIOUS_PID=$nativePid","RESTART_PID=$restartPid","BEFORE_SHA256=$beforeHash","AFTER_SHA256=$afterHash") |
+            Set-Content -LiteralPath (Join-Path $caseRoot 'restart-profile-identity.txt')
+        Write-Host "S2A_RESTART_PASS $($case.Name) previous=$nativePid new=$restartPid switches=$($restartCycles.Count) probes=$($restartProbes.Count) saved=$($restart.saved_values -join ',')"
     }
     'PASS' | Set-Content -LiteralPath $status
 } catch {

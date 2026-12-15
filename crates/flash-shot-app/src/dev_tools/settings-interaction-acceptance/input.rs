@@ -22,8 +22,9 @@ use super::native::{
 use super::{
     ActionStepReport, CleanupReport, INPUT_SETTLE_DELAY, LibraryOpenCopyReport, LibraryPinReport,
     LibraryRetentionReport, LibrarySearchSelectionReport, LibrarySingleDeleteReport,
-    PinAppearanceReport, RecordingGainCycleStep, RecordingGainReport, RecordingGainStep,
-    RecordingSuccessReport, Report, StepReport, WindowBounds,
+    PinAppearanceReport, RecordingGainCycleStep, RecordingGainReport, RecordingGainRestartProfile,
+    RecordingGainRestartReport, RecordingGainStep, RecordingSuccessReport, Report, StepReport,
+    WindowBounds,
 };
 use flash_shot::{
     SettingsInteractionAcceptanceCommand, SettingsInteractionState,
@@ -47,6 +48,7 @@ pub(super) struct WorkerOptions {
     pub(super) exercise_record_success: bool,
     pub(super) exercise_record_gain: bool,
     pub(super) exercise_record_gain_source_cycle: bool,
+    pub(super) restart_profile: Option<RecordingGainRestartProfile>,
     pub(super) exercise_library_format: bool,
     pub(super) exercise_library_search_selection: bool,
     pub(super) exercise_library_single_delete: bool,
@@ -238,6 +240,13 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
     }
     let recording_gain = if options.exercise_record_gain {
         Some(exercise_recording_gain(window, compact, &options)?)
+    } else {
+        None
+    };
+    let recording_gain_restart = if let Some(profile) = &options.restart_profile {
+        Some(exercise_recording_gain_restart(
+            window, compact, &options, profile,
+        )?)
     } else {
         None
     };
@@ -584,7 +593,9 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
     .all(|key| unsafe { GetAsyncKeyState(key as i32) >= 0 });
     let window_demoted = window_z_order.restore();
     let report = Report {
-        schema: if options.exercise_record_gain_source_cycle {
+        schema: if options.restart_profile.is_some() {
+            14
+        } else if options.exercise_record_gain_source_cycle {
             13
         } else if options.exercise_record_gain {
             11
@@ -703,6 +714,7 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
         action_steps,
         recording_success,
         recording_gain,
+        recording_gain_restart,
         library_search_selection,
         library_single_delete,
         library_open_copy,
@@ -891,6 +903,59 @@ fn exercise_recording_gain(
 }
 
 #[cfg(windows)]
+/// Reopens Record in a new application process without modifying either gain.
+fn exercise_recording_gain_restart(
+    window: NativeWindow,
+    compact: bool,
+    options: &WorkerOptions,
+    profile: &RecordingGainRestartProfile,
+) -> Result<RecordingGainRestartReport, Box<dyn std::error::Error>> {
+    let microphone =
+        std::env::var("FLASH_SHOT_RECORDING_MICROPHONE").as_deref() == Ok("S2a fixture microphone");
+    let (label, index) = if microphone {
+        (UiText::RecordingAudioMicrophoneGain, 0)
+    } else {
+        (UiText::RecordingAudioSystemGain, 1)
+    };
+    let mut values = profile.saved_values;
+    let expected_gain = (options.locale.text(label).to_owned(), values[index]);
+    let path = profile.directory.join("settings.json");
+    let bytes = fs::read(&path)?;
+    focus_window(window)?;
+    click_navigation_item(window, compact, 2)?;
+    let initial = wait_for_settings_state(&options.commands, options.timeout, |state| {
+        state.section == "record"
+            && state.locale == options.locale.label()
+            && state.theme == options.theme.label()
+            && state.recording_audio_kind == "automatic"
+            && state.recording_audio_label == options.locale.text(UiText::RecordingAudioAutomatic)
+            && state.recording_audio_explicit_device.is_none()
+            && !state.recording_audio_discovery_in_flight
+            && state.recording_audio_target.is_some()
+            && state.recording_gain_targets.is_some()
+            && state.recording_gain.as_ref() == Some(&expected_gain)
+            && state.recording_gain_values == values
+    })
+    .map_err(|error| io::Error::new(error.kind(), format!("restart initial: {error}")))?;
+    thread::sleep(INPUT_SETTLE_DELAY);
+    let initial_screenshot = capture_step(&window, &options.output_dir, "restart-initial")?;
+    let source_cycle_steps =
+        exercise_recording_gain_source_cycle(window, options, index, &mut values)?;
+    if values != profile.saved_values || fs::read(&path)? != bytes {
+        return Err(io::Error::other("restart verification modified the original settings").into());
+    }
+    Ok(RecordingGainRestartReport {
+        previous_pid: profile.previous_pid,
+        process_pid: std::process::id(),
+        saved_values: values,
+        initial_gain: initial.recording_gain.expect("initial gain observed").1,
+        initial_screenshot,
+        source_cycle_steps,
+        settings_preserved_bytes: true,
+    })
+}
+
+#[cfg(windows)]
 /// Uses the production source-selection button, asynchronous discovery and per-source gain save.
 fn exercise_recording_gain_source_cycle(
     window: NativeWindow,
@@ -900,7 +965,12 @@ fn exercise_recording_gain_source_cycle(
 ) -> Result<Vec<RecordingGainCycleStep>, Box<dyn std::error::Error>> {
     use super::native::click_gain_target;
     let locale = options.locale;
-    let path = options.output_dir.join("settings.json");
+    let restarting = options.restart_profile.is_some();
+    let directory = options
+        .restart_profile
+        .as_ref()
+        .map_or(&options.output_dir, |profile| &profile.directory);
+    let path = directory.join("settings.json");
     let automatic = locale.text(UiText::RecordingAudioAutomatic);
     let disabled = locale.text(UiText::RecordingAudioDisabled);
     // The visible label intentionally uses the production 20-character limit.
@@ -949,7 +1019,7 @@ fn exercise_recording_gain_source_cycle(
                 && state.status == status
         })
         .map_err(|error| io::Error::new(error.kind(), format!("{action}: {error}")))?;
-        let (saved, saved_path) = flash_shot::settings::UserSettings::load(&options.output_dir)?;
+        let (saved, saved_path) = flash_shot::settings::UserSettings::load(directory)?;
         if saved_path != path
             || [
                 saved.recording_microphone_gain_db,
@@ -972,7 +1042,8 @@ fn exercise_recording_gain_source_cycle(
         })
     };
     let mut steps = Vec::new();
-    for pass in 1..=2 {
+    let passes = if restarting { 1 } else { 2 };
+    for pass in 1..=passes {
         for (name, selection, index) in stages {
             let previous_bytes = fs::read(&path)?;
             let state = snapshot_until(&options.commands, Instant::now() + options.timeout)?;
@@ -997,7 +1068,7 @@ fn exercise_recording_gain_source_cycle(
                 return Err(io::Error::other("source selection rewrote settings").into());
             }
             // Change each explicit source in the first pass, then revisit both in the second.
-            if pass == 1 && matches!(name, "microphone" | "system") {
+            if !restarting && pass == 1 && matches!(name, "microphone" | "system") {
                 let index = index.expect("explicit source has gain");
                 let state = snapshot_until(&options.commands, Instant::now() + options.timeout)?;
                 if state.recording_audio_label != selection
