@@ -45,7 +45,7 @@ try {
         if ($case.Source -eq 'microphone') { $start.Environment['FLASH_SHOT_RECORDING_MICROPHONE'] = 'S2a fixture microphone' }
         else { $start.Environment['FLASH_SHOT_RECORDING_SYSTEM_AUDIO'] = 'S2a fixture system' }
         foreach ($arg in @('--allow-input','--exercise-record-gain','--locale',$case.Locale,'--theme','dark',
-                '--width','980','--height','700','--timeout-ms','12000','--output-dir',$caseRoot)) {
+                '--width','980','--height','700','--timeout-ms','20000','--output-dir',$caseRoot)) {
             $start.ArgumentList.Add($arg)
         }
         $proc = [Diagnostics.Process]::new()
@@ -66,7 +66,9 @@ try {
                     @("PID=$nativePid","EXIT=$($proc.ExitCode)") | Set-Content -LiteralPath (Join-Path $caseRoot 'process-exit.txt')
                     if (-not $stdout.Wait(10000) -or -not $stderr.Wait(10000)) { throw 'Native output streams did not close.' }
                     $stdout.GetAwaiter().GetResult() | Set-Content -LiteralPath (Join-Path $caseRoot 'stdout.log')
-                    $stderr.GetAwaiter().GetResult() | Set-Content -LiteralPath (Join-Path $caseRoot 'stderr.log')
+                    $stderrText = $stderr.GetAwaiter().GetResult()
+                    $stderrText | Set-Content -LiteralPath (Join-Path $caseRoot 'stderr.log')
+                    if ($proc.ExitCode -ne 0) { Write-Host "Native diagnostic ($($case.Name)): $stderrText" }
                 }
             } finally { $proc.Dispose() }
         }

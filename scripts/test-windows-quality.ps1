@@ -267,6 +267,10 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'settings::tests::s2a_audio_gain_failed_write_preserves_both_values_and_saved_bytes'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'settings::tests::s2a_audio_gain_no_op_does_not_write'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'settings::tests::s2a_audio_gain_locked_target_preserves_saved_bytes_and_allows_retry'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::settings_interaction_acceptance::native::snapshot_deadline_tests::delayed_response_uses_the_remaining_operation_budget'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::settings_interaction_acceptance::native::snapshot_deadline_tests::full_queue_obeys_deadline_without_replacing_pending_command'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::settings_interaction_acceptance::native::snapshot_deadline_tests::late_reply_is_not_reused_by_the_next_observation'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::settings_interaction_acceptance::native::snapshot_deadline_tests::closed_queue_fails_without_waiting_for_timeout'
     # Keep native system regressions, but execute them through a separately
     # authorized isolated desktop entry. The script verifies the default
     # test log, the complete ignored inventory, and all denial guards.

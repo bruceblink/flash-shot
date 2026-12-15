@@ -553,14 +553,10 @@ fn run_windows(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             let error = error.to_string();
             eprintln!("settings input probe failed: {error}");
             let _ = input_error_tx.send(error);
-            let (quit_tx, quit_rx) = mpsc::sync_channel(1);
-            if quit_commands
-                .send_blocking(flash_shot::SettingsInteractionAcceptanceCommand::Quit(
-                    quit_tx,
-                ))
-                .is_ok()
+            if let Err(error) =
+                native::quit_until(&quit_commands, Instant::now() + Duration::from_secs(2))
             {
-                let _ = quit_rx.recv_timeout(Duration::from_secs(2));
+                eprintln!("settings input failure cleanup could not confirm quit: {error}");
             }
         }
     });

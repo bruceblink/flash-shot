@@ -17,7 +17,7 @@ use super::native::{
     click_library_select_all_filtered, click_navigation_item, click_record_idle_toggle,
     click_record_support, click_record_toggle, click_system_language, click_system_theme,
     click_update_action, ensure_input_idle, focus_window, send_key, send_unicode_text, snapshot,
-    visible_window, visible_window_except,
+    snapshot_until, visible_window, visible_window_except,
 };
 use super::{
     ActionStepReport, CleanupReport, INPUT_SETTLE_DELAY, LibraryOpenCopyReport, LibraryPinReport,
@@ -97,8 +97,9 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
         focus_window(window)?;
         click_navigation_item(window, compact, index)?;
         thread::sleep(INPUT_SETTLE_DELAY);
-        let observed = snapshot(&options.commands)?;
-        let screenshot = capture_step(&window, &options.output_dir, &format!("click-{expected}"))?;
+        let action = format!("click-{expected}");
+        let observed = wait_for_navigation_state(&options, window, expected, &action)?;
+        let screenshot = capture_step(&window, &options.output_dir, &action)?;
         let passed = observed.section == expected
             && observed.locale == options.locale.label()
             && observed.theme == options.theme.label();
@@ -118,8 +119,9 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
         focus_window(window)?;
         send_key(window, key)?;
         thread::sleep(INPUT_SETTLE_DELAY);
-        let observed = snapshot(&options.commands)?;
-        let screenshot = capture_step(&window, &options.output_dir, &format!("key-{expected}"))?;
+        let action = format!("key-{expected}");
+        let observed = wait_for_navigation_state(&options, window, expected, &action)?;
+        let screenshot = capture_step(&window, &options.output_dir, &action)?;
         let passed = observed.section == expected
             && observed.locale == options.locale.label()
             && observed.theme == options.theme.label();
@@ -137,8 +139,9 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
         focus_window(window)?;
         send_key(window, key)?;
         thread::sleep(INPUT_SETTLE_DELAY);
-        let observed = snapshot(&options.commands)?;
-        let screenshot = capture_step(&window, &options.output_dir, &format!("key-{name}"))?;
+        let action = format!("key-{name}");
+        let observed = wait_for_navigation_state(&options, window, "capture", &action)?;
+        let screenshot = capture_step(&window, &options.output_dir, &action)?;
         let passed = observed.section == "capture"
             && observed.locale == options.locale.label()
             && observed.theme == options.theme.label();
@@ -761,9 +764,15 @@ fn exercise_recording_gain(
                 .as_ref()
                 .is_some_and(|(name, gain)| name == label && *gain == 0)
             && state.recording_gain_values == expected_values(0)
+    })
+    .map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("gain-initial ({}): {error}", options.locale.label()),
+        )
     })?;
     let target = |index: usize| -> Result<(i32, i32), Box<dyn std::error::Error>> {
-        let state = snapshot(&options.commands)?;
+        let state = snapshot_until(&options.commands, Instant::now() + options.timeout)?;
         if state.section != "record" {
             return Err(io::Error::other("Record page is no longer active").into());
         }
@@ -805,6 +814,12 @@ fn exercise_recording_gain(
                 } else {
                     state.status == status
                 }
+        })
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("{action} ({}): {error}", options.locale.label()),
+            )
         })?;
         let (saved, saved_path) = flash_shot::settings::UserSettings::load(&options.output_dir)?;
         if saved_path != path
@@ -1349,6 +1364,45 @@ fn exercise_library_pin(
 }
 
 #[cfg(windows)]
+/// A real input action is injected once. Poll state, not input, until the expected
+/// navigation arrives or the operation deadline expires.
+fn wait_for_navigation_state(
+    options: &WorkerOptions,
+    window: NativeWindow,
+    expected: &str,
+    action: &str,
+) -> io::Result<SettingsInteractionState> {
+    let started = Instant::now();
+    let result = wait_for_settings_state(&options.commands, options.timeout, |state| {
+        state.section == expected
+            && state.locale == options.locale.label()
+            && state.theme == options.theme.label()
+    });
+    match result {
+        Ok(state) => {
+            eprintln!(
+                "settings navigation {action} ({}) observed in {} ms",
+                options.locale.label(),
+                started.elapsed().as_millis()
+            );
+            Ok(state)
+        }
+        Err(error) => {
+            // Retain a diagnostic screenshot on failure without ever treating it as success.
+            let capture = capture_step(&window, &options.output_dir, &format!("failed-{action}"));
+            Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "{action} ({}) expected {expected}, elapsed={} ms: {error}; failure screenshot: {capture:?}",
+                    options.locale.label(),
+                    started.elapsed().as_millis()
+                ),
+            ))
+        }
+    }
+}
+
+#[cfg(windows)]
 /// Polls the production settings snapshot until the requested lifecycle predicate becomes true.
 fn wait_for_settings_state(
     commands: &async_channel::Sender<SettingsInteractionAcceptanceCommand>,
@@ -1357,10 +1411,15 @@ fn wait_for_settings_state(
 ) -> io::Result<SettingsInteractionState> {
     let deadline = Instant::now() + timeout;
     loop {
-        let state = snapshot(commands).map_err(|error| io::Error::other(error.to_string()))?;
+        let state = snapshot_until(commands, deadline)?;
         if predicate(&state) {
             return Ok(state);
         }
+        thread::sleep(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(50)),
+        );
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -1386,7 +1445,6 @@ fn wait_for_settings_state(
                 ),
             ));
         }
-        thread::sleep(Duration::from_millis(50));
     }
 }
 
