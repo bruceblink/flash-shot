@@ -143,6 +143,7 @@ try {
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b5_probe_cancelled_request_stops_child_and_does_not_start_next_probe'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b5_probe_live_read_error_and_owned_child_reap'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'recording::probe_tests::b5_probe_missing_executable_and_read_only_arguments'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::support::recording_probe::tests::s2b_silent_probe_inspects_all_streams_and_rejects_unexpected_audio'
     if ($env:FLASH_SHOT_B5_PROBE_REQUIRED -eq 'true') {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Real FFmpeg support gate requires a disposable hosted Windows runner.'
@@ -304,7 +305,7 @@ try {
       Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll::tests::scroll_wheel_delta_rejects_overflow_and_preserves_direction'
       Assert-ExecutedTest -LogName 'workspace-tests' -TestName 'scroll::tests::wheel_message_preserves_signed_delta_and_screen_coordinates'
     }
-    if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B8_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B4_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B6B2_QUIT_REQUIRED -eq 'true' -or $env:FLASH_SHOT_S2A_GAIN_UI_REQUIRED -eq 'true') {
+    if ($env:FLASH_SHOT_B3_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B8_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B4_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_B6B2_QUIT_REQUIRED -eq 'true' -or $env:FLASH_SHOT_S2A_GAIN_UI_REQUIRED -eq 'true' -or $env:FLASH_SHOT_S2B_SILENT_REQUIRED -eq 'true') {
       $uiEvidence = Join-Path $evidence 'b3-native-ui'
       New-Item -ItemType Directory -Path $uiEvidence -Force | Out-Null
       $sessionId = (Get-Process -Id $PID).SessionId
@@ -325,6 +326,12 @@ try {
       }
       if ($env:FLASH_SHOT_S2A_GAIN_UI_REQUIRED -eq 'true') {
         & .\scripts\test-recording-gain-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 's2a-gain-native-ui') -Executable $exe
+      }
+      if ($env:FLASH_SHOT_S2B_SILENT_REQUIRED -eq 'true') {
+        if (-not $ffmpeg -or -not (Test-Path -LiteralPath $ffmpeg -PathType Leaf)) {
+          throw 'S2b silent matrix requires the actual previously verified FFmpeg executable.'
+        }
+        & .\scripts\test-recording-silent-matrix.ps1 -EvidenceRoot (Join-Path $evidence 's2b-silent-matrix') -Executable $exe -Ffmpeg $ffmpeg
       }
       if ($env:FLASH_SHOT_B4_UI_REQUIRED -eq 'true') {
         & .\scripts\test-gpui-upgrade-native-ui.ps1 -EvidenceRoot (Join-Path $evidence 'b4-native-ui') -Executable $exe -ScrollCorrectness

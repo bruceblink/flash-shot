@@ -22,6 +22,7 @@ struct ProbeOutput {
 
 #[derive(Debug, Deserialize)]
 struct ProbeStream {
+    codec_type: Option<String>,
     codec_name: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
@@ -40,7 +41,8 @@ pub(crate) struct MediaMetadata {
     pub(crate) duration_seconds: f64,
 }
 
-/// Uses the FFprobe installed beside FFmpeg to prove a finalized recording's media metadata.
+/// Verifies a finalized silent recording using the FFprobe installed beside FFmpeg.
+/// Inspect every stream: selecting only video would hide unexpected audio or extra streams.
 pub(crate) fn probe_media(ffmpeg: &Path, output: &Path) -> io::Result<MediaMetadata> {
     let ffprobe = ffmpeg.with_file_name(if cfg!(windows) {
         "ffprobe.exe"
@@ -59,23 +61,28 @@ pub(crate) fn probe_media(ffmpeg: &Path, output: &Path) -> io::Result<MediaMetad
 
 fn run_ffprobe(ffprobe: &Path, output: &Path) -> io::Result<Output> {
     let mut child = Command::new(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=codec_name,width,height:format=duration",
-            "-of",
-            "json",
-        ])
-        .arg(output)
+        .args(silent_media_probe_arguments(output))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     wait_for_ffprobe_child(&mut child, FFPROBE_TIMEOUT)?;
     child.wait_with_output()
+}
+
+fn silent_media_probe_arguments(output: &Path) -> Vec<OsString> {
+    let mut arguments = [
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_type,codec_name,width,height:format=duration",
+        "-of",
+        "json",
+    ]
+    .map(OsString::from)
+    .to_vec();
+    arguments.push(output.as_os_str().to_owned());
+    arguments
 }
 
 /// Decodes one bounded video frame into PNG for native recording content verification.
@@ -242,11 +249,21 @@ pub(crate) fn parse_media_probe(stdout: &[u8]) -> io::Result<MediaMetadata> {
             format!("invalid FFprobe JSON: {error}"),
         )
     })?;
-    let stream = probe.streams.into_iter().next().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "FFprobe found no video stream")
-    })?;
+    let [stream] = probe.streams.as_slice() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "silent recording must contain exactly one stream",
+        ));
+    };
+    if stream.codec_type.as_deref() != Some("video") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "silent recording must contain only a video stream",
+        ));
+    }
     let codec_name = stream
         .codec_name
+        .as_ref()
         .filter(|codec| !codec.trim().is_empty())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "FFprobe reported no codec"))?;
     let width = stream.width.filter(|width| *width > 0).ok_or_else(|| {
@@ -274,7 +291,7 @@ pub(crate) fn parse_media_probe(stdout: &[u8]) -> io::Result<MediaMetadata> {
         ));
     }
     Ok(MediaMetadata {
-        codec_name,
+        codec_name: codec_name.to_owned(),
         width,
         height,
         duration_seconds: duration,
@@ -283,8 +300,51 @@ pub(crate) fn parse_media_probe(stdout: &[u8]) -> io::Result<MediaMetadata> {
 
 #[cfg(test)]
 mod tests {
-    use super::{video_frame_arguments, video_frame_series_arguments};
+    use super::{
+        parse_media_probe, silent_media_probe_arguments, video_frame_arguments,
+        video_frame_series_arguments,
+    };
     use std::{ffi::OsString, path::Path};
+
+    #[test]
+    fn s2b_silent_probe_inspects_all_streams_and_rejects_unexpected_audio() {
+        assert_eq!(
+            silent_media_probe_arguments(Path::new("recording.mp4")),
+            [
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,codec_name,width,height:format=duration",
+                "-of",
+                "json",
+                "recording.mp4",
+            ]
+            .map(OsString::from)
+        );
+        let video =
+            serde_json::json!({"codec_type":"video","codec_name":"h264","width":640,"height":360});
+        let audio = serde_json::json!({"codec_type":"audio","codec_name":"aac"});
+        let unknown = serde_json::json!({"codec_name":"h264","width":640,"height":360});
+        let probe = |streams: Vec<serde_json::Value>| {
+            parse_media_probe(
+                &serde_json::to_vec(&serde_json::json!({
+                    "streams": streams, "format": {"duration":"2.4"}
+                }))
+                .unwrap(),
+            )
+        };
+        assert!(probe(vec![video.clone()]).is_ok());
+        for streams in [
+            vec![],
+            vec![audio.clone()],
+            vec![unknown],
+            vec![video.clone(), audio.clone()],
+            vec![audio, video.clone()],
+            vec![video.clone(), video],
+        ] {
+            assert!(probe(streams).is_err());
+        }
+    }
 
     #[test]
     fn frame_extraction_decodes_one_silent_png_and_overwrites_only_its_target() {
