@@ -155,10 +155,40 @@ try {
       Assert-ExecutedTest -LogName $logName -TestName 'audio_pcm::tests::s2b_pcm_packets_preserve_bytes_silence_and_continuity_flags'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_pcm::tests::s2b_pcm_packets_reject_unknown_flags_lengths_and_excessive_frames'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_pcm::tests::s2b_pcm_contract_matches_windows_sdk_layout_and_packet_flags'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::tests::s2b_native_session_requires_explicit_authorization_and_bounded_exact_identity'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::tests::s2b_native_session_bounds_engine_buffer_before_exposing_session'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_session::native::tests::s2b_native_mix_format_guard_rejects_null_and_bounded_malformed_headers'
     }
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::support::recording_probe::tests::s2b_audio_probe_requires_exactly_one_valid_aac_track'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_requires_explicit_authorization_and_exact_configuration'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_never_substitutes_a_missing_candidate'
+    if ($env:FLASH_SHOT_S2B_NATIVE_SESSION_REQUIRED -eq 'true') {
+      if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Native WASAPI preparation gate requires a disposable hosted Windows runner.'
+      }
+      $previousSessionRequired = $env:FLASH_SHOT_S2B_NATIVE_SESSION_REQUIRED
+      try {
+        $env:FLASH_SHOT_S2B_NATIVE_SESSION_REQUIRED = '1'
+        Invoke-CheckedCargo -Name 's2b-native-session' -CargoArgs @('test','--locked','-p','flash-shot-infra-windows','--lib','--target','x86_64-pc-windows-msvc','audio_session::tests::s2b_native_session_preparation_when_requested','--','--exact','--nocapture')
+        $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 's2b-native-session.log')
+        $blocked = [regex]::Matches($log,'S2B_NATIVE_SESSION_BLOCKED no_default=true active_count=([0-9]+) capture_started=false')
+        $prepared = [regex]::Matches($log,'S2B_NATIVE_SESSION_PREPARED rate=([0-9]+) channels=([12]) buffer_frames=([0-9]+) capture_started=false')
+        if ($log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or ($blocked.Count + $prepared.Count) -ne 1) {
+          throw 'Native WASAPI preparation evidence is missing or ambiguous.'
+        }
+        if ($blocked.Count -eq 1) {
+          if ([int]$blocked[0].Groups[1].Value -gt 1024) { throw 'Invalid active render endpoint count.' }
+          'BLOCKED: no default render endpoint; preparation not verified; capture not started' | Set-Content -LiteralPath (Join-Path $evidence 's2b-native-session-gate.txt')
+        } else {
+          $rate = [int]$prepared[0].Groups[1].Value
+          $frames = [int]$prepared[0].Groups[3].Value
+          if ($rate -lt 8000 -or $rate -gt 192000 -or $frames -lt 1 -or $frames -gt $rate) { throw 'Invalid prepared WASAPI engine metadata.' }
+          'PASS: shared loopback preparation only; capture not started' | Set-Content -LiteralPath (Join-Path $evidence 's2b-native-session-gate.txt')
+        }
+      } finally {
+        $env:FLASH_SHOT_S2B_NATIVE_SESSION_REQUIRED = $previousSessionRequired
+      }
+    }
     if ($env:FLASH_SHOT_S2B_CORE_AUDIO_REQUIRED -eq 'true') {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Native render endpoint metadata gate requires a disposable hosted Windows runner.'

@@ -2,6 +2,7 @@
 
 pub mod audio_endpoint;
 pub mod audio_pcm;
+pub mod audio_session;
 pub mod autostart;
 pub mod capture;
 pub mod clipboard;
