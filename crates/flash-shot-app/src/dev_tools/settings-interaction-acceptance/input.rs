@@ -22,8 +22,8 @@ use super::native::{
 use super::{
     ActionStepReport, CleanupReport, INPUT_SETTLE_DELAY, LibraryOpenCopyReport, LibraryPinReport,
     LibraryRetentionReport, LibrarySearchSelectionReport, LibrarySingleDeleteReport,
-    PinAppearanceReport, RecordingGainReport, RecordingGainStep, RecordingSuccessReport, Report,
-    StepReport, WindowBounds,
+    PinAppearanceReport, RecordingGainCycleStep, RecordingGainReport, RecordingGainStep,
+    RecordingSuccessReport, Report, StepReport, WindowBounds,
 };
 use flash_shot::{
     SettingsInteractionAcceptanceCommand, SettingsInteractionState,
@@ -46,6 +46,7 @@ pub(super) struct WorkerOptions {
     pub(super) exercise_record_start: bool,
     pub(super) exercise_record_success: bool,
     pub(super) exercise_record_gain: bool,
+    pub(super) exercise_record_gain_source_cycle: bool,
     pub(super) exercise_library_format: bool,
     pub(super) exercise_library_search_selection: bool,
     pub(super) exercise_library_single_delete: bool,
@@ -583,7 +584,9 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
     .all(|key| unsafe { GetAsyncKeyState(key as i32) >= 0 });
     let window_demoted = window_z_order.restore();
     let report = Report {
-        schema: if options.exercise_record_gain {
+        schema: if options.exercise_record_gain_source_cycle {
+            12
+        } else if options.exercise_record_gain {
             11
         } else if options.exercise_pin_appearance {
             4
@@ -872,12 +875,146 @@ fn exercise_recording_gain(
     drop(lock);
     click_gain_target(window, target(1)?)?;
     verify("gain-retry", 1, false)?;
+    let mut saved_values = expected_values(1);
+    let source_cycle_steps = if options.exercise_record_gain_source_cycle {
+        exercise_recording_gain_source_cycle(window, options, index, &mut saved_values)?
+    } else {
+        Vec::new()
+    };
     Ok(RecordingGainReport {
         source: source.to_owned(),
         steps,
         locked_save_preserved_bytes: true,
-        saved_values: expected_values(1),
+        saved_values,
+        source_cycle_steps,
     })
+}
+
+#[cfg(windows)]
+/// Uses the production source-selection button, asynchronous discovery and per-source gain save.
+fn exercise_recording_gain_source_cycle(
+    window: NativeWindow,
+    options: &WorkerOptions,
+    automatic_index: usize,
+    values: &mut [i8; 2],
+) -> Result<Vec<RecordingGainCycleStep>, Box<dyn std::error::Error>> {
+    use super::native::click_gain_target;
+    let locale = options.locale;
+    let path = options.output_dir.join("settings.json");
+    let automatic = locale.text(UiText::RecordingAudioAutomatic);
+    let disabled = locale.text(UiText::RecordingAudioDisabled);
+    let microphone = locale.format_template(
+        UiText::RecordingAudioMicrophone,
+        &[("device", "S2a fixture microphone")],
+    );
+    let system = locale.text(UiText::RecordingAudioSystem);
+    let gain_labels = [
+        locale.text(UiText::RecordingAudioMicrophoneGain),
+        locale.text(UiText::RecordingAudioSystemGain),
+    ];
+    let stages = [
+        ("disabled", disabled, None),
+        ("microphone", microphone.as_str(), Some(0)),
+        ("system", system, Some(1)),
+        ("automatic", automatic, Some(automatic_index)),
+    ];
+    let observe = |action: String,
+                   selection: &str,
+                   index: Option<usize>,
+                   expected: [i8; 2],
+                   status: String|
+     -> Result<RecordingGainCycleStep, Box<dyn std::error::Error>> {
+        let gain = index.map(|index| (gain_labels[index].to_owned(), expected[index]));
+        let state = wait_for_settings_state(&options.commands, options.timeout, |state| {
+            state.section == "record"
+                && state.locale == locale.label()
+                && state.recording_audio_label == selection
+                && !state.recording_audio_discovery_in_flight
+                && state.recording_audio_target.is_some()
+                && state.recording_gain == gain
+                && state.recording_gain_targets.is_some() == index.is_some()
+                && state.recording_gain_values == expected
+                && state.status == status
+        })
+        .map_err(|error| io::Error::new(error.kind(), format!("{action}: {error}")))?;
+        let (saved, saved_path) = flash_shot::settings::UserSettings::load(&options.output_dir)?;
+        if saved_path != path
+            || [
+                saved.recording_microphone_gain_db,
+                saved.recording_system_audio_gain_db,
+            ] != expected
+        {
+            return Err(io::Error::other(format!("{action}: saved gains differ")).into());
+        }
+        thread::sleep(INPUT_SETTLE_DELAY);
+        let screenshot = capture_step(&window, &options.output_dir, &action)?;
+        Ok(RecordingGainCycleStep {
+            action,
+            selection: state.recording_audio_label,
+            observed_gain: state.recording_gain.map(|(_, gain)| gain),
+            saved_values: expected,
+            observed_status: state.status,
+            screenshot,
+        })
+    };
+    let mut steps = Vec::new();
+    for pass in 1..=2 {
+        for (name, selection, index) in stages {
+            let previous_bytes = fs::read(&path)?;
+            let state = snapshot_until(&options.commands, Instant::now() + options.timeout)?;
+            if state.section != "record" || state.recording_audio_discovery_in_flight {
+                return Err(io::Error::other("source switch requires idle Record page").into());
+            }
+            let target = state
+                .recording_audio_target
+                .ok_or_else(|| io::Error::other("audio source target is not visible"))?;
+            click_gain_target(window, target)?;
+            let status =
+                locale.format_template(UiText::RecordingAudioChanged, &[("audio", selection)]);
+            steps.push(observe(
+                format!("cycle-{pass}-{name}"),
+                selection,
+                index,
+                *values,
+                status,
+            )?);
+            if fs::read(&path)? != previous_bytes {
+                return Err(io::Error::other("source selection rewrote settings").into());
+            }
+            // Change each explicit source in the first pass, then revisit both in the second.
+            if pass == 1 && matches!(name, "microphone" | "system") {
+                let index = index.expect("explicit source has gain");
+                let state = snapshot_until(&options.commands, Instant::now() + options.timeout)?;
+                if state.recording_audio_label != selection
+                    || state.recording_audio_discovery_in_flight
+                {
+                    return Err(io::Error::other("source changed before gain adjustment").into());
+                }
+                let target = state
+                    .recording_gain_targets
+                    .ok_or_else(|| io::Error::other("selected gain is not visible"))?[1];
+                click_gain_target(window, target)?;
+                values[index] += 1;
+                let value = if values[index] > 0 {
+                    format!("+{} dB", values[index])
+                } else {
+                    format!("{} dB", values[index])
+                };
+                let status = locale.format_template(
+                    UiText::RecordingAudioGainChanged,
+                    &[("source", gain_labels[index]), ("gain", &value)],
+                );
+                steps.push(observe(
+                    format!("cycle-{pass}-{name}-adjust"),
+                    selection,
+                    Some(index),
+                    *values,
+                    status,
+                )?);
+            }
+        }
+    }
+    Ok(steps)
 }
 
 #[cfg(windows)]

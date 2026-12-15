@@ -23,11 +23,38 @@ use crate::{
 thread_local! {
     static GAIN_ACCEPTANCE_TARGETS: std::cell::Cell<Option<[(i32, i32); 3]>> =
         const { std::cell::Cell::new(None) };
+    static AUDIO_ACCEPTANCE_TARGET: std::cell::Cell<Option<(i32, i32)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(feature = "dev-tools")]
 pub(super) fn recording_gain_acceptance_targets() -> Option<[(i32, i32); 3]> {
     GAIN_ACCEPTANCE_TARGETS.get()
+}
+
+#[cfg(feature = "dev-tools")]
+pub(super) fn recording_audio_acceptance_target() -> Option<(i32, i32)> {
+    AUDIO_ACCEPTANCE_TARGET.get()
+}
+
+#[cfg(feature = "dev-tools")]
+fn observe_audio_control(
+    bounds: Vec<gpui::Bounds<gpui::Pixels>>,
+    window: &mut Window,
+    _: &mut gpui::App,
+) {
+    let target = bounds
+        .first()
+        .map(|bounds| bounds.center())
+        .filter(|center| window.content_mask().bounds.contains(center))
+        .map(|center| {
+            let scale = window.scale_factor();
+            (
+                (f32::from(center.x) * scale).round() as i32,
+                (f32::from(center.y) * scale).round() as i32,
+            )
+        });
+    AUDIO_ACCEPTANCE_TARGET.set(target);
 }
 
 #[cfg(feature = "dev-tools")]
@@ -119,7 +146,10 @@ impl gpui::Render for FlashShotApp {
     /// Keeping the column bounded prevents wide windows from separating a preference label from its control.
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         #[cfg(feature = "dev-tools")]
-        GAIN_ACCEPTANCE_TARGETS.set(None);
+        {
+            GAIN_ACCEPTANCE_TARGETS.set(None);
+            AUDIO_ACCEPTANCE_TARGET.set(None);
+        }
         let colors = self.colors;
         let metrics = ThemeMetrics::default();
         let locale = self.settings.locale;
@@ -1229,6 +1259,15 @@ fn recording_settings(
         !lifecycle_busy && !source_discovery_busy && !directory_check_in_flight;
     let settings_idle = support_check_available && !state.support_check_in_flight;
     let recording_toggle_enabled = recording_toggle_enabled(state, directory_check_in_flight);
+    let audio_controls = div();
+    #[cfg(feature = "dev-tools")]
+    let audio_controls = if std::env::var("FLASH_SHOT_DEV_TOOL").as_deref()
+        == Ok("settings-interaction-acceptance")
+    {
+        audio_controls.on_children_prepainted(observe_audio_control)
+    } else {
+        audio_controls
+    };
     let configuration = settings_section(locale.text(UiText::RecordingSetup), colors)
         .child(
             layout
@@ -1252,7 +1291,7 @@ fn recording_settings(
             layout
                 .row(locale.text(UiText::RecordingSettingsAudio), colors)
                 .child(
-                    div()
+                    audio_controls
                         .flex_1()
                         .min_w(px(metrics.settings_control_column_min_width))
                         .flex()

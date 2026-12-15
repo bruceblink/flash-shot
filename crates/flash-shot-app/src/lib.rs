@@ -320,6 +320,9 @@ pub struct SettingsInteractionState {
     pub recording_gain: Option<(String, i8)>,
     pub recording_gain_values: [i8; 2],
     pub recording_gain_targets: Option<[(i32, i32); 3]>,
+    pub recording_audio_label: String,
+    pub recording_audio_discovery_in_flight: bool,
+    pub recording_audio_target: Option<(i32, i32)>,
     pub export_format: String,
     pub status: String,
 }

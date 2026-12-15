@@ -1,4 +1,4 @@
-# Device-free native S2a control input; never starts recording or discovers devices.
+# Device-free native S2a control input; never starts recording or discovers physical devices.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$EvidenceRoot,
@@ -9,6 +9,7 @@ $EvidenceRoot = [IO.Path]::GetFullPath($EvidenceRoot)
 $null = New-Item -ItemType Directory -Path $EvidenceRoot -Force
 $status = Join-Path $EvidenceRoot 'ui-status.txt'
 'INCOMPLETE' | Set-Content -LiteralPath $status
+$fixtureDir = $null
 try {
     $sessionId = (Get-Process -Id $PID).SessionId
     if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
@@ -24,9 +25,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve checkout tree.' }
     @("SHA=$head", "TREE=$tree", "EXE_SHA256=$sha", "SESSION_ID=$sessionId", "DEVICE_FREE_FIXTURE=true") |
         Set-Content -LiteralPath (Join-Path $EvidenceRoot 'identity.txt')
+    # Compile a standalone, device-free fixture; never use the host FFmpeg for this scenario.
+    $fixtureDir = Join-Path ([IO.Path]::GetTempPath()) ("flash-shot-s2a-" + [Guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $fixtureDir
+    $fixture = Join-Path $fixtureDir 's2a-audio-fixture.exe'
+    & rustc --edition=2024 -D warnings --target x86_64-pc-windows-msvc (Join-Path $PSScriptRoot 'fixtures/s2a-audio-probe.rs') -o $fixture
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $fixture -PathType Leaf)) { throw 'Cannot compile audio probe fixture.' }
+    "AUDIO_FIXTURE_SHA256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $fixture).Hash.ToLowerInvariant())" |
+        Add-Content -LiteralPath (Join-Path $EvidenceRoot 'identity.txt')
     $cases = @(
-        @{ Name='microphone-en'; Source='microphone'; Locale='en'; ReportLocale='English'; Mic=1; System=-6; Error='Could not save recording audio gain:' },
-        @{ Name='system-zh'; Source='system'; Locale='zh-CN'; ReportLocale='简体中文'; Mic=-6; System=1; Error='无法保存录屏音频增益：' }
+        @{ Name='microphone-en'; Source='microphone'; Locale='en'; ReportLocale='English'; Mic=1; System=-6; Labels=@('off','mic: S2a fixture microphone','system audio','auto'); Error='Could not save recording audio gain:' },
+        @{ Name='system-zh'; Source='system'; Locale='zh-CN'; ReportLocale='简体中文'; Mic=-6; System=1; Labels=@('关闭','麦克风：S2a fixture microphone','系统声音','自动'); Error='无法保存录屏音频增益：' }
     )
     $actions = @('gain-mouse-increase','gain-keyboard-coarse','gain-keyboard-fine','gain-shift-mouse-increase','gain-shift-mouse-decrease','gain-mouse-decrease','gain-mouse-reset','gain-locked-save','gain-retry')
     $gains = @(1,7,6,12,6,5,0,0,1)
@@ -40,11 +49,13 @@ try {
         $start.RedirectStandardOutput = $true
         $start.RedirectStandardError = $true
         $start.Environment['FLASH_SHOT_DEV_TOOL'] = 'settings-interaction-acceptance'
+        $start.Environment['FLASH_SHOT_FFMPEG'] = $fixture
+        $start.Environment['FLASH_SHOT_S2A_AUDIO_FIXTURE_LOG'] = Join-Path $caseRoot 'audio-probes.log'
         $null = $start.Environment.Remove('FLASH_SHOT_RECORDING_MICROPHONE')
         $null = $start.Environment.Remove('FLASH_SHOT_RECORDING_SYSTEM_AUDIO')
         if ($case.Source -eq 'microphone') { $start.Environment['FLASH_SHOT_RECORDING_MICROPHONE'] = 'S2a fixture microphone' }
         else { $start.Environment['FLASH_SHOT_RECORDING_SYSTEM_AUDIO'] = 'S2a fixture system' }
-        foreach ($arg in @('--allow-input','--exercise-record-gain','--locale',$case.Locale,'--theme','dark',
+        foreach ($arg in @('--allow-input','--exercise-record-gain','--exercise-record-gain-source-cycle','--locale',$case.Locale,'--theme','dark',
                 '--width','980','--height','700','--timeout-ms','20000','--output-dir',$caseRoot)) {
             $start.ArgumentList.Add($arg)
         }
@@ -75,13 +86,13 @@ try {
         $session = Join-Path $caseRoot "session-$nativePid"
         $report = Get-Content -Raw -LiteralPath (Join-Path $session 'report.json') | ConvertFrom-Json
         $gain = $report.recording_gain
-        if ($report.schema -ne 11 -or $report.status -ne 'passed' -or -not $report.input_authorized -or
+        if ($report.schema -ne 12 -or $report.status -ne 'passed' -or -not $report.input_authorized -or
             $report.locale -ne $case.ReportLocale -or
             $gain.source -ne $case.Source -or -not $gain.locked_save_preserved_bytes -or
             $gain.steps.Count -ne $actions.Count -or -not $report.cleanup.cursor_restored -or
             -not $report.cleanup.input_released -or -not $report.cleanup.window_demoted -or
             -not $report.cleanup.process_exit_requested -or $gain.saved_values.Count -ne 2 -or
-            $gain.saved_values[0] -ne $case.Mic -or $gain.saved_values[1] -ne $case.System) {
+            $gain.saved_values[0] -ne ($case.Mic + 1) -or $gain.saved_values[1] -ne ($case.System + 1)) {
             throw "Invalid gain evidence for $($case.Name)."
         }
         for ($i = 0; $i -lt $actions.Count; $i++) {
@@ -93,14 +104,61 @@ try {
             }
         }
         if (-not $gain.steps[7].observed_status.StartsWith($case.Error)) { throw 'Missing localized failure.' }
+        $cycles = $gain.source_cycle_steps
+        if ($cycles.Count -ne 10) { throw 'Missing source cycle evidence.' }
+        $cycleNames = @('disabled','microphone','system','automatic')
+        $mic = $case.Mic
+        $system = $case.System
+        $i = 0
+        for ($pass = 1; $pass -le 2; $pass++) {
+            for ($j = 0; $j -lt 4; $j++) {
+                $name = $cycleNames[$j]
+                $expectedGain = switch ($name) {
+                    'disabled' { $null }
+                    'microphone' { $mic }
+                    'system' { $system }
+                    'automatic' { if ($case.Source -eq 'microphone') { $mic } else { $system } }
+                }
+                $action = "cycle-$pass-$name"
+                $step = $cycles[$i++]
+                if ($step.action -ne $action -or $step.selection -ne $case.Labels[$j] -or
+                    $step.observed_gain -ne $expectedGain -or $step.saved_values.Count -ne 2 -or
+                    $step.saved_values[0] -ne $mic -or $step.saved_values[1] -ne $system -or
+                    $step.screenshot -ne "$action.png" -or
+                    (Get-Item -LiteralPath (Join-Path $session $step.screenshot)).Length -le 0) {
+                    throw "Invalid source cycle action $action."
+                }
+                if ($pass -eq 1 -and ($name -eq 'microphone' -or $name -eq 'system')) {
+                    if ($name -eq 'microphone') { $mic++; $expectedGain = $mic }
+                    else { $system++; $expectedGain = $system }
+                    $action = "cycle-$pass-$name-adjust"
+                    $step = $cycles[$i++]
+                    if ($step.action -ne $action -or $step.selection -ne $case.Labels[$j] -or
+                        $step.observed_gain -ne $expectedGain -or $step.saved_values.Count -ne 2 -or
+                        $step.saved_values[0] -ne $mic -or $step.saved_values[1] -ne $system -or
+                        $step.screenshot -ne "$action.png" -or
+                        (Get-Item -LiteralPath (Join-Path $session $step.screenshot)).Length -le 0) {
+                        throw "Invalid source adjustment $action."
+                    }
+                }
+            }
+        }
+        $probeLog = @(Get-Content -LiteralPath (Join-Path $caseRoot 'audio-probes.log'))
+        $expectedProbes = @('version','formats','devices','listing') * 8
+        if (($probeLog -join ',') -cne ($expectedProbes -join ',')) { throw 'Unexpected probe fixture invocation sequence.' }
         $settings = Get-Content -Raw -LiteralPath (Join-Path $session 'settings.json') | ConvertFrom-Json
-        if ($settings.recording_microphone_gain_db -ne $case.Mic -or $settings.recording_system_audio_gain_db -ne $case.System) {
+        if ($settings.recording_microphone_gain_db -ne $mic -or $settings.recording_system_audio_gain_db -ne $system) {
             throw 'Persisted profile differs from the report.'
         }
         Write-Host "S2A_GAIN_UI_PASS $($case.Name) actions=$($gain.steps.Count) saved=$($gain.saved_values -join ',')"
+        Write-Host "S2A_SOURCE_CYCLE_PASS $($case.Name) actions=$($cycles.Count) probes=$($probeLog.Count) saved=$($gain.saved_values -join ',')"
     }
     'PASS' | Set-Content -LiteralPath $status
 } catch {
     "FAILED: $_" | Set-Content -LiteralPath $status
     throw
+} finally {
+    if ($fixtureDir -and (Test-Path -LiteralPath $fixtureDir -PathType Container)) {
+        Remove-Item -LiteralPath $fixtureDir -Recurse -Force
+    }
 }
