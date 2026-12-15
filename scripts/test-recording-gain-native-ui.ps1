@@ -28,8 +28,8 @@ try {
         @{ Name='microphone-en'; Source='microphone'; Locale='en'; ReportLocale='English'; Mic=1; System=-6; Error='Could not save recording audio gain:' },
         @{ Name='system-zh'; Source='system'; Locale='zh-CN'; ReportLocale='简体中文'; Mic=-6; System=1; Error='无法保存录屏音频增益：' }
     )
-    $actions = @('gain-mouse-increase','gain-keyboard-coarse','gain-keyboard-fine','gain-mouse-decrease','gain-mouse-reset','gain-locked-save','gain-retry')
-    $gains = @(1,7,6,5,0,0,1)
+    $actions = @('gain-mouse-increase','gain-keyboard-coarse','gain-keyboard-fine','gain-shift-mouse-increase','gain-shift-mouse-decrease','gain-mouse-decrease','gain-mouse-reset','gain-locked-save','gain-retry')
+    $gains = @(1,7,6,12,6,5,0,0,1)
     foreach ($case in $cases) {
         $caseRoot = Join-Path $EvidenceRoot $case.Name
         $null = New-Item -ItemType Directory -Path $caseRoot
@@ -75,7 +75,7 @@ try {
         $session = Join-Path $caseRoot "session-$nativePid"
         $report = Get-Content -Raw -LiteralPath (Join-Path $session 'report.json') | ConvertFrom-Json
         $gain = $report.recording_gain
-        if ($report.schema -ne 10 -or $report.status -ne 'passed' -or -not $report.input_authorized -or
+        if ($report.schema -ne 11 -or $report.status -ne 'passed' -or -not $report.input_authorized -or
             $report.locale -ne $case.ReportLocale -or
             $gain.source -ne $case.Source -or -not $gain.locked_save_preserved_bytes -or
             $gain.steps.Count -ne $actions.Count -or -not $report.cleanup.cursor_restored -or
@@ -92,7 +92,7 @@ try {
                 throw "Missing or invalid native action $($actions[$i])."
             }
         }
-        if (-not $gain.steps[5].observed_status.StartsWith($case.Error)) { throw 'Missing localized failure.' }
+        if (-not $gain.steps[7].observed_status.StartsWith($case.Error)) { throw 'Missing localized failure.' }
         $settings = Get-Content -Raw -LiteralPath (Join-Path $session 'settings.json') | ConvertFrom-Json
         if ($settings.recording_microphone_gain_db -ne $case.Mic -or $settings.recording_system_audio_gain_db -ne $case.System) {
             throw 'Persisted profile differs from the report.'

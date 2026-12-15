@@ -65,7 +65,7 @@ pub(super) struct WorkerOptions {
 pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std::error::Error>> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_F4, VK_LBUTTON, VK_MENU, VK_RETURN, VK_RIGHT,
-        VK_SPACE,
+        VK_SHIFT, VK_SPACE,
     };
 
     let deadline = Instant::now() + options.timeout;
@@ -577,14 +577,14 @@ pub(super) fn run_input_probe(options: WorkerOptions) -> Result<(), Box<dyn std:
     };
     let cursor_restored = cursor_restore.restore()?;
     let input_released = [
-        VK_ESCAPE, VK_LBUTTON, VK_DOWN, VK_F4, VK_MENU, VK_RETURN, VK_RIGHT, VK_SPACE,
+        VK_ESCAPE, VK_LBUTTON, VK_DOWN, VK_F4, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
     ]
     .into_iter()
     .all(|key| unsafe { GetAsyncKeyState(key as i32) >= 0 });
     let window_demoted = window_z_order.restore();
     let report = Report {
         schema: if options.exercise_record_gain {
-            10
+            11
         } else if options.exercise_pin_appearance {
             4
         } else if options.exercise_app_update
@@ -734,7 +734,7 @@ fn exercise_recording_gain(
     compact: bool,
     options: &WorkerOptions,
 ) -> Result<RecordingGainReport, Box<dyn std::error::Error>> {
-    use super::native::click_gain_target;
+    use super::native::{click_gain_target, shift_click_gain_target};
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::{
         Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE},
@@ -848,6 +848,13 @@ fn exercise_recording_gain(
     verify("gain-keyboard-coarse", 7, false)?;
     send_key(window, VK_LEFT)?;
     verify("gain-keyboard-fine", 6, false)?;
+    shift_click_gain_target(window, target(1)?)?;
+    verify("gain-shift-mouse-increase", 12, false)?;
+    ensure_input_idle()?;
+    shift_click_gain_target(window, target(0)?)?;
+    verify("gain-shift-mouse-decrease", 6, false)?;
+    ensure_input_idle()?;
+    // A normal click must return to the 1 dB step after the modifier is released.
     click_gain_target(window, target(0)?)?;
     verify("gain-mouse-decrease", 5, false)?;
     click_gain_target(window, target(2)?)?;

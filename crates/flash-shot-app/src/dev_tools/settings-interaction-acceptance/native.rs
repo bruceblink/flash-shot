@@ -689,6 +689,12 @@ fn move_and_click(window: NativeWindow, x: i32, y: i32) -> io::Result<()> {
 #[cfg(windows)]
 /// Converts a measured GPUI client point to the current screen position and checks ownership.
 pub(super) fn click_gain_target(window: NativeWindow, point: (i32, i32)) -> io::Result<()> {
+    let (x, y) = gain_screen_point(window, point)?;
+    move_and_click(window, x, y)
+}
+
+#[cfg(windows)]
+fn gain_screen_point(window: NativeWindow, point: (i32, i32)) -> io::Result<(i32, i32)> {
     use windows_sys::Win32::{
         Foundation::{POINT, RECT},
         Graphics::Gdi::ClientToScreen,
@@ -715,7 +721,108 @@ pub(super) fn click_gain_target(window: NativeWindow, point: (i32, i32)) -> io::
             "gain target is not owned by the settings window",
         ));
     }
-    move_and_click(window, screen.x, screen.y)
+    Ok((screen.x, screen.y))
+}
+
+#[cfg(windows)]
+/// Sends real Shift+mouse input only to a measured gain target in the isolated desktop.
+pub(super) fn shift_click_gain_target(window: NativeWindow, point: (i32, i32)) -> io::Result<()> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VK_SHIFT,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+
+    ensure_input_idle()?;
+    let (x, y) = gain_screen_point(window, point)?;
+    if unsafe { SetCursorPos(x, y) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if gain_screen_point(window, point)? != (x, y) {
+        return Err(io::Error::other("gain target moved before Shift-click"));
+    }
+    ensure_input_idle()?;
+    guard_foreground(window)?;
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_SHIFT,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let mouse = |flags| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    // SendInput preserves the order of these four events. Do not send them as
+    // independent batches that could leave the Shift key held between calls.
+    let inputs = [
+        key(0),
+        mouse(MOUSEEVENTF_LEFTDOWN),
+        mouse(MOUSEEVENTF_LEFTUP),
+        key(KEYEVENTF_KEYUP),
+    ];
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent == inputs.len() as u32 {
+        return Ok(());
+    }
+
+    let error = io::Error::last_os_error();
+    let cleanup_errors = release_pending_shift_click(sent, |index| {
+        if unsafe { SendInput(1, &inputs[index], std::mem::size_of::<INPUT>() as i32) } == 1 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    });
+    let details = if cleanup_errors.is_empty() {
+        String::new()
+    } else {
+        format!("; release cleanup failed: {}", cleanup_errors.join("; "))
+    };
+    Err(io::Error::other(format!(
+        "Shift-click accepted {sent}/4 events: {error}{details}"
+    )))
+}
+
+#[cfg(windows)]
+/// Only release input held by the accepted prefix; attempt all releases even if one fails.
+fn release_pending_shift_click(
+    sent: u32,
+    mut release: impl FnMut(usize) -> io::Result<()>,
+) -> Vec<String> {
+    shift_click_pending_releases(sent)
+        .iter()
+        .filter_map(|&index| {
+            release(index)
+                .err()
+                .map(|error| format!("event {index}: {error}"))
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+/// Release-event indices for each possible accepted prefix of the Shift-click batch.
+fn shift_click_pending_releases(sent: u32) -> &'static [usize] {
+    match sent {
+        1 | 3 => &[3],
+        2 => &[2, 3],
+        _ => &[],
+    }
 }
 
 #[cfg(windows)]
@@ -1065,5 +1172,35 @@ mod snapshot_deadline_tests {
         )
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+}
+
+#[cfg(all(windows, test))]
+mod shift_click_tests {
+    use super::{release_pending_shift_click, shift_click_pending_releases};
+    use std::io;
+
+    #[test]
+    fn partial_shift_click_releases_only_held_inputs_in_order() {
+        assert!(shift_click_pending_releases(0).is_empty());
+        assert_eq!(shift_click_pending_releases(1), &[3]);
+        assert_eq!(shift_click_pending_releases(2), &[2, 3]);
+        assert_eq!(shift_click_pending_releases(3), &[3]);
+        assert!(shift_click_pending_releases(4).is_empty());
+    }
+
+    #[test]
+    fn shift_release_is_attempted_even_when_button_release_fails() {
+        let mut attempted = Vec::new();
+        let errors = release_pending_shift_click(2, |index| {
+            attempted.push(index);
+            if index == 2 {
+                Err(io::Error::other("button release failed"))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(attempted, [2, 3]);
+        assert_eq!(errors, ["event 2: button release failed"]);
     }
 }
