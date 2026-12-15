@@ -614,6 +614,207 @@ mod tests {
         );
     }
 
+    /// Actual FFmpeg raw PCM -> WAV -> raw PCM lossless roundtrip. All audio
+    /// bytes are deterministic fixture data; no WASAPI or live transport is used.
+    #[test]
+    fn s2b_real_pcm_roundtrip_when_requested() {
+        use flash_shot_infra_windows::audio_pcm::{
+            LoopbackPcmFormat, LoopbackPcmPacket, PACKET_SILENT, PcmEncoding,
+        };
+        use sha2::{Digest, Sha256};
+        let Some(root) = std::env::var_os("FLASH_SHOT_S2B_PCM_EVIDENCE_ROOT") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        let exe = std::path::PathBuf::from(
+            std::env::var_os("FLASH_SHOT_FFMPEG").expect("explicit FFmpeg"),
+        );
+        assert!(exe.is_file());
+        std::fs::create_dir(&root).unwrap();
+        let run = |mut command: std::process::Command| {
+            command
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped());
+            let mut child = command.spawn().unwrap();
+            super::wait_for_child(
+                &mut child,
+                std::time::Duration::from_secs(30),
+                "synthetic raw PCM roundtrip",
+            )
+            .unwrap();
+            let result = child.wait_with_output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        let mut cases = Vec::new();
+        let rate = 48_000_u32;
+        for (encoding, positive, negative) in [
+            (PcmEncoding::Signed16, vec![0, 64], vec![0, 192]),
+            (PcmEncoding::Signed24, vec![0, 0, 64], vec![0, 0, 192]),
+            (PcmEncoding::Signed32, vec![0, 0, 0, 64], vec![0, 0, 0, 192]),
+            (PcmEncoding::Float32, vec![0, 0, 0, 63], vec![0, 0, 0, 191]),
+        ] {
+            for channels in [1_u16, 2] {
+                let bits = encoding.bytes_per_sample() * 8;
+                let align = channels * encoding.bytes_per_sample();
+                let mut wave = Vec::new();
+                wave.extend_from_slice(&0xfffe_u16.to_le_bytes());
+                wave.extend_from_slice(&channels.to_le_bytes());
+                wave.extend_from_slice(&rate.to_le_bytes());
+                wave.extend_from_slice(&(rate * u32::from(align)).to_le_bytes());
+                wave.extend_from_slice(&align.to_le_bytes());
+                wave.extend_from_slice(&bits.to_le_bytes());
+                wave.extend_from_slice(&22_u16.to_le_bytes());
+                wave.extend_from_slice(&bits.to_le_bytes());
+                wave.extend_from_slice(&(if channels == 1 { 4_u32 } else { 3_u32 }).to_le_bytes());
+                wave.extend_from_slice(&[
+                    if encoding == PcmEncoding::Float32 {
+                        3
+                    } else {
+                        1
+                    },
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    16,
+                    0,
+                    128,
+                    0,
+                    0,
+                    170,
+                    0,
+                    56,
+                    155,
+                    113,
+                ]);
+                let format = LoopbackPcmFormat::parse_wave_format(&wave).unwrap();
+                assert_eq!(format.encoding(), encoding);
+                let mut signal = Vec::new();
+                for frame in 0..120 {
+                    for channel in 0..channels {
+                        signal.extend_from_slice(if (frame + u32::from(channel)) % 2 == 0 {
+                            &positive
+                        } else {
+                            &negative
+                        });
+                    }
+                }
+                let data = LoopbackPcmPacket::from_buffer(format, 120, 0, Some(&signal)).unwrap();
+                let silent =
+                    LoopbackPcmPacket::from_buffer(format, 60, PACKET_SILENT, None).unwrap();
+                let bytes = [data.bytes(), silent.bytes(), data.bytes()].concat();
+                let name = format!("{}-{channels}", encoding.ffmpeg_raw_format());
+                let input = root.join(format!("{name}.raw"));
+                let wav = root.join(format!("{name}.wav"));
+                let output = root.join(format!("{name}-roundtrip.raw"));
+                std::fs::write(&input, &bytes).unwrap();
+                let mut encode = std::process::Command::new(&exe);
+                encode
+                    .args([
+                        "-hide_banner",
+                        "-v",
+                        "error",
+                        "-xerror",
+                        "-nostdin",
+                        "-n",
+                        "-f",
+                        encoding.ffmpeg_raw_format(),
+                        "-ar",
+                        &rate.to_string(),
+                        "-ac",
+                        &channels.to_string(),
+                        "-i",
+                    ])
+                    .arg(&input)
+                    .args([
+                        "-map",
+                        "0:a:0",
+                        "-c:a",
+                        encoding.ffmpeg_pcm_codec(),
+                        "-f",
+                        "wav",
+                    ])
+                    .arg(&wav);
+                run(encode);
+                let probed: super::ProbeOutput =
+                    serde_json::from_slice(&super::probe_recording_json(&exe, &wav).unwrap())
+                        .unwrap();
+                let [stream] = probed.streams.as_slice() else {
+                    panic!("expected one PCM audio stream");
+                };
+                assert_eq!(stream.codec_type.as_deref(), Some("audio"));
+                assert_eq!(
+                    stream.codec_name.as_deref(),
+                    Some(encoding.ffmpeg_pcm_codec())
+                );
+                assert_eq!(
+                    stream
+                        .sample_rate
+                        .as_deref()
+                        .unwrap()
+                        .parse::<u32>()
+                        .unwrap(),
+                    rate
+                );
+                assert_eq!(stream.channels, Some(u32::from(channels)));
+                let duration =
+                    super::positive_duration(stream.duration.as_deref(), "PCM fixture").unwrap();
+                assert!((duration - 300.0 / f64::from(rate)).abs() <= 1e-6);
+                let mut decode = std::process::Command::new(&exe);
+                decode
+                    .args([
+                        "-hide_banner",
+                        "-v",
+                        "error",
+                        "-xerror",
+                        "-nostdin",
+                        "-n",
+                        "-i",
+                    ])
+                    .arg(&wav)
+                    .args([
+                        "-map",
+                        "0:a:0",
+                        "-c:a",
+                        encoding.ffmpeg_pcm_codec(),
+                        "-f",
+                        encoding.ffmpeg_raw_format(),
+                    ])
+                    .arg(&output);
+                run(decode);
+                let decoded = std::fs::read(&output).unwrap();
+                assert_eq!(decoded, bytes, "{name} PCM changed during roundtrip");
+                let sha = format!("{:x}", Sha256::digest(&bytes));
+                cases.push(serde_json::json!({
+                    "name": name, "raw_format": encoding.ffmpeg_raw_format(), "codec": encoding.ffmpeg_pcm_codec(),
+                    "sample_rate": rate, "channels": channels, "frames": 300, "silent_frames": 60,
+                    "raw_bytes": bytes.len(), "raw_sha256": sha, "roundtrip_sha256": format!("{:x}", Sha256::digest(&decoded)),
+                    "wav_sha256": format!("{:x}", Sha256::digest(std::fs::read(&wav).unwrap())),
+                    "duration_seconds": duration,
+                }));
+            }
+        }
+        let report = serde_json::json!({
+            "schema_version": 1, "source": "deterministic_pcm_fixture", "cases": cases,
+            "raw_pcm_verified": true, "physical_capture_performed": false,
+            "native_loopback_verified": false, "live_transport_verified": false,
+        });
+        std::fs::write(
+            root.join("report.json"),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+        println!(
+            "S2B_PCM_ROUNDTRIP_PASS cases=8 lossless=true physical_capture=false live_transport=false"
+        );
+    }
+
     #[test]
     fn frame_extraction_decodes_one_silent_png_and_overwrites_only_its_target() {
         let arguments =

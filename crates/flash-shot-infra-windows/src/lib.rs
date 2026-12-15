@@ -1,6 +1,7 @@
 //! Windows-facing display and screenshot infrastructure.
 
 pub mod audio_endpoint;
+pub mod audio_pcm;
 pub mod autostart;
 pub mod capture;
 pub mod clipboard;

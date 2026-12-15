@@ -150,6 +150,11 @@ try {
       Assert-ExecutedTest -LogName $logName -TestName 'recording::tests::s2b_dshow_input_context_requires_explicit_audio_type'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_endpoint::tests::s2b_native_render_inventory_has_stable_exact_identity_and_optional_default'
       Assert-ExecutedTest -LogName $logName -TestName 'audio_endpoint::tests::s2b_native_render_inventory_rejects_inconsistent_or_excessive_snapshots'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_pcm::tests::s2b_pcm_formats_preserve_exact_encoding_rate_and_layout'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_pcm::tests::s2b_pcm_formats_reject_malformed_or_unsupported_mix_formats'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_pcm::tests::s2b_pcm_packets_preserve_bytes_silence_and_continuity_flags'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_pcm::tests::s2b_pcm_packets_reject_unknown_flags_lengths_and_excessive_frames'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_pcm::tests::s2b_pcm_contract_matches_windows_sdk_layout_and_packet_flags'
     }
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::support::recording_probe::tests::s2b_audio_probe_requires_exactly_one_valid_aac_track'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_requires_explicit_authorization_and_exact_configuration'
@@ -225,6 +230,51 @@ try {
         if ([regex]::Matches($log,'B5_PROBE_REAL_SUPPORT_PASS version=[^\r\n]+ inputs=[1-9][0-9]* display=true').Count -ne 1 -or
             $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
           throw 'Actual FFmpeg support check did not produce required pass evidence.'
+        }
+        if ($env:FLASH_SHOT_S2B_PCM_REQUIRED -eq 'true') {
+          $previousPcmRoot = $env:FLASH_SHOT_S2B_PCM_EVIDENCE_ROOT
+          $pcmRoot = Join-Path $evidence 's2b-pcm-roundtrip'
+          try {
+            $env:FLASH_SHOT_S2B_PCM_EVIDENCE_ROOT = $pcmRoot
+            Invoke-CheckedCargo -Name 's2b-pcm-roundtrip' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','dev_tools::support::recording_probe::tests::s2b_real_pcm_roundtrip_when_requested','--','--exact','--nocapture')
+            $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 's2b-pcm-roundtrip.log')
+            $report = Get-Content -Raw -LiteralPath (Join-Path $pcmRoot 'report.json') | ConvertFrom-Json
+            if ([regex]::Matches($log,'S2B_PCM_ROUNDTRIP_PASS cases=8 lossless=true physical_capture=false live_transport=false').Count -ne 1 -or
+                $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
+                $report.schema_version -ne 1 -or $report.source -cne 'deterministic_pcm_fixture' -or
+                $report.raw_pcm_verified -ne $true -or $report.physical_capture_performed -ne $false -or
+                $report.native_loopback_verified -ne $false -or $report.live_transport_verified -ne $false -or
+                @($report.cases).Count -ne 8) {
+              throw 'PCM roundtrip did not provide the required synthetic evidence.'
+            }
+            $sampleBytes = @{s16le=2;s24le=3;s32le=4;f32le=4}
+            $expectedCodec = @{s16le='pcm_s16le';s24le='pcm_s24le';s32le='pcm_s32le';f32le='pcm_f32le'}
+            $seen = @{}
+            foreach ($case in $report.cases) {
+              $format = [string]$case.raw_format
+              $channels = [int]$case.channels
+              $name = "$format-$channels"
+              if ($format -cnotin @('s16le','s24le','s32le','f32le') -or $channels -notin @(1,2) -or
+                  $case.name -cne $name -or $seen.ContainsKey($name) -or $case.codec -cne $expectedCodec[$format] -or
+                  $case.sample_rate -ne 48000 -or $case.frames -ne 300 -or $case.silent_frames -ne 60 -or
+                  [Math]::Abs([double]$case.duration_seconds - 0.00625) -gt 0.000001 -or
+                  $case.raw_bytes -ne (300 * $channels * $sampleBytes[$format])) { throw 'Invalid PCM fixture identity or metadata.' }
+              $seen[$name] = $true
+              $raw = Join-Path $pcmRoot "$name.raw"
+              $wav = Join-Path $pcmRoot "$name.wav"
+              $roundtrip = Join-Path $pcmRoot "$name-roundtrip.raw"
+              if ((Get-Item -LiteralPath $raw).Length -ne $case.raw_bytes -or
+                  (Get-Item -LiteralPath $roundtrip).Length -ne $case.raw_bytes -or
+                  (Get-FileHash -Algorithm SHA256 -LiteralPath $raw).Hash.ToLowerInvariant() -cne $case.raw_sha256 -or
+                  (Get-FileHash -Algorithm SHA256 -LiteralPath $roundtrip).Hash.ToLowerInvariant() -cne $case.roundtrip_sha256 -or
+                  (Get-FileHash -Algorithm SHA256 -LiteralPath $wav).Hash.ToLowerInvariant() -cne $case.wav_sha256 -or
+                  $case.raw_sha256 -cne $case.roundtrip_sha256) { throw 'PCM roundtrip file bytes or digests disagree.' }
+            }
+            'PASS: 8 exact synthetic PCM roundtrips; no physical capture or live transport' |
+              Set-Content -LiteralPath (Join-Path $pcmRoot 'gate.txt')
+          } finally {
+            $env:FLASH_SHOT_S2B_PCM_EVIDENCE_ROOT = $previousPcmRoot
+          }
         }
         if ($env:FLASH_SHOT_S2B_AUDIO_MEDIA_REQUIRED -eq 'true') {
           $previousMediaRoot = $env:FLASH_SHOT_S2B_AUDIO_MEDIA_ROOT
