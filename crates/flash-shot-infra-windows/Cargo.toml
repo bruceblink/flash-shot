@@ -19,6 +19,6 @@ log.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 arboard.workspace = true
-windows.workspace = true
+windows = { workspace = true, features = ["Win32_Media_Audio"] }
 windows-sys.workspace = true
 winreg.workspace = true

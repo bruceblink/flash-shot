@@ -148,10 +148,41 @@ try {
       Assert-ExecutedTest -LogName $logName -TestName 'recording::tests::s2b_dshow_tagged_audio_listing_preserves_names_and_rejects_non_audio'
       Assert-ExecutedTest -LogName $logName -TestName 'recording::tests::s2b_dshow_explicit_type_overrides_legacy_section'
       Assert-ExecutedTest -LogName $logName -TestName 'recording::tests::s2b_dshow_input_context_requires_explicit_audio_type'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_endpoint::tests::s2b_native_render_inventory_has_stable_exact_identity_and_optional_default'
+      Assert-ExecutedTest -LogName $logName -TestName 'audio_endpoint::tests::s2b_native_render_inventory_rejects_inconsistent_or_excessive_snapshots'
     }
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::support::recording_probe::tests::s2b_audio_probe_requires_exactly_one_valid_aac_track'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_requires_explicit_authorization_and_exact_configuration'
     Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_never_substitutes_a_missing_candidate'
+    if ($env:FLASH_SHOT_S2B_CORE_AUDIO_REQUIRED -eq 'true') {
+      if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Native render endpoint metadata gate requires a disposable hosted Windows runner.'
+      }
+      $previousCoreAudioReport = $env:FLASH_SHOT_S2B_CORE_AUDIO_REPORT
+      $coreAudioReportPath = Join-Path $evidence 's2b-core-audio-inventory.json'
+      try {
+        $env:FLASH_SHOT_S2B_CORE_AUDIO_REPORT = $coreAudioReportPath
+        Invoke-CheckedCargo -Name 's2b-core-audio-inventory' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','recording::probe_tests::s2b_real_native_render_inventory_when_requested','--','--exact','--nocapture')
+        $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 's2b-core-audio-inventory.log')
+        $report = Get-Content -Raw -LiteralPath $coreAudioReportPath | ConvertFrom-Json
+        $ids = @($report.active_endpoint_ids)
+        $defaultPresent = $null -ne $report.default_endpoint_id
+        $expectedMarker = "S2B_CORE_AUDIO_INVENTORY_PASS active_endpoints=$($ids.Count) default_present=$($defaultPresent.ToString().ToLowerInvariant()) loopback_verified=false"
+        if ([regex]::Matches($log,[regex]::Escape($expectedMarker)).Count -ne 1 -or
+            $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
+            $report.schema_version -ne 1 -or $report.source -cne 'Windows Core Audio IMMDeviceEnumerator' -or
+            $report.flow -cne 'render' -or $report.state -cne 'active' -or $report.default_role -cne 'multimedia' -or
+            $report.native_loopback_verified -ne $false -or $report.capture_performed -ne $false -or $report.capture_verified -ne $false -or
+            ($defaultPresent -and $ids -cnotcontains $report.default_endpoint_id) -or
+            $ids.Count -gt 1024 -or @($ids | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -ne 0) {
+          throw 'Native Core Audio inventory evidence is invalid.'
+        }
+        'PASS: active native render endpoint inventory only; BLOCKED: loopback capture not verified' |
+          Set-Content -LiteralPath (Join-Path $evidence 's2b-core-audio-inventory-gate.txt')
+      } finally {
+        $env:FLASH_SHOT_S2B_CORE_AUDIO_REPORT = $previousCoreAudioReport
+      }
+    }
     if ($env:FLASH_SHOT_B5_PROBE_REQUIRED -eq 'true') {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Real FFmpeg support gate requires a disposable hosted Windows runner.'
