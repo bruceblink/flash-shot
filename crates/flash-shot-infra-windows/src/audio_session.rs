@@ -1,9 +1,12 @@
-//! Explicitly authorized, prepared (not started) WASAPI loopback session.
+//! Explicitly authorized WASAPI loopback preparation and single-packet capture.
 //!
-//! The caller selects an exact render endpoint. Nothing reads audio samples or
-//! starts the stream here. The prepared session stays on its owning COM thread.
+//! The caller selects an exact render endpoint. Preparing never starts capture;
+//! an explicit consuming start call creates a running, thread-owned session.
 
-use crate::audio_pcm::LoopbackPcmFormat;
+use crate::audio_pcm::{LoopbackPcmFormat, LoopbackPcmPacket};
+
+#[cfg(any(windows, test))]
+mod capture;
 use std::{io, marker::PhantomData, rc::Rc};
 
 const MAX_ENDPOINT_ID_UTF16: usize = 4096;
@@ -11,12 +14,12 @@ const MAX_ENDPOINT_ID_UTF16: usize = 4096;
 /// An initialized shared-mode loopback client, including its capture service.
 /// The session cannot be sent or shared across threads. Dropping it releases
 /// the capture client, the audio client, and then the COM apartment.
-/// No Start, GetBuffer, or sample access is exposed by this slice.
+/// Preparation never starts capture. Call start explicitly to consume it.
 pub struct PreparedLoopbackSession {
     format: LoopbackPcmFormat,
     buffer_frames: u32,
     #[cfg(windows)]
-    _native: native::Session,
+    native: native::Session,
     _same_thread: PhantomData<Rc<()>>,
 }
 
@@ -27,6 +30,101 @@ impl PreparedLoopbackSession {
 
     pub fn buffer_frames(&self) -> u32 {
         self.buffer_frames
+    }
+
+    /// Explicitly starts the already authorized session. Consumes preparation
+    /// so a failed or stopped session cannot be restarted accidentally.
+    pub fn start(self) -> io::Result<RunningLoopbackSession> {
+        #[cfg(windows)]
+        {
+            let inner = capture::Started::start(self.native, self.format, self.buffer_frames)?;
+            Ok(RunningLoopbackSession {
+                format: self.format,
+                buffer_frames: self.buffer_frames,
+                inner,
+                _same_thread: PhantomData,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "WASAPI capture requires Windows",
+            ))
+        }
+    }
+}
+
+/// Device frame position and QPC-derived time in 100 ns units. These are
+/// observations only, not a synchronized video timeline.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LoopbackPacketPosition {
+    pub device_frames: u64,
+    pub qpc_100ns: u64,
+}
+
+/// An owned packet. All OS buffer references have already been released.
+/// When the timestamp error flag is set, position is absent.
+#[derive(Debug, PartialEq)]
+pub struct CapturedLoopbackPacket {
+    pcm: LoopbackPcmPacket<'static>,
+    position: Option<LoopbackPacketPosition>,
+}
+
+impl CapturedLoopbackPacket {
+    pub fn pcm(&self) -> &LoopbackPcmPacket<'static> {
+        &self.pcm
+    }
+    pub fn position(&self) -> Option<LoopbackPacketPosition> {
+        self.position
+    }
+}
+
+/// One running session on the COM-owning thread. Dropping attempts Stop once.
+/// Explicit stop reports errors. Any read/release failure poisons the session.
+pub struct RunningLoopbackSession {
+    format: LoopbackPcmFormat,
+    buffer_frames: u32,
+    #[cfg(windows)]
+    inner: capture::Started<native::Session>,
+    _same_thread: PhantomData<Rc<()>>,
+}
+
+impl RunningLoopbackSession {
+    pub fn format(&self) -> LoopbackPcmFormat {
+        self.format
+    }
+    pub fn buffer_frames(&self) -> u32 {
+        self.buffer_frames
+    }
+    /// Poll once without sleeping or retaining the native buffer. None is an
+    /// empty poll, not a synthesized packet. A returned packet is fully owned.
+    pub fn read_packet(&mut self) -> io::Result<Option<CapturedLoopbackPacket>> {
+        #[cfg(windows)]
+        {
+            self.inner.read()
+        }
+        #[cfg(not(windows))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "WASAPI capture requires Windows",
+            ))
+        }
+    }
+    /// Terminal stop. Even on error the session is consumed and COM released.
+    pub fn stop(self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.inner.stop()
+        }
+        #[cfg(not(windows))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "WASAPI capture requires Windows",
+            ))
+        }
     }
 }
 
@@ -88,8 +186,9 @@ fn validate_buffer_frames(format: LoopbackPcmFormat, frames: u32) -> io::Result<
 
 #[cfg(windows)]
 mod native {
+    use super::capture::{Backend, Header};
     use super::{PreparedLoopbackSession, validate_buffer_frames};
-    use crate::audio_pcm::LoopbackPcmFormat;
+    use crate::audio_pcm::{LoopbackPcmFormat, PACKET_SILENT};
     use std::{io, marker::PhantomData, ptr::NonNull, slice};
     use windows::{
         Win32::{
@@ -170,12 +269,107 @@ mod native {
         }
     }
 
-    // Field declaration order is the release order. Never uninitialize COM
-    // before either interface has been released. No stream was started.
+    // Field declaration order is the release order. Started owns the Stop
+    // attempt before these interfaces and the apartment are released.
     pub(super) struct Session {
-        _capture: IAudioCaptureClient,
-        _client: IAudioClient,
+        capture: IAudioCaptureClient,
+        client: IAudioClient,
         _apartment: Apartment,
+        format: LoopbackPcmFormat,
+        pending: Option<(Header, *mut u8)>,
+    }
+
+    impl Backend for Session {
+        fn start(&mut self) -> io::Result<()> {
+            // SAFETY: initialized client, on its owning COM thread.
+            unsafe { self.client.Start() }.map_err(|error| api_error("Start", error))
+        }
+
+        fn stop(&mut self) -> io::Result<()> {
+            // SAFETY: Started attempts Stop once; all packet guards are gone.
+            unsafe { self.client.Stop() }.map_err(|error| api_error("Stop", error))
+        }
+
+        fn next_size(&mut self) -> io::Result<u32> {
+            if self.pending.is_some() {
+                return Err(io::Error::other("native packet is still acquired"));
+            }
+            // SAFETY: the session is started and there is no outstanding buffer.
+            unsafe { self.capture.GetNextPacketSize() }
+                .map_err(|error| api_error("GetNextPacketSize", error))
+        }
+
+        fn acquire(&mut self) -> io::Result<Option<Header>> {
+            if self.pending.is_some() {
+                return Err(io::Error::other("native packet is still acquired"));
+            }
+            let mut data = std::ptr::null_mut();
+            let mut header = Header {
+                frames: 0,
+                flags: 0,
+                device_position: 0,
+                qpc_100ns: 0,
+            };
+            // SAFETY: live capture interface on the owning thread, all outputs
+            // are valid writable storage. A failing call acquires nothing.
+            unsafe {
+                self.capture.GetBuffer(
+                    &mut data,
+                    &mut header.frames,
+                    &mut header.flags,
+                    Some(&mut header.device_position),
+                    Some(&mut header.qpc_100ns),
+                )
+            }
+            .map_err(|error| api_error("GetBuffer", error))?;
+            // AUDCLNT_S_BUFFER_EMPTY is success with zero frames. In that
+            // case other output fields may be unspecified; do not release.
+            if header.frames == 0 {
+                return Ok(None);
+            }
+            self.pending = Some((header, data));
+            Ok(Some(header))
+        }
+
+        fn data(&self, len: usize) -> io::Result<&[u8]> {
+            let (header, ptr) = self
+                .pending
+                .ok_or_else(|| io::Error::other("no native packet acquired"))?;
+            if header.flags & PACKET_SILENT != 0
+                || self.format.packet_byte_len(header.frames)? != len
+                || ptr.is_null()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid native PCM buffer metadata",
+                ));
+            }
+            // SAFETY: a successful non-silent GetBuffer guarantees exactly
+            // frames * block_align readable contiguous bytes until ReleaseBuffer.
+            // The engine bound has been validated and the borrow cannot escape
+            // acquisition or overlap the mutable release.
+            Ok(unsafe { slice::from_raw_parts(ptr, len) })
+        }
+
+        fn release(&mut self, frames: u32) -> io::Result<()> {
+            let (header, _) = self
+                .pending
+                .take()
+                .ok_or_else(|| io::Error::other("native packet was not acquired"))?;
+            // Never retry a failed or ambiguous release. Only full packet or
+            // zero frames is legal; reject any other count after relinquishing it.
+            let valid = frames == 0 || frames == header.frames;
+            // SAFETY: one matching successful nonempty GetBuffer on this thread.
+            unsafe { self.capture.ReleaseBuffer(if valid { frames } else { 0 }) }
+                .map_err(|error| api_error("ReleaseBuffer", error))?;
+            if !valid {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid native release frame count",
+                ));
+            }
+            Ok(())
+        }
     }
 
     fn api_error(operation: &str, error: windows::core::Error) -> io::Error {
@@ -241,10 +435,12 @@ mod native {
         Ok(PreparedLoopbackSession {
             format,
             buffer_frames,
-            _native: Session {
-                _capture: capture,
-                _client: client,
+            native: Session {
+                capture,
+                client,
                 _apartment: apartment,
+                format,
+                pending: None,
             },
             _same_thread: PhantomData,
         })
@@ -350,5 +546,45 @@ mod tests {
             prepared.buffer_frames()
         );
         drop(prepared);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn s2b_native_capture_lifecycle_when_requested() {
+        if std::env::var("FLASH_SHOT_S2B_NATIVE_CAPTURE_REQUIRED").as_deref() != Ok("1") {
+            return;
+        }
+        let inventory = crate::audio_endpoint::discover_render_endpoints().unwrap();
+        let Some(id) = inventory.default_multimedia_id() else {
+            println!(
+                "S2B_NATIVE_CAPTURE_BLOCKED no_default=true active_count={} capture_started=false",
+                inventory.active_ids().len()
+            );
+            return;
+        };
+        let mut session = prepare_loopback_session(id, true).unwrap().start().unwrap();
+        // Disposable runner only: bounded poll, no playback injection, no
+        // recording, no sample or endpoint identity output. No packet is a
+        // distinct observation, never a claim of successful sample capture.
+        let mut packets = 0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < deadline {
+            if let Some(packet) = session.read_packet().unwrap() {
+                assert!(packet.pcm().frames() <= session.buffer_frames());
+                assert_eq!(
+                    packet.pcm().bytes().len(),
+                    session
+                        .format()
+                        .packet_byte_len(packet.pcm().frames())
+                        .unwrap()
+                );
+                packets = 1;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        session.stop().unwrap();
+        println!(
+            "S2B_NATIVE_CAPTURE_LIFECYCLE_STARTED packets={packets} stopped=true persisted=false"
+        );
     }
 }
