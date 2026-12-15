@@ -376,3 +376,87 @@ fn b6b2_probe_closed_pipes_with_live_job_member_rejects_success() {
     );
     assert!(token.cleanup_confirmed());
 }
+
+/// Only explicitly requested isolated Windows jobs query the actual input inventory.
+/// A successful report does not assert that an input was opened or recorded.
+#[cfg(windows)]
+#[test]
+fn s2b_real_audio_inventory_when_requested() {
+    let Some(report_path) = std::env::var_os("FLASH_SHOT_S2B_AUDIO_PREFLIGHT_REPORT") else {
+        return;
+    };
+    use super::{AudioSource, discover_audio_inventory};
+
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted")
+    );
+    let exe = std::env::var_os(FFMPEG_PATH_ENV).expect("explicit FFmpeg executable");
+    assert!(Path::new(&exe).is_file());
+    let capabilities = discover().unwrap();
+    assert_eq!(capabilities.executable(), Path::new(&exe));
+    let cancellation = ProbeCancellation::default();
+    let inventory = discover_audio_inventory(&capabilities, &cancellation).unwrap();
+    assert!(cancellation.cleanup_confirmed());
+    let microphones = inventory
+        .sources
+        .iter()
+        .filter_map(|source| match source {
+            AudioSource::Microphone { device } => Some(device),
+            AudioSource::SystemAudio { .. } => None,
+        })
+        .collect::<Vec<_>>();
+    let systems = inventory
+        .sources
+        .iter()
+        .filter_map(|source| match source {
+            AudioSource::SystemAudio { device } => Some(device),
+            AudioSource::Microphone { .. } => None,
+        })
+        .collect::<Vec<_>>();
+    let dshow = capabilities.supports_microphone_capture();
+    let wasapi = capabilities.supports_system_audio_capture();
+    assert_eq!(inventory.dshow_listing.is_some(), dshow);
+    if let Some(listing) = &inventory.dshow_listing {
+        assert!(
+            !listing.trim().is_empty(),
+            "empty DirectShow listing output"
+        );
+    }
+    assert!(dshow || microphones.is_empty());
+    assert_eq!(
+        systems
+            .iter()
+            .map(|source| source.as_str())
+            .collect::<Vec<_>>(),
+        if wasapi { vec!["default"] } else { vec![] }
+    );
+    let report = serde_json::json!({
+        "schema_version": 1,
+        "ffmpeg_executable": capabilities.executable(),
+        "ffmpeg_version": capabilities.version(),
+        "dshow_supported": dshow,
+        "wasapi_supported": wasapi,
+        "dshow_listing": inventory.dshow_listing,
+        "microphone_candidates": microphones,
+        "system_audio_candidates": systems,
+        "microphone_status": if !dshow { "backend_unsupported" } else if microphones.is_empty() {
+            "no_candidate_listed"
+        } else { "candidate_listed_unverified" },
+        "system_audio_status": if wasapi { "default_candidate_unverified" } else { "backend_unsupported" },
+        "capture_performed": false,
+        "capture_verified": false,
+        "probe_cleanup_confirmed": true,
+    });
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(report_path)
+        .unwrap();
+    serde_json::to_writer_pretty(&mut file, &report).unwrap();
+    file.sync_all().unwrap();
+    println!(
+        "S2B_AUDIO_PREFLIGHT_PASS dshow={dshow} microphone_candidates={} wasapi={wasapi} capture_verified=false",
+        microphones.len()
+    );
+}
