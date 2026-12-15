@@ -8,6 +8,7 @@ use super::{
 use crate::audio_pcm::LoopbackPcmFormat;
 use std::{
     io,
+    task::Poll,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -258,6 +259,41 @@ impl AudioPipeline {
         }
     }
 
+    /// Poll both joins without cancelling a pending drain. The caller must
+    /// enforce a monotonic overall deadline while continuing to supervise
+    /// the child; Ready is a one-shot terminal receipt.
+    pub fn poll_join(&mut self) -> Poll<io::Result<AudioPipelineReceipt>> {
+        if !matches!(self.phase, Phase::Stopping | Phase::Aborting) {
+            return Poll::Ready(Err(phase_error()));
+        }
+        self.collect_finished();
+        if !self.joins_confirmed() {
+            return Poll::Pending;
+        }
+        self.phase = Phase::Joined;
+        let result = (|| {
+            if let Some(error) = &self.failure {
+                return Err(io::Error::other(error.clone()));
+            }
+            let (Some(capture), Some(pipe)) = (self.capture_receipt, self.pipe_receipt) else {
+                return Err(io::Error::other("audio pipeline missing normal receipts"));
+            };
+            if capture.packets == 0
+                || capture.frames == 0
+                || capture.bytes == 0
+                || (capture.packets, capture.frames, capture.bytes)
+                    != (pipe.packets, pipe.frames, pipe.bytes)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "audio pipeline receipts empty or unequal",
+                ));
+            }
+            Ok(AudioPipelineReceipt { capture, pipe })
+        })();
+        Poll::Ready(result)
+    }
+
     /// Shared deadline for both joins. On expiration abort both workers
     /// and retain unfinished handles for a later cleanup retry. No success
     /// can follow a timeout or cancellation. Even equal receipts are only
@@ -268,27 +304,8 @@ impl AudioPipeline {
         }
         let start = Instant::now();
         loop {
-            self.collect_finished();
-            if self.joins_confirmed() {
-                self.phase = Phase::Joined;
-                if let Some(error) = &self.failure {
-                    return Err(io::Error::other(error.clone()));
-                }
-                let (Some(capture), Some(pipe)) = (self.capture_receipt, self.pipe_receipt) else {
-                    return Err(io::Error::other("audio pipeline missing normal receipts"));
-                };
-                if capture.packets == 0
-                    || capture.frames == 0
-                    || capture.bytes == 0
-                    || (capture.packets, capture.frames, capture.bytes)
-                        != (pipe.packets, pipe.frames, pipe.bytes)
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "audio pipeline receipts empty or unequal",
-                    ));
-                }
-                return Ok(AudioPipelineReceipt { capture, pipe });
+            if let Poll::Ready(result) = self.poll_join() {
+                return result;
             }
             let remaining = timeout.saturating_sub(start.elapsed());
             if remaining.is_zero() {
@@ -600,6 +617,9 @@ mod tests {
         start(&mut p);
         entered_rx.recv_timeout(WAIT).unwrap();
         p.request_stop().unwrap();
+        assert!(matches!(p.poll_join(), Poll::Pending));
+        assert!(matches!(p.poll_join(), Poll::Pending));
+        assert!(!p.joins_confirmed());
         assert_eq!(
             p.join_timeout(Duration::from_millis(10))
                 .unwrap_err()
@@ -611,6 +631,28 @@ mod tests {
         assert!(p.join_timeout(WAIT).is_err());
         assert!(p.joins_confirmed());
         assert_eq!(*trace.lock().unwrap(), ["prepare", "start", "stop", "drop"]);
+    }
+
+    #[test]
+    fn s2b_audio_pipeline_poll_join_pending_preserves_normal_finish() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (mut p, _) = launch(Plan {
+            bytes: [7].into(),
+            block_read: Some((entered_tx, release_rx)),
+            ..Plan::default()
+        });
+        let (tx, rx) = mpsc::channel();
+        prepare_sink(&mut p, tx, false);
+        start(&mut p);
+        entered_rx.recv_timeout(WAIT).unwrap();
+        p.request_stop().unwrap();
+        assert!(matches!(p.poll_join(), Poll::Pending));
+        assert!(!p.joins_confirmed());
+        release_tx.send(()).unwrap();
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), [7, 7]);
+        assert_eq!(p.join_timeout(WAIT).unwrap().capture.bytes, 2);
+        assert!(p.joins_confirmed());
     }
 
     #[cfg(windows)]

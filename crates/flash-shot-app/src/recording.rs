@@ -25,6 +25,12 @@ use crate::platform::process_pause::set_paused;
 
 #[path = "recording/exit_gate.rs"]
 mod exit_gate;
+#[cfg(any(windows, test))]
+#[path = "recording/native_audio.rs"]
+mod native_audio;
+#[cfg(windows)]
+pub use native_audio::start_native_loopback_recording;
+
 pub(crate) use exit_gate::{
     RECORDING_QUIT_WAIT, RecordingExitGate, RecordingProbeKind, RecordingStartPermit,
 };
@@ -614,6 +620,7 @@ struct RecordingCommands {
     running: AtomicBool,
     stop_requested: AtomicBool,
     pause_request: AtomicU8,
+    pause_supported: bool,
     completion: Mutex<Option<RecordingCompletion>>,
     completed: Condvar,
 }
@@ -624,6 +631,7 @@ impl RecordingCommands {
             running: AtomicBool::new(true),
             stop_requested: AtomicBool::new(false),
             pause_request: AtomicU8::new(PAUSE_UNCHANGED),
+            pause_supported: true,
             completion: Mutex::new(None),
             completed: Condvar::new(),
         }
@@ -637,6 +645,12 @@ impl RecordingCommands {
 
     fn set_paused(&self, paused: bool) -> io::Result<()> {
         self.require_running()?;
+        if !self.pause_supported {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "native audio recording pause requires timeline policy",
+            ));
+        }
         self.pause_request.store(
             if paused { PAUSE_PAUSE } else { PAUSE_RESUME },
             Ordering::Release,
@@ -1520,7 +1534,25 @@ pub fn build_recording_command(
     capabilities: &FfmpegCapabilities,
     request: &RecordingRequest,
 ) -> io::Result<FfmpegCommand> {
+    build_recording_command_with_native_input(capabilities, request, None)
+}
+
+fn build_recording_command_with_native_input(
+    capabilities: &FfmpegCapabilities,
+    request: &RecordingRequest,
+    native_input: Option<Vec<OsString>>,
+) -> io::Result<FfmpegCommand> {
     validate_request(request)?;
+    let using_native = native_input.is_some();
+    if using_native
+        && (!matches!(request.audio, Some(AudioSource::SystemAudio { .. }))
+            || request.audio_gain_db != 0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "native PCM input requires explicit zero-gain system audio",
+        ));
+    }
     let bounds = match &request.target {
         RecordingTarget::Display { bounds }
         | RecordingTarget::Window { bounds, .. }
@@ -1543,7 +1575,11 @@ pub fn build_recording_command(
             arguments.extend(input);
         }
     }
-    let has_audio = if let Some(audio) = &request.audio {
+    let has_audio = if let Some(input) = native_input {
+        arguments.extend(input);
+        arguments.extend(["-map", "0:v:0", "-map", "1:a:0"].map(OsString::from));
+        true
+    } else if let Some(audio) = &request.audio {
         arguments.extend(audio_input(capabilities, audio)?);
         true
     } else {
