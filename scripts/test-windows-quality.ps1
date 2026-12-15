@@ -147,7 +147,11 @@ try {
     foreach ($logName in @('workspace-tests','workspace-all-features-tests')) {
       Assert-ExecutedTest -LogName $logName -TestName 'recording::tests::s2b_dshow_tagged_audio_listing_preserves_names_and_rejects_non_audio'
       Assert-ExecutedTest -LogName $logName -TestName 'recording::tests::s2b_dshow_explicit_type_overrides_legacy_section'
+      Assert-ExecutedTest -LogName $logName -TestName 'recording::tests::s2b_dshow_input_context_requires_explicit_audio_type'
     }
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::support::recording_probe::tests::s2b_audio_probe_requires_exactly_one_valid_aac_track'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_requires_explicit_authorization_and_exact_configuration'
+    Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::recording_acceptance::tests::s2b_audio_acceptance_never_substitutes_a_missing_candidate'
     if ($env:FLASH_SHOT_B5_PROBE_REQUIRED -eq 'true') {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Real FFmpeg support gate requires a disposable hosted Windows runner.'
@@ -190,6 +194,29 @@ try {
         if ([regex]::Matches($log,'B5_PROBE_REAL_SUPPORT_PASS version=[^\r\n]+ inputs=[1-9][0-9]* display=true').Count -ne 1 -or
             $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
           throw 'Actual FFmpeg support check did not produce required pass evidence.'
+        }
+        if ($env:FLASH_SHOT_S2B_AUDIO_MEDIA_REQUIRED -eq 'true') {
+          $previousMediaRoot = $env:FLASH_SHOT_S2B_AUDIO_MEDIA_ROOT
+          $mediaRoot = Join-Path $evidence 's2b-audio-media-verifier'
+          try {
+            $env:FLASH_SHOT_S2B_AUDIO_MEDIA_ROOT = $mediaRoot
+            Invoke-CheckedCargo -Name 's2b-audio-media-verifier' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','dev_tools::support::recording_probe::tests::s2b_real_audio_media_verifier_when_requested','--','--exact','--nocapture')
+            $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 's2b-audio-media-verifier.log')
+            $report = Get-Content -Raw -LiteralPath (Join-Path $mediaRoot 'report.json') | ConvertFrom-Json
+            if ([regex]::Matches($log,'S2B_AUDIO_MEDIA_VERIFIER_PASS synthetic=true full_decode=true physical_capture=false').Count -ne 1 -or
+                $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
+                $report.schema_version -ne 1 -or $report.source -cne 'lavfi_synthetic' -or
+                $report.physical_capture_performed -ne $false -or $report.full_decode -ne $true -or
+                $report.silent_rejected_by_audio_gate -ne $true -or $report.aac_rejected_by_silent_gate -ne $true -or
+                $report.audio_sample_rate -ne 48000 -or $report.audio_channels -ne 1 -or
+                $report.audio_duration_seconds -le 0) {
+              throw 'Synthetic audio verifier failed to provide required evidence.'
+            }
+            'PASS: synthetic AAC positive/silent negative, full decode; no physical audio capture' |
+              Set-Content -LiteralPath (Join-Path $mediaRoot 'gate.txt')
+          } finally {
+            $env:FLASH_SHOT_S2B_AUDIO_MEDIA_ROOT = $previousMediaRoot
+          }
         }
         if ($env:FLASH_SHOT_S2B_AUDIO_PREFLIGHT_REQUIRED -eq 'true') {
           $previousReport = $env:FLASH_SHOT_S2B_AUDIO_PREFLIGHT_REPORT

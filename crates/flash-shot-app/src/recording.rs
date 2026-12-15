@@ -1956,15 +1956,19 @@ fn parse_dshow_audio_devices(output: &str) -> Vec<String> {
         let Some((prefix, message)) = line.trim().split_once(']') else {
             continue;
         };
-        if !prefix.starts_with("[dshow @ ") {
+        // The dedicated command opens only the DirectShow input listing.
+        // New FFmpeg builds can label diagnostics with the first input context.
+        // Require an explicit type tag for that context (no legacy inheritance).
+        let directshow = prefix.starts_with("[dshow @ ");
+        if !directshow && !prefix.starts_with("[in#0 @ ") {
             continue;
         }
         let message = message.trim();
-        if message.starts_with("DirectShow audio devices") {
+        if directshow && message.starts_with("DirectShow audio devices") {
             in_audio_section = true;
             continue;
         }
-        if message.starts_with("DirectShow video devices") {
+        if directshow && message.starts_with("DirectShow video devices") {
             in_audio_section = false;
             continue;
         }
@@ -1979,7 +1983,7 @@ fn parse_dshow_audio_devices(output: &str) -> Vec<String> {
         };
         let is_audio = match suffix.trim() {
             "(audio)" => true,
-            "" => in_audio_section,
+            "" => directshow && in_audio_section,
             _ => false,
         };
         if is_audio && !name.trim().is_empty() && !devices.iter().any(|device| device == name) {
@@ -2131,6 +2135,20 @@ mod tests {
             ["麦克风 (USB Audio)", "  Line In  "]
         );
         assert!(parse_dshow_audio_devices("[dshow @ 000001] no devices").is_empty());
+    }
+
+    #[test]
+    fn s2b_dshow_input_context_requires_explicit_audio_type() {
+        let listing = r#"
+[dshow @ 000001] DirectShow audio devices
+[in#0 @ 000001] "Modern microphone" (audio)
+[in#0 @ 000001] "Camera" (video)
+[in#0 @ 000001] "Unclassified"
+[in#0 @ 000001] Could not enumerate audio only devices (or none found).
+[in#1 @ 000001] "Unrelated input" (audio)
+[other @ 000001] "Unrelated component" (audio)
+"#;
+        assert_eq!(parse_dshow_audio_devices(listing), ["Modern microphone"]);
     }
 
     #[test]
