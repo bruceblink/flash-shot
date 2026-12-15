@@ -157,6 +157,7 @@ Q1b 已关闭：固定 Rust 1.100.1 与 Windows x64 MSVC、锁定依赖；CI 与
    - PR #33 已验收合并（[CI #49529233058](https://github.com/bruceblink/flash-shot/actions/runs/49529233058)）：741 项默认、907 项全特性普通测试、11 项授权原生测试通过。实际 Windows 无活跃播放端点及多媒体默认端点；专项门禁明确 BLOCKED，未激活或启动采集。原生 SDK task allocator、授权与缓冲区边界合同通过。见 [会话准备验收记录](40-s2b-native-loopback-session-acceptance-2026-12-15.md)。下一步独立实现 Start/Stop 生命周期及 GetBuffer/ReleaseBuffer 配对、有界 PCM 包复制；物理设备采集继续阻塞。
    - PR #34 已验收合并（[CI #49533826508](https://github.com/bruceblink/flash-shot/actions/runs/49533826508)）：748 项默认、914 项全特性普通测试与 11 项授权原生测试通过。六项生命周期回归及有界 owned PCM 验证通过；实际托管 Windows 无默认 render endpoint，原生启动及取包继续 BLOCKED。见 [采集生命周期验收记录](42-s2b-native-loopback-capture-acceptance-2026-12-15.md)。下一步独立建立有界进程内 PCM transport（背压、取消及正常关闭），随后验证 named pipe 与 FFmpeg 实际数据传输。
    - PR #35 已验收合并（[CI #49544835299](https://github.com/bruceblink/flash-shot/actions/runs/49544835299)）：756 项默认、922 项全特性普通测试与 11 项授权原生测试通过；八项有界 PCM 传输测试在两矩阵通过，合并树与 CI 一致。见 [有界 PCM 传输验收记录](44-s2b-bounded-pcm-transport-acceptance-2026-12-15.md)。下一步独立实现 Windows named pipe 和 FFmpeg 合成 PCM 实际传输，物理设备阻塞保持开放。
+   - PR #36 已验收合并（[CI #49548324196](https://github.com/bruceblink/flash-shot/actions/runs/49548324196)）：763 项默认、929 项全特性普通测试及 11 项授权原生测试通过。七项新增测试均执行，实际 Windows pipe 字节流、EOF、超时、取消、对端断开及背压通过；合并树与 CI 一致。见 [Windows PCM 命名管道验收记录](46-s2b-windows-pcm-named-pipe-acceptance-2026-12-15.md)。下一步独立验证真实 FFmpeg 合成 PCM 管道传输和退出回收，再推进生产编排、时间轴；物理音频仍阻塞。
 3. **S2c：输入失败与清理。** 核验音源不可用、启动失败和录制中断后的错误、重试、输出文件、FFmpeg 进程及临时资源清理。缺少设备或输入支持时，明确保留未验收项。
 
 回滚边界为独立音频切片；保留新增设置字段的兼容默认值，以及既有视频录制和输出行为。
