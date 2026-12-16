@@ -293,6 +293,9 @@ try {
     if ($env:FLASH_SHOT_S2B_PIPE_REQUIRED -eq 'true' -and $env:FLASH_SHOT_B5_PROBE_REQUIRED -ne 'true') {
       throw 'Real FFmpeg PCM pipe gate requires the real FFmpeg support gate.'
     }
+    if ($env:FLASH_SHOT_S2B_NATIVE_MEDIA_REQUIRED -eq 'true' -and $env:FLASH_SHOT_B5_PROBE_REQUIRED -ne 'true') {
+      throw 'Native audio media gate requires real FFmpeg support.'
+    }
     if ($env:FLASH_SHOT_B5_PROBE_REQUIRED -eq 'true') {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Real FFmpeg support gate requires a disposable hosted Windows runner.'
@@ -335,6 +338,47 @@ try {
         if ([regex]::Matches($log,'B5_PROBE_REAL_SUPPORT_PASS version=[^\r\n]+ inputs=[1-9][0-9]* display=true').Count -ne 1 -or
             $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
           throw 'Actual FFmpeg support check did not produce required pass evidence.'
+        }
+        if ($env:FLASH_SHOT_S2B_NATIVE_MEDIA_REQUIRED -eq 'true') {
+          $previousNativeMedia = $env:FLASH_SHOT_S2B_NATIVE_MEDIA_ROOT
+          $nativeMediaRoot = Join-Path $evidence 's2b-native-audio-media'
+          try {
+            $env:FLASH_SHOT_S2B_NATIVE_MEDIA_ROOT = $nativeMediaRoot
+            $ffprobe = Join-Path (Split-Path -Parent $ffmpeg) 'ffprobe.exe'
+            if (-not (Test-Path -LiteralPath $ffprobe -PathType Leaf)) { throw 'Actual FFprobe executable is unavailable.' }
+            $probeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ffprobe).Hash.ToLowerInvariant()
+            Invoke-CheckedCargo -Name 's2b-native-audio-media' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','recording::native_audio::real_media::s2b_real_native_audio_media_when_requested','--','--exact','--nocapture')
+            $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 's2b-native-audio-media.log')
+            $report = Get-Content -Raw -LiteralPath (Join-Path $nativeMediaRoot 'report.json') | ConvertFrom-Json
+            if ([regex]::Matches($log,'S2B_NATIVE_AUDIO_MEDIA_PASS synthetic=true full_decode=true worker_joined=true early_failure_rejected=true physical_capture=false').Count -ne 1 -or
+                $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
+                $report.schema_version -ne 1 -or $report.source -cne 'synthetic_pcm_capture_worker_windows_named_pipe_lavfi' -or
+                $report.physical_capture_performed -ne $false -or $report.av_sync_verified -ne $false -or $report.gain_verified -ne $false -or
+                $report.full_decode -ne $true -or $report.worker_joined -ne $true -or $report.staging_absent -ne $true -or
+                $report.early_failure_rejected -ne $true -or $report.failure_resources_released -ne $true -or
+                [string]::IsNullOrWhiteSpace($report.ffmpeg_version) -or $report.video_codec -cne 'h264' -or $report.audio_codec -cne 'aac' -or
+                $report.width -ne 160 -or $report.height -ne 120 -or $report.audio_sample_rate -ne 48000 -or $report.audio_channels -ne 1 -or
+                $report.audio_duration_seconds -lt 0.25 -or $report.audio_duration_seconds -gt 12.5 -or
+                $report.video_duration_seconds -le 0 -or $report.video_duration_seconds -gt 30 -or
+                $report.decoded_samples -lt 12000 -or $report.decoded_samples -gt 720000 -or
+                $report.decoded_rms -le 2000 -or $report.decoded_rms -ge 15000 -or $report.decoded_peak -le 3000 -or $report.decoded_peak -gt 32768) {
+              throw 'Actual native audio media evidence is invalid.'
+            }
+            $media = Join-Path $nativeMediaRoot 'synthetic.mp4'
+            $raw = Join-Path $nativeMediaRoot 'decoded.pcm'
+            if ($report.media_bytes -le 0 -or (Get-Item -LiteralPath $media).Length -ne $report.media_bytes -or
+                (Get-Item -LiteralPath $raw).Length -ne (2 * $report.decoded_samples) -or
+                (Test-Path -LiteralPath (Join-Path $nativeMediaRoot 'rejected.mp4')) -or
+                @(Get-ChildItem -LiteralPath $nativeMediaRoot -Force | Where-Object { $_.Name.Contains('.part-') }).Count -ne 0) {
+              throw 'Actual native audio media artifacts are invalid.'
+            }
+            [ordered]@{ffmpeg_sha256=$toolHash; ffprobe_sha256=$probeHash; media_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $media).Hash.ToLowerInvariant(); pcm_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $raw).Hash.ToLowerInvariant()} |
+              ConvertTo-Json | Set-Content -LiteralPath (Join-Path $nativeMediaRoot 'hashes.json')
+            'PASS: synthetic PCM worker, actual FFmpeg H.264/AAC MP4, full decode and failure cleanup; physical audio, gain and AV sync not verified' |
+              Set-Content -LiteralPath (Join-Path $nativeMediaRoot 'gate.txt')
+          } finally {
+            $env:FLASH_SHOT_S2B_NATIVE_MEDIA_ROOT = $previousNativeMedia
+          }
         }
         if ($env:FLASH_SHOT_S2B_PIPE_REQUIRED -eq 'true') {
           $previousPipeRoot = $env:FLASH_SHOT_S2B_PIPE_EVIDENCE_ROOT

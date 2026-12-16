@@ -328,6 +328,9 @@ impl Drop for AudioPipeline {
     }
 }
 
+#[cfg(all(windows, feature = "synthetic-audio-fixture"))]
+mod synthetic_fixture;
+
 #[cfg(test)]
 mod tests {
     use super::*;
