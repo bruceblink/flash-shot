@@ -84,17 +84,36 @@ def verify_arm(root, name, ffmpeg, ffprobe, send_q):
     return result
 
 
+def validate_shortest(arm):
+    # Unlike the diagnostic q arm, the candidate must consume all input.
+    demux = arm["audio_input_demux"]
+    if demux["bytes_read"] != BYTES or demux["samples_decoded"] != FRAMES:
+        raise ValueError("shortest EOF did not consume all PCM")
+    audio = arm["audio_duration_frames"]
+    if abs(FRAMES - audio) > common.AAC_FRAME:
+        raise ValueError("shortest EOF did not conserve encoded audio")
+    # Only the fixed synthetic video fixture has this duration bound. It is
+    # not a physical capture synchronization claim.
+    difference = abs(arm["video_duration_seconds"] - audio / common.SAMPLE_RATE)
+    tolerance = 1 / 15 + common.AAC_FRAME / common.SAMPLE_RATE
+    if difference > tolerance:
+        raise ValueError("shortest EOF video endpoint exceeds fixture tolerance")
+    return difference
+
+
 def verify(root, ffmpeg, ffprobe):
     data = (root / "input.pcm").read_bytes()
     if data != expected_pcm():
         raise ValueError("unexpected native writer PCM fixture")
     eof = verify_arm(root, "natural_eof", ffmpeg, ffprobe, False)
     q = verify_arm(root, "q_after_writer_close", ffmpeg, ffprobe, True)
+    shortest = verify_arm(root, "shortest_eof", ffmpeg, ffprobe, False)
+    duration_difference = validate_shortest(shortest)
     eof_frames = eof["audio_duration_frames"]
     q_frames = q["audio_duration_frames"]
     report = {
-        "schema_version": 1,
-        "source": "synthetic_pcm_production_windows_named_pipe_writer_finite_lavfi",
+        "schema_version": 2,
+        "source": "synthetic_pcm_production_windows_named_pipe_writer_lavfi_stop_comparison",
         "physical_capture_performed": False,
         "av_sync_verified": False,
         "production_stop_policy_verified": False,
@@ -107,6 +126,9 @@ def verify(root, ffmpeg, ffprobe):
         "aac_frame_tolerance": common.AAC_FRAME,
         "natural_eof": eof,
         "q_after_writer_close": q,
+        "shortest_eof": shortest,
+        "shortest_eof_duration_difference_seconds": duration_difference,
+        "shortest_eof_conserved": True,
         "eof_minus_q_audio_frames": eof_frames - q_frames,
         "classification": comparison(eof_frames, q_frames),
     }
