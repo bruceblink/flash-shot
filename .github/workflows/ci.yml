@@ -115,3 +115,28 @@ jobs:
       - run: python .github/scripts/test_generate_release_notes.py
       - run: python scripts/test-verify-release-ready.py
       - run: python scripts/test-release-bundle.py
+      - run: python scripts/test-s2b-stop-drain-experiment.py
+      - name: Compare immediate FFmpeg stop with natural EOF
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/s2b-native-media-stop-drain-') }}
+        shell: pwsh
+        run: |
+          $native = Join-Path $env:RUNNER_TEMP 'flash-shot-native-validation'
+          $toolLine = @(Get-Content -LiteralPath (Join-Path $native 'b5-probe-tool.txt') | Where-Object { $_.StartsWith('PATH=') })
+          if ($toolLine.Count -ne 1) { throw 'Native FFmpeg path receipt missing or ambiguous.' }
+          $ffmpeg = $toolLine[0].Substring(5)
+          $ffprobe = Join-Path (Split-Path -Parent $ffmpeg) 'ffprobe.exe'
+          $hashes = Get-Content -Raw -LiteralPath (Join-Path $native 's2b-native-audio-media/hashes.json') | ConvertFrom-Json
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $ffmpeg).Hash.ToLowerInvariant() -cne $hashes.ffmpeg_sha256 -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $ffprobe).Hash.ToLowerInvariant() -cne $hashes.ffprobe_sha256) {
+            throw 'Experiment FFmpeg/FFprobe does not match native media tools.'
+          }
+          python scripts/s2b-stop-drain-experiment.py --ffmpeg $ffmpeg --ffprobe $ffprobe --output (Join-Path $env:RUNNER_TEMP 'flash-shot-stop-drain-experiment')
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg stop/drain experiment failed.' }
+      - name: Upload FFmpeg stop/drain evidence
+        if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/s2b-native-media-stop-drain-') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: s2b-stop-drain-experiment
+          path: ${{ runner.temp }}/flash-shot-stop-drain-experiment/
+          if-no-files-found: error
+          retention-days: 7
