@@ -1,6 +1,6 @@
 //! Explicitly gated actual FFmpeg media test. Synthetic sources only.
 use super::*;
-use crate::dev_tools::{decode_audio_video, probe_audio_media};
+use crate::dev_tools::{decode_audio_video, probe_audio_media_with_timing};
 use flash_shot_infra_windows::audio_session::audio_pipeline::AudioPipeline;
 use std::fs;
 
@@ -205,7 +205,13 @@ fn s2b_real_native_audio_media_when_requested() {
     );
     assert!(evidence.final_progress.finished);
     assert!(evidence.final_progress.frame.is_some_and(|n| n > 0));
-    let metadata = probe_audio_media(caps.executable(), &output).unwrap();
+    let (metadata, encoded_timing) =
+        probe_audio_media_with_timing(caps.executable(), &output).unwrap();
+    let video_seconds = encoded_timing.video.duration_seconds();
+    let audio_seconds = encoded_timing.audio.duration_seconds();
+    let pcm_seconds = evidence.pcm_frames as f64 / f64::from(timeline.sample_rate_hz);
+    assert!((metadata.audio_duration_seconds - audio_seconds).abs() <= 1e-6);
+    assert!(video_seconds > 0.0 && video_seconds <= 30.0);
     assert_eq!((metadata.video.width, metadata.video.height), (160, 120));
     assert_eq!((metadata.sample_rate, metadata.channels), (48000, 1));
     assert!(metadata.audio_duration_seconds >= 0.25 && metadata.audio_duration_seconds <= 12.5);
@@ -252,18 +258,14 @@ fn s2b_real_native_audio_media_when_requested() {
                 })
             })
         };
-    let report = serde_json::json!({
-        "schema_version": 2, "source": "synthetic_pcm_capture_worker_windows_named_pipe_lavfi",
-        "physical_capture_performed": false, "av_sync_verified": false, "gain_verified": false,
-        "full_decode": true, "worker_joined": true, "staging_absent": true,
-        "early_failure_rejected": true, "failure_resources_released": true,
-        "ffmpeg_version": caps.version(), "video_codec": metadata.video.codec_name,
-        "width": metadata.video.width, "height": metadata.video.height,
-        "video_duration_seconds": metadata.video.duration_seconds,
-        "audio_codec": "aac", "audio_sample_rate": metadata.sample_rate, "audio_channels": metadata.channels,
-        "audio_duration_seconds": metadata.audio_duration_seconds, "decoded_samples": samples,
-        "decoded_rms": rms, "decoded_peak": peak, "media_bytes": fs::metadata(&output).unwrap().len(),
-        "pcm_timeline": {
+    let diagnostics_json = serde_json::json!({
+            "pcm_accepted_duration_seconds": pcm_seconds,
+            "pcm_minus_encoded_audio_duration_seconds": pcm_seconds - audio_seconds,
+            "video_minus_audio_duration_seconds": video_seconds - audio_seconds,
+            "video_minus_audio_start_seconds": encoded_timing.video.start_seconds() - encoded_timing.audio.start_seconds(),
+            "video_minus_audio_end_seconds": encoded_timing.video.end_seconds() - encoded_timing.audio.end_seconds(),
+    });
+    let pcm_timeline_json = serde_json::json!({
             "packets": evidence.pcm_packets, "frames": evidence.pcm_frames, "bytes": evidence.pcm_bytes,
             "sample_rate_hz": timeline.sample_rate_hz,
             "positioned_packets": timeline.positioned_packets, "unpositioned_packets": timeline.unpositioned_packets,
@@ -273,11 +275,27 @@ fn s2b_real_native_audio_media_when_requested() {
             "last_end_device_frame": timeline.last_end_device_frame,
             "device_gap_frames": timeline.device_gap_frames, "device_overlap_frames": timeline.device_overlap_frames,
             "qpc_regressions": timeline.qpc_regressions,
-        },
-        "ffmpeg_final_progress": {
+    });
+    let progress_json = serde_json::json!({
             "frame": evidence.final_progress.frame, "output_time_us": evidence.final_progress.output_time_us,
             "finished": evidence.final_progress.finished,
-        },
+    });
+    let report = serde_json::json!({
+        "schema_version": 3, "source": "synthetic_pcm_capture_worker_windows_named_pipe_lavfi",
+        "physical_capture_performed": false, "av_sync_verified": false, "gain_verified": false,
+        "full_decode": true, "worker_joined": true, "staging_absent": true,
+        "early_failure_rejected": true, "failure_resources_released": true,
+        "ffmpeg_version": caps.version(), "video_codec": metadata.video.codec_name,
+        "width": metadata.video.width, "height": metadata.video.height,
+        "video_duration_seconds": video_seconds,
+        "container_duration_seconds": metadata.video.duration_seconds,
+        "audio_codec": "aac", "audio_sample_rate": metadata.sample_rate, "audio_channels": metadata.channels,
+        "audio_duration_seconds": audio_seconds, "decoded_samples": samples,
+        "encoded_stream_timing": encoded_timing,
+        "timeline_diagnostics": diagnostics_json,
+        "decoded_rms": rms, "decoded_peak": peak, "media_bytes": fs::metadata(&output).unwrap().len(),
+        "pcm_timeline": pcm_timeline_json,
+        "ffmpeg_final_progress": progress_json,
     });
     fs::write(
         root.join("report.json"),
