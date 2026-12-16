@@ -140,3 +140,40 @@ jobs:
           path: ${{ runner.temp }}/flash-shot-stop-drain-experiment/
           if-no-files-found: error
           retention-days: 7
+      - run: python scripts/test-s2b-named-pipe-stop-drain-verify.py
+      - name: Compare natural EOF and immediate q on the native PCM pipe
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/s2b-native-media-pipe-stop-drain-') }}
+        shell: pwsh
+        run: |
+          $native = Join-Path $env:RUNNER_TEMP 'flash-shot-native-validation'
+          $toolLine = @(Get-Content -LiteralPath (Join-Path $native 'b5-probe-tool.txt') | Where-Object { $_.StartsWith('PATH=') })
+          if ($toolLine.Count -ne 1) { throw 'Native FFmpeg path receipt missing or ambiguous.' }
+          $ffmpeg = $toolLine[0].Substring(5)
+          $ffprobe = Join-Path (Split-Path -Parent $ffmpeg) 'ffprobe.exe'
+          $hashes = Get-Content -Raw -LiteralPath (Join-Path $native 's2b-native-audio-media/hashes.json') | ConvertFrom-Json
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $ffmpeg).Hash.ToLowerInvariant() -cne $hashes.ffmpeg_sha256 -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $ffprobe).Hash.ToLowerInvariant() -cne $hashes.ffprobe_sha256) {
+            throw 'Experiment FFmpeg/FFprobe does not match native media tools.'
+          }
+          $env:FLASH_SHOT_FFMPEG = $ffmpeg
+          $env:FLASH_SHOT_S2B_PIPE_STOP_DRAIN_ROOT = Join-Path $env:RUNNER_TEMP 'flash-shot-named-pipe-stop-drain'
+          $logPath = Join-Path $env:RUNNER_TEMP 'flash-shot-named-pipe-stop-drain.log'
+          & cargo test --locked -p flash-shot-infra-windows --lib --target x86_64-pc-windows-msvc audio_session::pipe_stream::tests::real::s2b_real_ffmpeg_named_pipe_stop_drain_when_requested -- --exact --nocapture 2>&1 | Tee-Object -FilePath $logPath
+          if ($LASTEXITCODE -ne 0) { throw 'Native named-pipe stop/drain fixture failed.' }
+          $log = Get-Content -Raw -LiteralPath $logPath
+          if ([regex]::Matches($log, 'S2B_NAMED_PIPE_STOP_DRAIN_PASS arms=2 bytes=393600 physical_capture=false').Count -ne 1 -or
+              $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
+            throw 'Native named-pipe stop/drain fixture did not produce required evidence.'
+          }
+          python scripts/s2b-named-pipe-stop-drain-verify.py --ffmpeg $ffmpeg --ffprobe $ffprobe --root $env:FLASH_SHOT_S2B_PIPE_STOP_DRAIN_ROOT
+          if ($LASTEXITCODE -ne 0) { throw 'Native named-pipe stop/drain evidence verification failed.' }
+      - name: Upload named-pipe stop/drain evidence
+        if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/s2b-native-media-pipe-stop-drain-') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: s2b-named-pipe-stop-drain
+          path: |
+            ${{ runner.temp }}/flash-shot-named-pipe-stop-drain/
+            ${{ runner.temp }}/flash-shot-named-pipe-stop-drain.log
+          if-no-files-found: error
+          retention-days: 7
