@@ -5142,19 +5142,26 @@ impl ScrollWindowFixture {
             )));
         }
         let process_id = child.id();
-        let target = wait_for_scroll_fixture_window(&mut child, process_id, &title, timeout)?;
-        let observed = external_window_bounds(target, process_id)?;
-        if observed != target_bounds || unsafe { IsWindowVisible(target) } == 0 {
-            let cleanup = terminate_process_group_bounded(
-                &process_group,
-                &mut child,
-                Duration::from_millis(500),
-            );
-            return Err(io::Error::other(format!(
-                "scroll fixture target is bounds={observed:?}, visible={}, expected {target_bounds:?}; cleanup={cleanup:?}",
-                unsafe { IsWindowVisible(target) } != 0
-            )));
-        }
+        let target = match wait_for_scroll_fixture_window(
+            &mut child,
+            process_id,
+            &title,
+            target_bounds,
+            timeout,
+        ) {
+            Ok(target) => target,
+            Err(error) => {
+                let cleanup = terminate_process_group_bounded(
+                    &process_group,
+                    &mut child,
+                    Duration::from_millis(500),
+                );
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("scroll fixture did not become ready ({error}); cleanup={cleanup:?}"),
+                ));
+            }
+        };
         // Keep the no-activate fixture above the user's desktop windows without stealing
         // foreground focus from the acceptance controller. The production overlay captures its
         // selected pixels while this fixture is topmost, then the runner lowers it before toolbar
@@ -5680,10 +5687,20 @@ impl Drop for ClipboardContentionHolder {
 }
 
 #[cfg(windows)]
+fn scroll_fixture_window_ready(
+    observed: Option<PhysicalRect>,
+    visible: bool,
+    expected: PhysicalRect,
+) -> bool {
+    visible && observed == Some(expected)
+}
+
+#[cfg(windows)]
 fn wait_for_scroll_fixture_window(
     child: &mut process::Child,
     process_id: u32,
     title: &str,
+    expected_bounds: PhysicalRect,
     timeout: Duration,
 ) -> io::Result<HWND> {
     let wide_title = wide_null(title);
@@ -5695,16 +5712,23 @@ fn wait_for_scroll_fixture_window(
             )));
         }
         let window = unsafe { FindWindowW(ptr::null(), wide_title.as_ptr()) };
-        if !window.is_null() && external_window_bounds(window, process_id).is_ok() {
+        // FindWindow can expose a window during CreateWindowEx, before WS_VISIBLE
+        // is applied. Do not accept the HWND until its owner, bounds and visibility agree.
+        let observed = external_window_bounds(window, process_id).ok();
+        let visible = observed.is_some() && unsafe { IsWindowVisible(window) } != 0;
+        if scroll_fixture_window_ready(observed, visible, expected_bounds) {
             return Ok(window);
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "scroll fixture window did not become ready",
+                format!(
+                    "scroll fixture window did not become ready: bounds={observed:?}, visible={visible}, expected {expected_bounds:?}"
+                ),
             ));
         }
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(25).min(deadline - now));
     }
 }
 
@@ -16362,6 +16386,35 @@ mod tests {
 
         assert!(rect_contains_rect(fixture, selection));
         assert!(selection.height() >= 16);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scroll_fixture_wait_requires_visible_exact_owned_bounds() {
+        let expected = PhysicalRect {
+            left: 120,
+            top: 100,
+            right: 904,
+            bottom: 668,
+        };
+        let wrong = PhysicalRect {
+            right: 905,
+            ..expected
+        };
+        // None also represents an HWND whose owner or geometry could not be verified.
+        let observations = [
+            (None, false),
+            (Some(expected), false),
+            (None, true),
+            (Some(wrong), true),
+            (Some(expected), true),
+        ];
+        assert_eq!(
+            observations.iter().position(|&(bounds, visible)| {
+                super::scroll_fixture_window_ready(bounds, visible, expected)
+            }),
+            Some(4)
+        );
     }
 
     #[cfg(windows)]
