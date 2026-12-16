@@ -40,6 +40,14 @@ class NamedPipeStopDrainTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify.validate_demux(None)
 
+    def test_low_latency_encoder_requires_unique_zero_b_frames(self):
+        line = "[libx264 @ address] 264 - core - options: ref=3 bframes=0 mbtree=0"
+        verify.validate_low_latency_encoder(line)
+        for bad in ("", line.replace("bframes=0", "bframes=3"),
+                    line + "\n" + line, line.replace("libx264", "other")):
+            with self.subTest(log=bad), self.assertRaises(ValueError):
+                verify.validate_low_latency_encoder(bad)
+
     def test_shortest_requires_complete_input_and_bounded_duration(self):
         arm = dict(audio_input_demux=dict(bytes_read=393600, samples_decoded=196800),
                    audio_duration_frames=196800, video_duration_seconds=61 / 15)
