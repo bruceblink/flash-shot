@@ -160,6 +160,7 @@ Q1b 已关闭：固定 Rust 1.100.1 与 Windows x64 MSVC、锁定依赖；CI 与
    - PR #36 已验收合并（[CI #49548324196](https://github.com/bruceblink/flash-shot/actions/runs/49548324196)）：763 项默认、929 项全特性普通测试及 11 项授权原生测试通过。七项新增测试均执行，实际 Windows pipe 字节流、EOF、超时、取消、对端断开及背压通过；合并树与 CI 一致。见 [Windows PCM 命名管道验收记录](46-s2b-windows-pcm-named-pipe-acceptance-2026-12-15.md)。下一步独立验证真实 FFmpeg 合成 PCM 管道传输和退出回收，再推进生产编排、时间轴；物理音频仍阻塞。
    - PR #37 已验收合并（[CI #49553995479](https://github.com/bruceblink/flash-shot/actions/runs/49553995479)）：767 项默认、933 项全特性普通测试与 11 项授权原生测试通过。实际 Windows FFmpeg 9.1 八组合成 PCM 命名管道逐字节往返验证，累计 1603407 字节且末尾完整；提前退出负例正确拒绝，独立核对工件与合并树。见 [FFmpeg 命名管道验收记录](48-s2b-ffmpeg-pcm-pipe-acceptance-2026-12-15.md)。下一步原生采集 Worker 生命周期与 FIFO 交付，再接入生产录制、时间轴。物理设备仍未验收。
    - PR #38 已验收合并（[CI #49556635017](https://github.com/bruceblink/flash-shot/actions/runs/49556635017)）：774 项默认、940 项全特性普通测试与 11 项授权原生测试通过；两矩阵均执行七项采集 Worker 回归，工件摘要与合并树一致。见 [采集 Worker 验收记录](50-s2b-capture-worker-acceptance-2026-12-15.md)。下一切片协调采集及 pipe Worker 的准备、显式启动和停止、失败传播及共同 Join；随后独立接入 FFmpeg 进程及生产控制。物理设备仍阻塞。
+   - PR #39 已验收合并（[CI #49566150990](https://github.com/bruceblink/flash-shot/actions/runs/49566150990)）：781 项默认、947 项全特性普通测试与 11 项授权原生测试通过；两个矩阵均执行联合生命周期七项测试，包括实际 Windows 命名管道精确字节及 EOF。见 [联合生命周期验收记录](52-s2b-audio-pipeline-acceptance-2026-12-16.md)。下一切片独立接入显式授权的原生音频录制进程生命周期，继续保留增益、暂停、时间轴、真实设备和默认 UI 路径的门禁。
 3. **S2c：输入失败与清理。** 核验音源不可用、启动失败和录制中断后的错误、重试、输出文件、FFmpeg 进程及临时资源清理。缺少设备或输入支持时，明确保留未验收项。
 
 回滚边界为独立音频切片；保留新增设置字段的兼容默认值，以及既有视频录制和输出行为。
