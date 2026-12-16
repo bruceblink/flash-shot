@@ -540,7 +540,10 @@ mod tests {
             assert!(ffmpeg.is_absolute() && ffmpeg.is_file());
             fs::create_dir(&root).unwrap();
             let f = format(PcmEncoding::Signed16, 1);
-            let input = samples(f, 196_800, 0);
+            let mut input = Vec::with_capacity(393_600);
+            for index in 0..410 {
+                input.extend(samples(f, 480, index * 480));
+            }
             assert_eq!(input.len(), 393_600);
             fs::write(root.join("input.pcm"), &input).unwrap();
             for send_q in [false, true] {
