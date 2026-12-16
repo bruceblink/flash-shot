@@ -165,7 +165,8 @@ Q1b 已关闭：固定 Rust 1.100.1 与 Windows x64 MSVC、锁定依赖；CI 与
    - PR #39 已验收合并（[CI #49566150990](https://github.com/bruceblink/flash-shot/actions/runs/49566150990)）：781 项默认、947 项全特性普通测试与 11 项授权原生测试通过；两个矩阵均执行联合生命周期七项测试，包括实际 Windows 命名管道精确字节及 EOF。见 [联合生命周期验收记录](52-s2b-audio-pipeline-acceptance-2026-12-16.md)。下一切片独立接入显式授权的原生音频录制进程生命周期，继续保留增益、暂停、时间轴、真实设备和默认 UI 路径的门禁。
    - PR #40 已验收合并（[CI #49674661682](https://github.com/bruceblink/flash-shot/actions/runs/49674661682)）：789 项默认、955 项全特性普通测试与 11 项授权原生桌面测试通过；八项新增回归及工件/代码树检查通过。见 [原生录制进程验收记录](54-s2b-native-audio-process-acceptance-2026-12-16.md)。下一切片建立真实 FFmpeg 合成音视频、完整解码及失败回收专项门禁，见 [专项合同](55-s2b-native-audio-media-contract.md)，未验收物理音频、增益、暂停恢复及时间轴。
    - PR #41 已验收合并（[CI #49684238110](https://github.com/bruceblink/flash-shot/actions/runs/49684238110)）：789 项默认、956 项全特性普通测试、11 项授权原生桌面测试，实际 FFmpeg 9.1 合成 H.264/AAC 完整解码与失败清理通过。见 [合成媒体验收记录](56-s2b-native-audio-media-acceptance-2026-12-16.md)。保留真实设备、音画同步、增益及暂停恢复验收。
-   - 当前切片：收集 FIFO 已接受 PCM 的音频时钟域证据（设备帧位置、QPC、连续性和缺失时间戳），见 [时间轴观测合同](59-s2b-pcm-timeline-evidence-contract.md)。仅提供观测，不推断 A/V 同步或改变播放数据，真实设备和同步策略保持未验收。
+   - 已验收：收集 FIFO 已接受 PCM 的音频时钟域证据（设备帧位置、QPC、连续性和缺失时间戳），见 [时间轴观测合同](59-s2b-pcm-timeline-evidence-contract.md) 和 [验收记录](60-s2b-pcm-timeline-evidence-acceptance-2026-12-16.md)。
+   - 当前切片：保留原生录制成功回执中的 PCM 时间轴与 FFmpeg 最终进度，并将其纳入实际媒体验收，见 [录制时间轴回执合同](61-s2b-native-audio-timing-receipt-contract.md)。观测值不提供 A/V 同步保证；真实设备、同步策略、增益和暂停仍未验收。
 3. **S2c：输入失败与清理。** 核验音源不可用、启动失败和录制中断后的错误、重试、输出文件、FFmpeg 进程及临时资源清理。缺少设备或输入支持时，明确保留未验收项。
 
 回滚边界为独立音频切片；保留新增设置字段的兼容默认值，以及既有视频录制和输出行为。

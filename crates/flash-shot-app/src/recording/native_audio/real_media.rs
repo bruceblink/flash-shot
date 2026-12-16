@@ -176,6 +176,7 @@ fn s2b_real_native_audio_media_when_requested() {
         |caps, request, input| fixture_command(caps, request, input, false),
     )
     .unwrap();
+    assert!(control.native_audio_evidence().unwrap().is_none());
     wait_for_video(&mut control).unwrap();
     let receipt = control.stop_and_wait(Duration::from_secs(25)).unwrap();
     assert_eq!(
@@ -185,6 +186,25 @@ fn s2b_real_native_audio_media_when_requested() {
         }
     );
     assert!(control.worker.lock().unwrap().is_none());
+    let evidence = control
+        .native_audio_evidence()
+        .unwrap()
+        .expect("published native audio evidence");
+    let timeline = evidence.pcm_timeline;
+    assert!((1..=1200).contains(&evidence.pcm_packets));
+    assert_eq!(evidence.pcm_frames, evidence.pcm_packets * 480);
+    assert_eq!(evidence.pcm_bytes, evidence.pcm_frames * 2);
+    assert_eq!(timeline.sample_rate_hz, 48_000);
+    assert_eq!(
+        timeline,
+        PcmTimelineEvidence {
+            sample_rate_hz: 48_000,
+            unpositioned_packets: evidence.pcm_packets,
+            ..PcmTimelineEvidence::default()
+        }
+    );
+    assert!(evidence.final_progress.finished);
+    assert!(evidence.final_progress.frame.is_some_and(|n| n > 0));
     let metadata = probe_audio_media(caps.executable(), &output).unwrap();
     assert_eq!((metadata.video.width, metadata.video.height), (160, 120));
     assert_eq!((metadata.sample_rate, metadata.channels), (48000, 1));
@@ -216,6 +236,7 @@ fn s2b_real_native_audio_media_when_requested() {
     };
     assert!(staging_removed && resources_released && !staging.exists() && !rejected.exists());
     assert!(control.worker.lock().unwrap().is_none());
+    assert!(control.native_audio_evidence().unwrap().is_none());
     assert!(root.read_dir().unwrap().all(|entry| {
         !entry
             .unwrap()
@@ -223,8 +244,16 @@ fn s2b_real_native_audio_media_when_requested() {
             .to_string_lossy()
             .contains(".part-")
     }));
+    let position_json =
+        |position: Option<flash_shot_infra_windows::audio_session::LoopbackPacketPosition>| {
+            position.map(|p| {
+                serde_json::json!({
+                    "device_frames": p.device_frames, "qpc_100ns": p.qpc_100ns,
+                })
+            })
+        };
     let report = serde_json::json!({
-        "schema_version": 1, "source": "synthetic_pcm_capture_worker_windows_named_pipe_lavfi",
+        "schema_version": 2, "source": "synthetic_pcm_capture_worker_windows_named_pipe_lavfi",
         "physical_capture_performed": false, "av_sync_verified": false, "gain_verified": false,
         "full_decode": true, "worker_joined": true, "staging_absent": true,
         "early_failure_rejected": true, "failure_resources_released": true,
@@ -234,6 +263,21 @@ fn s2b_real_native_audio_media_when_requested() {
         "audio_codec": "aac", "audio_sample_rate": metadata.sample_rate, "audio_channels": metadata.channels,
         "audio_duration_seconds": metadata.audio_duration_seconds, "decoded_samples": samples,
         "decoded_rms": rms, "decoded_peak": peak, "media_bytes": fs::metadata(&output).unwrap().len(),
+        "pcm_timeline": {
+            "packets": evidence.pcm_packets, "frames": evidence.pcm_frames, "bytes": evidence.pcm_bytes,
+            "sample_rate_hz": timeline.sample_rate_hz,
+            "positioned_packets": timeline.positioned_packets, "unpositioned_packets": timeline.unpositioned_packets,
+            "timestamp_error_packets": timeline.timestamp_error_packets, "discontinuity_packets": timeline.discontinuity_packets,
+            "position_overflow_packets": timeline.position_overflow_packets,
+            "first_position": position_json(timeline.first_position), "last_position": position_json(timeline.last_position),
+            "last_end_device_frame": timeline.last_end_device_frame,
+            "device_gap_frames": timeline.device_gap_frames, "device_overlap_frames": timeline.device_overlap_frames,
+            "qpc_regressions": timeline.qpc_regressions,
+        },
+        "ffmpeg_final_progress": {
+            "frame": evidence.final_progress.frame, "output_time_us": evidence.final_progress.output_time_us,
+            "finished": evidence.final_progress.finished,
+        },
     });
     fs::write(
         root.join("report.json"),

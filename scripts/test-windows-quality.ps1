@@ -352,7 +352,7 @@ try {
             $report = Get-Content -Raw -LiteralPath (Join-Path $nativeMediaRoot 'report.json') | ConvertFrom-Json
             if ([regex]::Matches($log,'S2B_NATIVE_AUDIO_MEDIA_PASS synthetic=true full_decode=true worker_joined=true early_failure_rejected=true physical_capture=false').Count -ne 1 -or
                 $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
-                $report.schema_version -ne 1 -or $report.source -cne 'synthetic_pcm_capture_worker_windows_named_pipe_lavfi' -or
+                $report.schema_version -ne 2 -or $report.source -cne 'synthetic_pcm_capture_worker_windows_named_pipe_lavfi' -or
                 $report.physical_capture_performed -ne $false -or $report.av_sync_verified -ne $false -or $report.gain_verified -ne $false -or
                 $report.full_decode -ne $true -or $report.worker_joined -ne $true -or $report.staging_absent -ne $true -or
                 $report.early_failure_rejected -ne $true -or $report.failure_resources_released -ne $true -or
@@ -363,6 +363,20 @@ try {
                 $report.decoded_samples -lt 12000 -or $report.decoded_samples -gt 720000 -or
                 $report.decoded_rms -le 2000 -or $report.decoded_rms -ge 15000 -or $report.decoded_peak -le 3000 -or $report.decoded_peak -gt 32768) {
               throw 'Actual native audio media evidence is invalid.'
+            }
+            $timeline = $report.pcm_timeline
+            $progress = $report.ffmpeg_final_progress
+            if ($null -eq $timeline -or $null -eq $progress -or
+                $timeline.packets -lt 1 -or $timeline.packets -gt 1200 -or
+                $timeline.frames -ne (480 * $timeline.packets) -or $timeline.bytes -ne (2 * $timeline.frames) -or
+                $timeline.sample_rate_hz -ne 48000 -or $timeline.positioned_packets -ne 0 -or
+                $timeline.unpositioned_packets -ne $timeline.packets -or $timeline.timestamp_error_packets -ne 0 -or
+                $timeline.discontinuity_packets -ne 0 -or $timeline.position_overflow_packets -ne 0 -or
+                $null -ne $timeline.first_position -or $null -ne $timeline.last_position -or $null -ne $timeline.last_end_device_frame -or
+                $timeline.device_gap_frames -ne 0 -or $timeline.device_overlap_frames -ne 0 -or $timeline.qpc_regressions -ne 0 -or
+                $progress.finished -ne $true -or $progress.frame -le 0 -or
+                ($null -ne $progress.output_time_us -and $progress.output_time_us -lt 0)) {
+              throw 'Native audio recording timing receipt is invalid.'
             }
             $media = Join-Path $nativeMediaRoot 'synthetic.mp4'
             $raw = Join-Path $nativeMediaRoot 'decoded.pcm'
