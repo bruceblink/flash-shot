@@ -39,6 +39,9 @@ tokio.workspace = true
 ureq.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+flash-shot-infra-windows = { workspace = true, features = ["synthetic-audio-fixture"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, optional = true }
 windows-sys = { workspace = true, features = ["Win32_System_Pipes"] }

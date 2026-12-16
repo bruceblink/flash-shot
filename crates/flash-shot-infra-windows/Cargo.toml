@@ -11,6 +11,10 @@ license.workspace = true
 name = "flash_shot_infra_windows"
 path = "src/lib.rs"
 
+[features]
+# Compiled only by an explicit test/dev dependency. Opens no physical device.
+synthetic-audio-fixture = []
+
 [dependencies]
 async-channel.workspace = true
 flash-shot-domain.workspace = true

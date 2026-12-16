@@ -52,9 +52,9 @@ fn build_native_command(
             format!("FFmpeg does not support native PCM demuxer {raw}"),
         ));
     }
+    // FFmpeg 9.1 reserves thread_queue_size for muxer output. The native
+    // capture FIFO and pipe already enforce bounded backpressure.
     let args = [
-        "-thread_queue_size".into(),
-        "64".into(),
         "-f".into(),
         raw.into(),
         "-ar".into(),
@@ -121,10 +121,20 @@ trait ChildSide {
 
 impl ChildSide for RecordingProcess {
     fn exited(&mut self) -> io::Result<bool> {
-        self.try_wait_for_exit().map(|s| s.is_some())
+        let result = self.try_wait_for_exit().map(|s| s.is_some());
+        #[cfg(all(test, feature = "dev-tools", windows))]
+        if result.is_err() {
+            real_media::log_fixture_diagnostics(self);
+        }
+        result
     }
     fn stop(&mut self, timeout: Duration) -> io::Result<()> {
-        self.stop_gracefully(timeout).map(|_| ())
+        let result = self.stop_gracefully(timeout).map(|_| ());
+        #[cfg(all(test, feature = "dev-tools", windows))]
+        if result.is_err() {
+            real_media::log_fixture_diagnostics(self);
+        }
+        result
     }
     fn snapshot(&self) -> io::Result<RecordingProgress> {
         self.progress()
@@ -300,10 +310,39 @@ fn execute_session<C: ChildSide>(
 #[cfg(windows)]
 pub fn start_native_loopback_recording(
     capabilities: FfmpegCapabilities,
-    mut request: RecordingRequest,
+    request: RecordingRequest,
     explicitly_authorized: bool,
 ) -> io::Result<RecordingControl> {
+    use flash_shot_infra_windows::audio_session::{
+        audio_pipeline::AudioPipeline, capture_worker::CaptureWorkerConfig,
+    };
     let endpoint = validate_native_request(&request, explicitly_authorized)?;
+    launch_native_worker(
+        capabilities,
+        request,
+        move || {
+            let config = CaptureWorkerConfig::new(256, 2, START_WAIT, Duration::from_secs(2))?;
+            AudioPipeline::spawn_loopback(endpoint, true, config)
+        },
+        build_native_command,
+    )
+}
+
+// Private injection point for a device-free media fixture. Production uses
+// exactly the authorized endpoint and unmodified command builder above.
+#[cfg(windows)]
+fn launch_native_worker<A: AudioSide>(
+    capabilities: FfmpegCapabilities,
+    mut request: RecordingRequest,
+    create_audio: impl FnOnce() -> io::Result<A> + Send + 'static,
+    build_command: impl FnOnce(
+        &FfmpegCapabilities,
+        &RecordingRequest,
+        NativeInput,
+    ) -> io::Result<FfmpegCommand>
+    + Send
+    + 'static,
+) -> io::Result<RecordingControl> {
     let output = request.output.clone();
     let staging = staging_recording_output_path(&output);
     request.output = staging.clone();
@@ -323,13 +362,12 @@ pub fn start_native_loopback_recording(
                 reported: false,
             };
             let completion = record_native(
-                &capabilities,
-                &request,
-                endpoint,
                 output,
                 &staging,
                 &worker_commands,
                 &events,
+                |input| build_command(&capabilities, &request, input),
+                create_audio,
             );
             let _ = events.try_send(completion_event(&completion));
             lifecycle.finish(completion);
@@ -343,26 +381,18 @@ pub fn start_native_loopback_recording(
 }
 
 #[cfg(windows)]
-fn record_native(
-    caps: &FfmpegCapabilities,
-    request: &RecordingRequest,
-    endpoint: String,
+fn record_native<A: AudioSide>(
     output: PathBuf,
     staging: &Path,
     commands: &RecordingCommands,
     events: &async_channel::Sender<RecordingEvent>,
+    build_command: impl FnOnce(NativeInput) -> io::Result<FfmpegCommand>,
+    create_audio: impl FnOnce() -> io::Result<A>,
 ) -> RecordingCompletion {
-    use flash_shot_infra_windows::audio_session::{
-        audio_pipeline::AudioPipeline, capture_worker::CaptureWorkerConfig,
-    };
     if commands.stop_requested() {
         return abandon_recording(staging, cancelled().to_string());
     }
-    let config = match CaptureWorkerConfig::new(256, 2, START_WAIT, Duration::from_secs(2)) {
-        Ok(c) => c,
-        Err(error) => return abandon_recording(staging, error.to_string()),
-    };
-    let mut audio = match AudioPipeline::spawn_loopback(endpoint, true, config) {
+    let mut audio = match create_audio() {
         Ok(a) => a,
         Err(error) => return abandon_recording(staging, error.to_string()),
     };
@@ -370,7 +400,7 @@ fn record_native(
     let result = execute_session(
         &mut audio,
         |input| {
-            let command = build_native_command(caps, request, input)?;
+            let command = build_command(input)?;
             RecordingProcess::start_tracked(command, Arc::clone(&resources))
         },
         commands,
@@ -406,6 +436,10 @@ fn record_native(
     }
     RecordingCompletion::Published { output }
 }
+
+#[cfg(all(test, feature = "dev-tools", windows))]
+#[path = "native_audio/real_media.rs"]
+mod real_media;
 
 #[cfg(test)]
 mod tests {
@@ -485,10 +519,8 @@ mod tests {
                     },
                 )
                 .unwrap();
-                assert!(command.arguments.windows(10).any(|a| {
+                assert!(command.arguments.windows(8).any(|a| {
                     a == [
-                        "-thread_queue_size",
-                        "64",
                         "-f",
                         encoding.ffmpeg_raw_format(),
                         "-ar",
@@ -516,7 +548,7 @@ mod tests {
                     !command
                         .arguments
                         .iter()
-                        .any(|a| a == "wasapi" || a == "-af")
+                        .any(|a| a == "wasapi" || a == "-af" || a == "-thread_queue_size")
                 );
             }
         }
