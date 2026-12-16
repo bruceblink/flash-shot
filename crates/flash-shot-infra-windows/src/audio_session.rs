@@ -15,6 +15,8 @@ pub mod capture_worker;
 pub mod named_pipe;
 #[cfg(any(windows, test))]
 pub mod pipe_stream;
+#[cfg(any(windows, test))]
+pub mod timeline;
 pub mod transport;
 use std::{io, marker::PhantomData, rc::Rc};
 

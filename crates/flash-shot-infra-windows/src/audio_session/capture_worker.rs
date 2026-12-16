@@ -4,6 +4,7 @@
 //! This module does not open FFmpeg or establish an audio/video timeline.
 use super::{
     CapturedLoopbackPacket,
+    timeline::{PcmTimelineEvidence, TimelineTracker},
     transport::{
         MAX_QUEUED_PACKETS, MAX_QUEUED_SECONDS, PcmSendFailure, PcmTransportCancel,
         PcmTransportReceiver, PcmTransportSender, bounded_pcm_transport,
@@ -80,11 +81,13 @@ struct Ready {
 
 /// Normal stop receipt, counting only packets accepted by the FIFO. This does
 /// not prove downstream processing, synchronized time, or native tail drain.
+/// Timeline evidence is observational and includes missing/invalid positions.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CaptureReceipt {
     pub packets: u64,
     pub frames: u64,
     pub bytes: u64,
+    pub timeline: PcmTimelineEvidence,
 }
 
 #[must_use = "retain the capture worker until its join receipt is confirmed"]
@@ -405,6 +408,7 @@ fn worker_main<P: PreparedSource>(
                 &mut sender,
                 state,
                 config.backpressure_deadline,
+                format.sample_rate(),
             )
         });
     let stop = source.stop();
@@ -440,8 +444,13 @@ fn capture_packets(
     sender: &mut PcmTransportSender,
     state: &AtomicU8,
     backpressure: Duration,
+    sample_rate_hz: u32,
 ) -> io::Result<CaptureReceipt> {
-    let mut receipt = CaptureReceipt::default();
+    let mut timeline = TimelineTracker::new(sample_rate_hz);
+    let mut receipt = CaptureReceipt {
+        timeline: timeline.evidence(),
+        ..CaptureReceipt::default()
+    };
     loop {
         match state.load(Ordering::Acquire) {
             STOP => return Ok(receipt),
@@ -457,6 +466,12 @@ fn capture_packets(
             continue;
         };
         let overflow = || io::Error::other("capture receipt overflow");
+        let next_timeline = timeline.with_observation(
+            packet.pcm().frames(),
+            packet.position(),
+            packet.pcm().has_discontinuity(),
+            packet.pcm().has_timestamp_error(),
+        )?;
         let next = CaptureReceipt {
             packets: receipt.packets.checked_add(1).ok_or_else(overflow)?,
             frames: receipt
@@ -467,6 +482,7 @@ fn capture_packets(
                 .bytes
                 .checked_add(packet.pcm().bytes().len() as u64)
                 .ok_or_else(overflow)?,
+            timeline: next_timeline.evidence(),
         };
         let start = Instant::now();
         loop {
@@ -476,6 +492,7 @@ fn capture_packets(
             match sender.try_send(packet) {
                 Ok(()) => {
                     receipt = next;
+                    timeline = next_timeline;
                     break;
                 }
                 Err(e) if e.reason() == PcmSendFailure::Full => {
@@ -526,6 +543,7 @@ mod tests {
     #[derive(Default)]
     struct Plan {
         packets: VecDeque<u8>,
+        positions: VecDeque<Option<crate::audio_session::LoopbackPacketPosition>>,
         prepare_fail: bool,
         start_fail: bool,
         read_fail: bool,
@@ -587,7 +605,7 @@ mod tests {
             Ok(Some(CapturedLoopbackPacket {
                 format: format(),
                 pcm,
-                position: None,
+                position: self.0.plan.positions.pop_front().flatten(),
             }))
         }
         fn stop(self) -> io::Result<()> {
@@ -659,7 +677,12 @@ mod tests {
             CaptureReceipt {
                 packets: 3,
                 frames: 3,
-                bytes: 6
+                bytes: 6,
+                timeline: PcmTimelineEvidence {
+                    sample_rate_hz: 48_000,
+                    unpositioned_packets: 3,
+                    ..PcmTimelineEvidence::default()
+                },
             }
         );
         assert!(matches!(
@@ -719,6 +742,17 @@ mod tests {
         let (mut worker, trace) = launch(
             Plan {
                 packets: [5, 6].into(),
+                positions: [
+                    Some(crate::audio_session::LoopbackPacketPosition {
+                        device_frames: 100,
+                        qpc_100ns: 500,
+                    }),
+                    Some(crate::audio_session::LoopbackPacketPosition {
+                        device_frames: 101,
+                        qpc_100ns: 700,
+                    }),
+                ]
+                .into(),
                 read_signal: Some(signal),
                 ..Plan::default()
             },
@@ -740,7 +774,21 @@ mod tests {
             CaptureReceipt {
                 packets: 2,
                 frames: 2,
-                bytes: 4
+                bytes: 4,
+                timeline: PcmTimelineEvidence {
+                    sample_rate_hz: 48_000,
+                    positioned_packets: 2,
+                    first_position: Some(crate::audio_session::LoopbackPacketPosition {
+                        device_frames: 100,
+                        qpc_100ns: 500
+                    }),
+                    last_position: Some(crate::audio_session::LoopbackPacketPosition {
+                        device_frames: 101,
+                        qpc_100ns: 700
+                    }),
+                    last_end_device_frame: Some(102),
+                    ..PcmTimelineEvidence::default()
+                },
             }
         );
         assert!(matches!(
