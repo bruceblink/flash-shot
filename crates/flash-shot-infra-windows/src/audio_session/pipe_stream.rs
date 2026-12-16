@@ -456,7 +456,11 @@ mod tests {
                 "aac",
             ]);
             if shortest {
-                cmd.arg("-shortest");
+                // With -shortest, delayed video encoding can leave the audio
+                // demuxer blocked while the synchronous producer fills the pipe.
+                // Test explicit zero-latency H.264 as part of the candidate;
+                // keep both historical controls unchanged.
+                cmd.args(["-tune", "zerolatency", "-shortest"]);
             }
             cmd.arg(&media)
                 .stdin(Stdio::piped())
@@ -483,7 +487,12 @@ mod tests {
                         remaining.min(Duration::from_secs(5)),
                         &cancel,
                     )
-                    .unwrap();
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "{name}: PCM packet {index} failed after {:?}: {error}",
+                            start.elapsed()
+                        )
+                    });
                 receipt.packets += 1;
                 receipt.frames += 480;
                 receipt.bytes += data.len() as u64;

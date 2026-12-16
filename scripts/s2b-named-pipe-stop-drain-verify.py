@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 import struct
 
@@ -57,6 +58,14 @@ def comparison(eof_frames, q_frames):
     return common.classify(eof_frames, q_frames)
 
 
+def validate_low_latency_encoder(log):
+    # x264 advertises the effective options in verbose diagnostics; reject
+    # missing or contradictory summaries, not merely an FFmpeg CLI flag.
+    matches = re.findall(r"(?m)^\[libx264 @ [^\n]+?\].*\boptions:.*\bbframes=(\d+)\b", log)
+    if matches != ["0"]:
+        raise ValueError("shortest EOF missing unique zero-B-frame x264 evidence")
+
+
 def verify_arm(root, name, ffmpeg, ffprobe, send_q):
     receipt = json.loads((root / (name + ".receipt.json")).read_text(encoding="utf-8"))
     validate_receipt(receipt, send_q)
@@ -69,6 +78,8 @@ def verify_arm(root, name, ffmpeg, ffprobe, send_q):
         raise ValueError("final FFmpeg progress missing or ambiguous")
     demux = common.demux_summary(log)
     validate_demux(demux)
+    if name == "shortest_eof":
+        validate_low_latency_encoder(log)
     media = common.inspect_media(ffmpeg, ffprobe, root / (name + ".mp4"))
     result = {
         "writer_receipt": receipt,
@@ -127,6 +138,7 @@ def verify(root, ffmpeg, ffprobe):
         "natural_eof": eof,
         "q_after_writer_close": q,
         "shortest_eof": shortest,
+        "shortest_eof_video_encoder_tune": "zerolatency",
         "shortest_eof_duration_difference_seconds": duration_difference,
         "shortest_eof_conserved": True,
         "eof_minus_q_audio_frames": eof_frames - q_frames,
