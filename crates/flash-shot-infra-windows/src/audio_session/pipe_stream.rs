@@ -398,21 +398,24 @@ mod tests {
         }
 
         // Test only: the exact production listener, writer and finish operation
-        // transport a fixed PCM payload. A finite video permits a natural EOF
-        // control without a stop command. No physical capture is performed.
+        // transport a fixed PCM payload. The finite video is the EOF control;
+        // the infinite video with -shortest tests EOF-driven termination.
+        // No physical capture is performed.
         fn stop_drain_case(
             root: &std::path::Path,
             ffmpeg: &std::path::Path,
             f: LoopbackPcmFormat,
             input: &[u8],
-            send_q: bool,
+            name: &str,
         ) {
             use std::io::Write;
 
-            let name = if send_q {
-                "q_after_writer_close"
+            let send_q = name == "q_after_writer_close";
+            let shortest = name == "shortest_eof";
+            let video = if shortest {
+                "testsrc2=size=160x120:rate=15"
             } else {
-                "natural_eof"
+                "testsrc2=size=160x120:rate=15:duration=7"
             };
             let media = root.join(format!("{name}.mp4"));
             let listener = PcmPipeListener::create(f).unwrap();
@@ -430,7 +433,7 @@ mod tests {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=size=160x120:rate=15:duration=7",
+                video,
                 "-f",
                 "s16le",
                 "-ar",
@@ -451,11 +454,14 @@ mod tests {
                 "+faststart",
                 "-c:a",
                 "aac",
-            ])
-            .arg(&media)
-            .stdin(Stdio::piped())
-            .stdout(File::create_new(root.join(format!("{name}.progress.log"))).unwrap())
-            .stderr(File::create_new(root.join(format!("{name}.stderr.log"))).unwrap());
+            ]);
+            if shortest {
+                cmd.arg("-shortest");
+            }
+            cmd.arg(&media)
+                .stdin(Stdio::piped())
+                .stdout(File::create_new(root.join(format!("{name}.progress.log"))).unwrap())
+                .stderr(File::create_new(root.join(format!("{name}.stderr.log"))).unwrap());
             let start = Instant::now();
             let limit = Duration::from_secs(25);
             let mut peer = Peer::start(&mut cmd).unwrap();
@@ -546,10 +552,10 @@ mod tests {
             }
             assert_eq!(input.len(), 393_600);
             fs::write(root.join("input.pcm"), &input).unwrap();
-            for send_q in [false, true] {
-                stop_drain_case(&root, &ffmpeg, f, &input, send_q);
+            for name in ["natural_eof", "q_after_writer_close", "shortest_eof"] {
+                stop_drain_case(&root, &ffmpeg, f, &input, name);
             }
-            println!("S2B_NAMED_PIPE_STOP_DRAIN_PASS arms=2 bytes=393600 physical_capture=false");
+            println!("S2B_NAMED_PIPE_STOP_DRAIN_PASS arms=3 bytes=393600 physical_capture=false");
         }
 
         #[test]

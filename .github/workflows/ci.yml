@@ -141,7 +141,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - run: python scripts/test-s2b-named-pipe-stop-drain-verify.py
-      - name: Compare natural EOF and immediate q on the native PCM pipe
+      - name: Compare native PCM stop/drain and EOF-driven termination
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'acceptance/s2b-native-media-pipe-stop-drain-') }}
         shell: pwsh
         run: |
@@ -161,7 +161,7 @@ jobs:
           & cargo test --locked -p flash-shot-infra-windows --lib --target x86_64-pc-windows-msvc audio_session::pipe_stream::tests::real::s2b_real_ffmpeg_named_pipe_stop_drain_when_requested -- --exact --nocapture 2>&1 | Tee-Object -FilePath $logPath
           if ($LASTEXITCODE -ne 0) { throw 'Native named-pipe stop/drain fixture failed.' }
           $log = Get-Content -Raw -LiteralPath $logPath
-          if ([regex]::Matches($log, 'S2B_NAMED_PIPE_STOP_DRAIN_PASS arms=2 bytes=393600 physical_capture=false').Count -ne 1 -or
+          if ([regex]::Matches($log, 'S2B_NAMED_PIPE_STOP_DRAIN_PASS arms=3 bytes=393600 physical_capture=false').Count -ne 1 -or
               $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;') {
             throw 'Native named-pipe stop/drain fixture did not produce required evidence.'
           }

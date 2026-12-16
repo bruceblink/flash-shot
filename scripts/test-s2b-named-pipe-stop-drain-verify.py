@@ -40,6 +40,17 @@ class NamedPipeStopDrainTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify.validate_demux(None)
 
+    def test_shortest_requires_complete_input_and_bounded_duration(self):
+        arm = dict(audio_input_demux=dict(bytes_read=393600, samples_decoded=196800),
+                   audio_duration_frames=196800, video_duration_seconds=61 / 15)
+        self.assertLess(verify.validate_shortest(arm), 1 / 15)
+        for change in (dict(audio_input_demux=dict(bytes_read=393598, samples_decoded=196800)),
+                       dict(audio_input_demux=dict(bytes_read=393600, samples_decoded=196799)),
+                       dict(audio_duration_frames=195775),
+                       dict(video_duration_seconds=6.0)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                verify.validate_shortest({**arm, **change})
+
     def test_outcome_does_not_hide_natural_eof_deficit(self):
         self.assertEqual(verify.comparison(196800, 114688), "q_shorter_than_eof")
         self.assertEqual(verify.comparison(196800, 196800), "within_one_aac_frame")

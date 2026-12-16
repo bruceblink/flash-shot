@@ -170,7 +170,8 @@ Q1b 已关闭：固定 Rust 1.100.1 与 Windows x64 MSVC、锁定依赖；CI 与
    - 已验收：独立记录已编码音轨、视频轨的时间基、起始时间戳和持续时间，区分容器时长及 PCM 样本时长，见 [编码轨道时间轴观测合同](63-s2b-encoded-stream-timing-contract.md) 和 [验收记录](64-s2b-encoded-stream-timing-acceptance-2026-12-16.md)。
    - 已验收：记录原生录制工作线程各阶段的单调时间偏移、首次正视频进度和停止时进度快照，见 [录制阶段观测合同](65-s2b-native-recording-phase-timing-contract.md) 和 [验收记录](66-s2b-native-recording-phase-timing-acceptance-2026-12-16.md)。
    - 已验收：使用固定 PCM 与有限合成视频的实际 FFmpeg TCP 对照实验，见 [停止与排空对照实验合同](67-s2b-stop-drain-experiment-contract.md) 和 [验收记录](68-s2b-stop-drain-experiment-acceptance-2026-12-16.md)。
-   - 当前切片：复用生产 Windows 命名管道写入器，对比自然 EOF 与 writer.finish 后立即 q，分别核验写入、demux、解码输入、AAC 轨道及资源回收，见 [原生命名管道对照实验合同](69-s2b-native-pipe-stop-drain-experiment-contract.md)。物理采集与完整录制停止策略、同步、增益和暂停仍未验收。
+   - 已验收：复用生产 Windows 命名管道写入器对比自然 EOF 与 writer.finish 后立即 q，见 [原生命名管道对照实验合同](69-s2b-native-pipe-stop-drain-experiment-contract.md) 和 [验收记录](70-s2b-native-pipe-stop-drain-acceptance-2026-12-17.md)。
+   - 当前切片：验证无限视频输入与 -shortest 的音频 EOF 驱动停止候选方案，强制完整 demux 和解码输入、AAC 时长与有限退出门禁，见 [音频 EOF 驱动停止候选合同](71-s2b-eof-driven-termination-candidate-contract.md)。物理采集、生产停止策略、同步、增益与暂停仍未验收。
 3. **S2c：输入失败与清理。** 核验音源不可用、启动失败和录制中断后的错误、重试、输出文件、FFmpeg 进程及临时资源清理。缺少设备或输入支持时，明确保留未验收项。
 
 回滚边界为独立音频切片；保留新增设置字段的兼容默认值，以及既有视频录制和输出行为。
