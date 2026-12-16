@@ -629,6 +629,17 @@ try {
       & .\scripts\test-noninteractive-workspace.ps1 -EvidenceRoot (Join-Path $evidence 'noninteractive-workspace') -OrdinaryTestLog (Join-Path $evidence 'workspace-tests.log') -AllowNoninteractive
     }
     if ($env:FLASH_SHOT_GPUI_UI_REQUIRED -eq 'true') {
+      # The application must use a coherent Kit default backend, not a second
+      # legacy GPUI or platform dependency. Check the actual Windows graph.
+      Invoke-CheckedCargo -Name 'gpui-dependency-tree' -CargoArgs @('tree','--locked','-p','flash-shot','--target','x86_64-pc-windows-msvc','-e','normal','--prefix','none')
+      $gpuiTree = Get-Content -Raw -LiteralPath (Join-Path $evidence 'gpui-dependency-tree.log')
+      foreach ($dependency in @('gpui-kit v1.0.0','gpui-base v1.0.0','gpui-component v1.0.0','gpui v0.3.0','gpui_platform v0.3.0')) {
+        if ($gpuiTree -notmatch ('(?m)^' + [regex]::Escape($dependency) + '(?: \(\*\))?\r?$')) { throw "Missing expected GPUI dependency: $dependency" }
+      }
+      if ($gpuiTree -match '(?m)^(?:gpui-pre|gpui-pre-platform|gpui-fast|gpui-fast-platform) v') {
+        throw 'Mixed GPUI engine or platform in the application graph.'
+      }
+      Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'tests::components_render_and_dispatch_events'
       Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::overlay_interaction_acceptance::tests::gpui_upgrade_live_result_buttons_follow_expanded_toolbar'
       Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::overlay_interaction_acceptance::tests::gpui_upgrade_pin_fixture_fits_hosted_desktop_without_overlapping'
       Assert-ExecutedTest -LogName 'workspace-all-features-tests' -TestName 'dev_tools::overlay_interaction_acceptance::pin_ui::gpui_upgrade_pin_parking_preserves_fixture_and_window_sizes'
