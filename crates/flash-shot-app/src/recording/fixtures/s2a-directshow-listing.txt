@@ -1,0 +1,1 @@
+[dshow @ 000001] "S2a fixture microphone" (audio)

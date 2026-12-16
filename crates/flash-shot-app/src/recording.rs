@@ -2151,6 +2151,19 @@ mod tests {
     }
 
     #[test]
+    fn s2a_native_probe_fixture_matches_directshow_parser_contract() {
+        let listing = include_str!("recording/fixtures/s2a-directshow-listing.txt");
+        assert_eq!(
+            parse_dshow_audio_devices(listing),
+            ["S2a fixture microphone"]
+        );
+        assert!(
+            parse_dshow_audio_devices("DirectShow audio devices\n \"S2a fixture microphone\"")
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn s2b_dshow_tagged_audio_listing_preserves_names_and_rejects_non_audio() {
         let listing = r#"
 [dshow @ 000001] "Integrated Camera" (video)

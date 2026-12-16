@@ -28,7 +28,9 @@ fn main() -> ExitCode {
         {
             (
                 "listing",
-                "DirectShow audio devices\n \"S2a fixture microphone\"",
+                include_str!(
+                    "../../crates/flash-shot-app/src/recording/fixtures/s2a-directshow-listing.txt"
+                ),
                 true,
             )
         }
