@@ -1,5 +1,6 @@
 //! Bounded observations of FIFO-accepted PCM packets, not an A/V clock policy.
 use super::LoopbackPacketPosition;
+#[cfg(any(windows, test))]
 use std::io;
 
 /// Audio-side evidence only. Device frames and QPC 100 ns values have their
@@ -25,12 +26,14 @@ pub struct PcmTimelineEvidence {
     pub qpc_regressions: u64,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy)]
 pub(super) struct TimelineTracker {
     evidence: PcmTimelineEvidence,
     previous: Option<(LoopbackPacketPosition, u64)>,
 }
 
+#[cfg(any(windows, test))]
 fn add(value: &mut u64, delta: u64) -> io::Result<()> {
     *value = value
         .checked_add(delta)
@@ -38,6 +41,7 @@ fn add(value: &mut u64, delta: u64) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(any(windows, test))]
 impl TimelineTracker {
     pub(super) fn new(sample_rate_hz: u32) -> Self {
         Self {

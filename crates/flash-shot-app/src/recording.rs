@@ -437,6 +437,19 @@ pub enum RecordingCompletion {
     },
 }
 
+/// Observations from the explicitly authorized native audio path only.
+/// Raw PCM and FFmpeg progress retain separate clock domains. These values
+/// do not establish synchronized media timestamps.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeAudioRecordingEvidence {
+    pub pcm_packets: u64,
+    pub pcm_frames: u64,
+    pub pcm_bytes: u64,
+    pub pcm_timeline: flash_shot_infra_windows::audio_session::timeline::PcmTimelineEvidence,
+    pub final_progress: RecordingProgress,
+}
+
 /// Handle for an isolated recording worker. Dropping it requests a normal FFmpeg stop.
 pub struct RecordingControl {
     commands: Arc<RecordingCommands>,
@@ -490,6 +503,28 @@ impl RecordingControl {
         self.wait_for_completion(timeout)
     }
 
+    /// Observations are available only after confirmed worker join and successful
+    /// publication. Legacy recording, abandoned and in-flight sessions have none.
+    #[cfg(any(windows, test))]
+    pub fn native_audio_evidence(&self) -> io::Result<Option<NativeAudioRecordingEvidence>> {
+        if !self.commands.worker_join_confirmed.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let completion = self
+            .commands
+            .completion
+            .lock()
+            .map_err(|_| io::Error::other("recording completion lock poisoned"))?;
+        if !matches!(*completion, Some(RecordingCompletion::Published { .. })) {
+            return Ok(None);
+        }
+        self.commands
+            .native_audio_evidence
+            .lock()
+            .map(|evidence| *evidence)
+            .map_err(|_| io::Error::other("native audio evidence lock poisoned"))
+    }
+
     /// The immutable capture target accepted when this worker was started.
     pub const fn target(&self) -> &RecordingTarget {
         &self.target
@@ -535,6 +570,10 @@ impl RecordingWaitHandle {
                             .map_err(|_| {
                                 io::Error::other("recording worker panicked; cleanup not verified")
                             })?;
+                        #[cfg(any(windows, test))]
+                        self.commands
+                            .worker_join_confirmed
+                            .store(true, Ordering::Release);
                         return Ok(completion);
                     }
                     Some(_) => {}
@@ -622,6 +661,10 @@ struct RecordingCommands {
     pause_request: AtomicU8,
     pause_supported: bool,
     completion: Mutex<Option<RecordingCompletion>>,
+    #[cfg(any(windows, test))]
+    native_audio_evidence: Mutex<Option<NativeAudioRecordingEvidence>>,
+    #[cfg(any(windows, test))]
+    worker_join_confirmed: AtomicBool,
     completed: Condvar,
 }
 
@@ -633,6 +676,10 @@ impl RecordingCommands {
             pause_request: AtomicU8::new(PAUSE_UNCHANGED),
             pause_supported: true,
             completion: Mutex::new(None),
+            #[cfg(any(windows, test))]
+            native_audio_evidence: Mutex::new(None),
+            #[cfg(any(windows, test))]
+            worker_join_confirmed: AtomicBool::new(false),
             completed: Condvar::new(),
         }
     }

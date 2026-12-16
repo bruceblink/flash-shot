@@ -1,7 +1,9 @@
 //! Explicitly authorized native-loopback process path. No default device,
 //! UI routing, pause, gain, or A/V timeline policy is enabled by this slice.
 use super::*;
-use flash_shot_infra_windows::audio_pcm::LoopbackPcmFormat;
+use flash_shot_infra_windows::{
+    audio_pcm::LoopbackPcmFormat, audio_session::timeline::PcmTimelineEvidence,
+};
 use std::task::Poll;
 
 const START_WAIT: Duration = Duration::from_secs(10);
@@ -68,12 +70,20 @@ fn build_native_command(
     build_recording_command_with_native_input(caps, request, Some(args))
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct PcmReceipt {
+    packets: u64,
+    frames: u64,
+    bytes: u64,
+    timeline: PcmTimelineEvidence,
+}
+
 trait AudioSide {
     fn prepare(&mut self) -> io::Result<NativeInput>;
     fn start(&mut self) -> io::Result<()>;
     fn check_active(&mut self) -> io::Result<()>;
     fn request_stop(&mut self) -> io::Result<()>;
-    fn poll_join(&mut self) -> Poll<io::Result<()>>;
+    fn poll_join(&mut self) -> Poll<io::Result<PcmReceipt>>;
     fn abort(&mut self, reason: &str);
     fn joins_confirmed(&self) -> bool;
 }
@@ -101,8 +111,15 @@ impl AudioSide for flash_shot_infra_windows::audio_session::audio_pipeline::Audi
     fn request_stop(&mut self) -> io::Result<()> {
         self.request_stop()
     }
-    fn poll_join(&mut self) -> Poll<io::Result<()>> {
-        self.poll_join().map(|r| r.map(|_| ()))
+    fn poll_join(&mut self) -> Poll<io::Result<PcmReceipt>> {
+        self.poll_join().map(|r| {
+            r.map(|r| PcmReceipt {
+                packets: r.capture.packets,
+                frames: r.capture.frames,
+                bytes: r.capture.bytes,
+                timeline: r.capture.timeline,
+            })
+        })
     }
     fn abort(&mut self, reason: &str) {
         self.abort(reason);
@@ -172,7 +189,7 @@ fn run_session<C: ChildSide>(
     commands: &RecordingCommands,
     events: &async_channel::Sender<RecordingEvent>,
     drain_wait: Duration,
-) -> io::Result<()> {
+) -> io::Result<NativeAudioRecordingEvidence> {
     if commands.stop_requested() {
         return Err(cancelled());
     }
@@ -215,7 +232,7 @@ fn run_session<C: ChildSide>(
     }
     audio.request_stop()?;
     let started = Instant::now();
-    loop {
+    let pcm = loop {
         if started.elapsed() >= drain_wait {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -223,10 +240,7 @@ fn run_session<C: ChildSide>(
             ));
         }
         match audio.poll_join() {
-            Poll::Ready(result) => {
-                result?;
-                break;
-            }
+            Poll::Ready(result) => break result?,
             Poll::Pending => {}
         }
         // Do not write q or suspend the child while it is consuming PCM.
@@ -243,7 +257,7 @@ fn run_session<C: ChildSide>(
             ));
         }
         thread::sleep(remaining.min(POLL));
-    }
+    };
     if !audio.joins_confirmed() {
         return Err(io::Error::other("native audio worker joins unconfirmed"));
     }
@@ -257,7 +271,13 @@ fn run_session<C: ChildSide>(
             "native audio recording missing final video progress",
         ));
     }
-    Ok(())
+    Ok(NativeAudioRecordingEvidence {
+        pcm_packets: pcm.packets,
+        pcm_frames: pcm.frames,
+        pcm_bytes: pcm.bytes,
+        pcm_timeline: pcm.timeline,
+        final_progress: progress,
+    })
 }
 
 /// On any failure cancel audio first, then reap the child, then retain the
@@ -270,7 +290,7 @@ fn execute_session<C: ChildSide>(
     commands: &RecordingCommands,
     events: &async_channel::Sender<RecordingEvent>,
     drain_wait: Duration,
-) -> io::Result<()> {
+) -> io::Result<NativeAudioRecordingEvidence> {
     let mut child = None;
     let result = run_session(audio, &mut child, spawn, commands, events, drain_wait);
     if let Err(error) = &result {
@@ -294,7 +314,7 @@ fn execute_session<C: ChildSide>(
     }
     if let Some(cleanup) = cleanup_error {
         return match result {
-            Ok(()) => Err(cleanup),
+            Ok(_) => Err(cleanup),
             Err(primary) => Err(io::Error::new(
                 primary.kind(),
                 format!("{primary}; audio cleanup: {cleanup}"),
@@ -413,9 +433,10 @@ fn record_native<A: AudioSide>(
             .map_or_else(|| "process resources unconfirmed".into(), |e| e.to_string());
         return abandon_after_resources(staging, error, &resources);
     }
-    if let Err(error) = result {
-        return abandon_recording(staging, error.to_string());
-    }
+    let evidence = match result {
+        Ok(evidence) => evidence,
+        Err(error) => return abandon_recording(staging, error.to_string()),
+    };
     if let Err(error) = std::fs::metadata(staging)
         .and_then(|m| {
             if m.is_file() && m.len() > 0 {
@@ -434,6 +455,10 @@ fn record_native<A: AudioSide>(
             format!("could not finalize native recording: {error}"),
         );
     }
+    *commands
+        .native_audio_evidence
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(evidence);
     RecordingCompletion::Published { output }
 }
 
@@ -639,7 +664,7 @@ mod tests {
             self.mark("audio-stop");
             Ok(())
         }
-        fn poll_join(&mut self) -> Poll<io::Result<()>> {
+        fn poll_join(&mut self) -> Poll<io::Result<PcmReceipt>> {
             if (!self.aborted && self.stall) || self.pending > 0 {
                 self.pending = self.pending.saturating_sub(1);
                 self.mark("pending");
@@ -650,7 +675,30 @@ mod tests {
             Poll::Ready(if self.aborted || self.drain_fail {
                 Err(io::Error::other("audio failed"))
             } else {
-                Ok(())
+                Ok(PcmReceipt {
+                    packets: 2,
+                    frames: 960,
+                    bytes: 1920,
+                    timeline: PcmTimelineEvidence {
+                        sample_rate_hz: 48_000,
+                        unpositioned_packets: 1,
+                        positioned_packets: 1,
+                        first_position: Some(
+                            flash_shot_infra_windows::audio_session::LoopbackPacketPosition {
+                                device_frames: 40,
+                                qpc_100ns: 100_000,
+                            },
+                        ),
+                        last_position: Some(
+                            flash_shot_infra_windows::audio_session::LoopbackPacketPosition {
+                                device_frames: 40,
+                                qpc_100ns: 100_000,
+                            },
+                        ),
+                        last_end_device_frame: Some(520),
+                        ..PcmTimelineEvidence::default()
+                    },
+                })
             })
         }
         fn abort(&mut self, _: &str) {
@@ -712,7 +760,7 @@ mod tests {
         stop_fail: bool,
         missing_progress: bool,
         deadline: Duration,
-    ) -> io::Result<()> {
+    ) -> io::Result<NativeAudioRecordingEvidence> {
         let trace = audio.trace.clone();
         let commands = RecordingCommands::new();
         let (events, _rx) = async_channel::bounded(8);
@@ -746,7 +794,33 @@ mod tests {
             pending: 2,
             ..Audio::default()
         };
-        run_mock(&mut a, 0, false, false, false, WAIT).unwrap();
+        let evidence = run_mock(&mut a, 0, false, false, false, WAIT).unwrap();
+        assert_eq!(
+            (
+                evidence.pcm_packets,
+                evidence.pcm_frames,
+                evidence.pcm_bytes
+            ),
+            (2, 960, 1920)
+        );
+        assert_eq!(evidence.pcm_timeline.sample_rate_hz, 48_000);
+        assert_eq!(evidence.pcm_timeline.unpositioned_packets, 1);
+        assert_eq!(
+            evidence.pcm_timeline.first_position.unwrap().device_frames,
+            40
+        );
+        assert_eq!(
+            evidence.pcm_timeline.first_position.unwrap().qpc_100ns,
+            100_000
+        );
+        assert_eq!(
+            evidence.final_progress,
+            RecordingProgress {
+                frame: Some(1),
+                finished: true,
+                output_time_us: Some(1)
+            }
+        );
         assert!(a.joined);
         let trace = a.trace.lock().unwrap();
         assert_eq!(
@@ -769,6 +843,71 @@ mod tests {
                 "child-drop"
             ]
         );
+    }
+
+    #[test]
+    fn s2b_native_recording_evidence_requires_published_and_joined_worker() {
+        let evidence = run_mock(&mut Audio::default(), 0, false, false, false, WAIT).unwrap();
+        let output = PathBuf::from("fixture.mp4");
+        let published = RecordingCompletion::Published { output };
+        let abandoned = RecordingCompletion::Abandoned {
+            message: "fixture failure".into(),
+            staging: PathBuf::from("fixture.part"),
+            staging_removed: true,
+            resources_released: true,
+        };
+        for (completion, stored, expected) in [
+            (published.clone(), Some(evidence), Some(evidence)),
+            (published, None, None),           // legacy path
+            (abandoned, Some(evidence), None), // never expose failed evidence
+        ] {
+            let commands = Arc::new(RecordingCommands::new());
+            let (_, events) = async_channel::bounded(1);
+            let (release, blocked) = std::sync::mpsc::channel();
+            let mut control = RecordingControl {
+                commands: Arc::clone(&commands),
+                events,
+                target: request().target,
+                worker: Arc::new(Mutex::new(Some(thread::spawn(move || {
+                    blocked.recv().unwrap();
+                })))),
+            };
+            assert_eq!(control.native_audio_evidence().unwrap(), None);
+            *commands.native_audio_evidence.lock().unwrap() = stored;
+            commands.publish_completion(completion.clone());
+            assert_eq!(control.native_audio_evidence().unwrap(), None);
+            assert_eq!(
+                control
+                    .wait_for_completion(Duration::ZERO)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::TimedOut
+            );
+            release.send(()).unwrap();
+            assert_eq!(control.wait_for_completion(WAIT).unwrap(), completion);
+            assert_eq!(control.native_audio_evidence().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn s2b_native_recording_evidence_requires_successful_thread_join() {
+        let evidence = run_mock(&mut Audio::default(), 0, false, false, false, WAIT).unwrap();
+        let commands = Arc::new(RecordingCommands::new());
+        let (_, events) = async_channel::bounded(1);
+        let mut control = RecordingControl {
+            commands: Arc::clone(&commands),
+            events,
+            target: request().target,
+            worker: Arc::new(Mutex::new(Some(thread::spawn(|| {
+                panic!("fixture worker panic")
+            })))),
+        };
+        *commands.native_audio_evidence.lock().unwrap() = Some(evidence);
+        commands.publish_completion(RecordingCompletion::Published {
+            output: PathBuf::from("fixture.mp4"),
+        });
+        assert!(control.wait_for_completion(WAIT).is_err());
+        assert_eq!(control.native_audio_evidence().unwrap(), None);
     }
 
     #[test]
