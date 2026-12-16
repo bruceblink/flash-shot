@@ -500,6 +500,12 @@ mod tests {
             ),
             (3, 3, 6)
         );
+        assert_eq!(
+            receipt.capture.timeline.sample_rate_hz,
+            format().sample_rate()
+        );
+        assert_eq!(receipt.capture.timeline.unpositioned_packets, 3);
+        assert_eq!(receipt.capture.timeline.positioned_packets, 0);
         assert!(p.joins_confirmed());
         assert_eq!(*trace.lock().unwrap(), ["prepare", "start", "stop", "drop"]);
         assert!(p.join_timeout(Duration::ZERO).is_err());
