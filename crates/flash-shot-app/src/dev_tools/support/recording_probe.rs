@@ -11,6 +11,11 @@ use std::{
 
 use serde::Deserialize;
 
+#[cfg(test)]
+mod stream_timing;
+#[cfg(all(test, windows))]
+pub(crate) use stream_timing::probe_audio_media_with_timing;
+
 pub(crate) const FFPROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Deserialize)]
@@ -64,12 +69,19 @@ pub(crate) fn probe_audio_media(ffmpeg: &Path, output: &Path) -> io::Result<Audi
 }
 
 fn probe_recording_json(ffmpeg: &Path, output: &Path) -> io::Result<Vec<u8>> {
+    probe_recording_json_with_arguments(ffmpeg, silent_media_probe_arguments(output))
+}
+
+fn probe_recording_json_with_arguments(
+    ffmpeg: &Path,
+    arguments: Vec<OsString>,
+) -> io::Result<Vec<u8>> {
     let ffprobe = ffmpeg.with_file_name(if cfg!(windows) {
         "ffprobe.exe"
     } else {
         "ffprobe"
     });
-    let result = run_ffprobe(&ffprobe, output)?;
+    let result = run_ffprobe(&ffprobe, arguments)?;
     if !result.status.success() {
         return Err(io::Error::other(format!(
             "FFprobe rejected the recording: {}",
@@ -79,9 +91,9 @@ fn probe_recording_json(ffmpeg: &Path, output: &Path) -> io::Result<Vec<u8>> {
     Ok(result.stdout)
 }
 
-fn run_ffprobe(ffprobe: &Path, output: &Path) -> io::Result<Output> {
+fn run_ffprobe(ffprobe: &Path, arguments: Vec<OsString>) -> io::Result<Output> {
     let mut child = Command::new(ffprobe)
-        .args(silent_media_probe_arguments(output))
+        .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -582,7 +594,10 @@ mod tests {
                 String::from_utf8_lossy(&result.stderr)
             );
         }
-        let verified = super::probe_audio_media(&exe, &positive).unwrap();
+        let (verified, timing) =
+            super::stream_timing::probe_audio_media_with_timing(&exe, &positive).unwrap();
+        assert!((timing.video.duration_seconds() - 1.0).abs() <= 1e-6);
+        assert!((timing.audio.duration_seconds() - 1.0).abs() <= 1e-6);
         assert_eq!(verified.video.codec_name, "h264");
         assert_eq!(
             (

@@ -352,7 +352,7 @@ try {
             $report = Get-Content -Raw -LiteralPath (Join-Path $nativeMediaRoot 'report.json') | ConvertFrom-Json
             if ([regex]::Matches($log,'S2B_NATIVE_AUDIO_MEDIA_PASS synthetic=true full_decode=true worker_joined=true early_failure_rejected=true physical_capture=false').Count -ne 1 -or
                 $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
-                $report.schema_version -ne 2 -or $report.source -cne 'synthetic_pcm_capture_worker_windows_named_pipe_lavfi' -or
+                $report.schema_version -ne 3 -or $report.source -cne 'synthetic_pcm_capture_worker_windows_named_pipe_lavfi' -or
                 $report.physical_capture_performed -ne $false -or $report.av_sync_verified -ne $false -or $report.gain_verified -ne $false -or
                 $report.full_decode -ne $true -or $report.worker_joined -ne $true -or $report.staging_absent -ne $true -or
                 $report.early_failure_rejected -ne $true -or $report.failure_resources_released -ne $true -or
@@ -360,6 +360,7 @@ try {
                 $report.width -ne 160 -or $report.height -ne 120 -or $report.audio_sample_rate -ne 48000 -or $report.audio_channels -ne 1 -or
                 $report.audio_duration_seconds -lt 0.25 -or $report.audio_duration_seconds -gt 12.5 -or
                 $report.video_duration_seconds -le 0 -or $report.video_duration_seconds -gt 30 -or
+                $report.container_duration_seconds -le 0 -or $report.container_duration_seconds -gt 30 -or
                 $report.decoded_samples -lt 12000 -or $report.decoded_samples -gt 720000 -or
                 $report.decoded_rms -le 2000 -or $report.decoded_rms -ge 15000 -or $report.decoded_peak -le 3000 -or $report.decoded_peak -gt 32768) {
               throw 'Actual native audio media evidence is invalid.'
@@ -377,6 +378,37 @@ try {
                 $progress.finished -ne $true -or $progress.frame -le 0 -or
                 ($null -ne $progress.output_time_us -and $progress.output_time_us -lt 0)) {
               throw 'Native audio recording timing receipt is invalid.'
+            }
+            $encoded = $report.encoded_stream_timing
+            $diagnostics = $report.timeline_diagnostics
+            foreach ($track in @($encoded.video, $encoded.audio)) {
+              if ($null -eq $track -or $null -eq $track.start_pts -or $null -eq $track.end_pts -or
+                  $track.time_base_numerator -le 0 -or $track.time_base_denominator -le 0 -or $track.duration_ts -le 0 -or
+                  [decimal]$track.end_pts -ne ([decimal]$track.start_pts + [decimal]$track.duration_ts)) {
+                throw 'Native audio encoded stream timing is invalid.'
+              }
+            }
+            $videoBase = [double]$encoded.video.time_base_numerator / $encoded.video.time_base_denominator
+            $audioBase = [double]$encoded.audio.time_base_numerator / $encoded.audio.time_base_denominator
+            $videoSeconds = $encoded.video.duration_ts * $videoBase
+            $audioSeconds = $encoded.audio.duration_ts * $audioBase
+            $pcmSeconds = $timeline.frames / [double]$timeline.sample_rate_hz
+            $checks = [ordered]@{
+              pcm_accepted_duration_seconds = $pcmSeconds
+              pcm_minus_encoded_audio_duration_seconds = $pcmSeconds - $audioSeconds
+              video_minus_audio_duration_seconds = $videoSeconds - $audioSeconds
+              video_minus_audio_start_seconds = $encoded.video.start_pts * $videoBase - $encoded.audio.start_pts * $audioBase
+              video_minus_audio_end_seconds = $encoded.video.end_pts * $videoBase - $encoded.audio.end_pts * $audioBase
+            }
+            if ($null -eq $encoded -or $null -eq $diagnostics -or
+                [math]::Abs($report.video_duration_seconds - $videoSeconds) -gt 0.000001 -or
+                [math]::Abs($report.audio_duration_seconds - $audioSeconds) -gt 0.000001) {
+              throw 'Native media track duration is inconsistent.'
+            }
+            foreach ($name in $checks.Keys) {
+              if ($null -eq $diagnostics.$name -or [math]::Abs($diagnostics.$name - $checks[$name]) -gt 0.000001) {
+                throw "Native media timeline diagnostic is inconsistent: $name"
+              }
             }
             $media = Join-Path $nativeMediaRoot 'synthetic.mp4'
             $raw = Join-Path $nativeMediaRoot 'decoded.pcm'

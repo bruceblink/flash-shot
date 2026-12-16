@@ -34,7 +34,7 @@ mod settings_interaction_acceptance;
 mod settings_ui_acceptance;
 mod support;
 #[cfg(all(test, windows))]
-pub(crate) use support::recording_probe::{decode_audio_video, probe_audio_media};
+pub(crate) use support::recording_probe::{decode_audio_video, probe_audio_media_with_timing};
 #[path = "windows-acceptance-probe.rs"]
 mod windows_acceptance_probe;
 
