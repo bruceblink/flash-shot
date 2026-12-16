@@ -397,6 +397,156 @@ mod tests {
             result
         }
 
+        // Test only: the exact production listener, writer and finish operation
+        // transport a fixed PCM payload. A finite video permits a natural EOF
+        // control without a stop command. No physical capture is performed.
+        fn stop_drain_case(
+            root: &std::path::Path,
+            ffmpeg: &std::path::Path,
+            f: LoopbackPcmFormat,
+            input: &[u8],
+            send_q: bool,
+        ) {
+            use std::io::Write;
+
+            let name = if send_q {
+                "q_after_writer_close"
+            } else {
+                "natural_eof"
+            };
+            let media = root.join(format!("{name}.mp4"));
+            let listener = PcmPipeListener::create(f).unwrap();
+            let path = listener.name().to_owned();
+            let mut cmd = Command::new(ffmpeg);
+            cmd.args([
+                "-hide_banner",
+                "-n",
+                "-nostats",
+                "-loglevel",
+                "verbose",
+                "-progress",
+                "pipe:1",
+                "-re",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=160x120:rate=15:duration=7",
+                "-f",
+                "s16le",
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                "-i",
+                &path,
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&media)
+            .stdin(Stdio::piped())
+            .stdout(File::create_new(root.join(format!("{name}.progress.log"))).unwrap())
+            .stderr(File::create_new(root.join(format!("{name}.stderr.log"))).unwrap());
+            let start = Instant::now();
+            let limit = Duration::from_secs(25);
+            let mut peer = Peer::start(&mut cmd).unwrap();
+            let cancel = PipeCancel::default();
+            let mut writer = listener.connect(Duration::from_secs(8), &cancel).unwrap();
+            let connected = start.elapsed();
+            let pace = Instant::now();
+            let mut receipt = PcmPipeReceipt::default();
+            for (index, data) in input.chunks_exact(960).enumerate() {
+                let target = Duration::from_millis(index as u64 * 10);
+                thread::sleep(target.saturating_sub(pace.elapsed()));
+                let remaining = limit.saturating_sub(start.elapsed());
+                assert!(!remaining.is_zero(), "PCM producer deadline expired");
+                writer
+                    .write_packet(
+                        &packet(f, 480, 0, Some(data)),
+                        remaining.min(Duration::from_secs(5)),
+                        &cancel,
+                    )
+                    .unwrap();
+                receipt.packets += 1;
+                receipt.frames += 480;
+                receipt.bytes += data.len() as u64;
+            }
+            assert_eq!(
+                receipt,
+                PcmPipeReceipt {
+                    packets: 410,
+                    frames: 196_800,
+                    bytes: 393_600,
+                }
+            );
+            writer.finish().unwrap();
+            let writer_closed = start.elapsed();
+            let q_sent = if send_q {
+                let stdin = peer.child.stdin.as_mut().unwrap();
+                stdin.write_all(b"q\n").unwrap();
+                stdin.flush().unwrap();
+                Some(start.elapsed())
+            } else {
+                None
+            };
+            let remaining = limit.saturating_sub(start.elapsed());
+            assert!(!remaining.is_zero(), "FFmpeg exit deadline expired");
+            let status = peer.wait(remaining).unwrap();
+            assert!(status.success(), "FFmpeg failed for {name}: {status}");
+            let exited = start.elapsed();
+            assert!(File::open(&path).is_err(), "pipe still accessible");
+            let q_ms = q_sent.map_or_else(|| "null".into(), |time| time.as_millis().to_string());
+            fs::write(
+                root.join(format!("{name}.receipt.json")),
+                format!(
+                    concat!(
+                        "{{\"packets\":{},\"frames\":{},\"bytes\":{},",
+                        "\"connected_ms\":{},\"writer_closed_ms\":{},",
+                        "\"q_sent_ms\":{},\"exit_ms\":{},",
+                        "\"child_exited\":true,\"pipe_closed\":true}}\n"
+                    ),
+                    receipt.packets,
+                    receipt.frames,
+                    receipt.bytes,
+                    connected.as_millis(),
+                    writer_closed.as_millis(),
+                    q_ms,
+                    exited.as_millis(),
+                ),
+            )
+            .unwrap();
+        }
+
+        #[test]
+        fn s2b_real_ffmpeg_named_pipe_stop_drain_when_requested() {
+            let Some(root) = std::env::var_os("FLASH_SHOT_S2B_PIPE_STOP_DRAIN_ROOT") else {
+                return;
+            };
+            let root = PathBuf::from(root);
+            let ffmpeg = PathBuf::from(
+                std::env::var_os("FLASH_SHOT_FFMPEG").expect("explicit FFmpeg executable"),
+            );
+            assert!(ffmpeg.is_absolute() && ffmpeg.is_file());
+            fs::create_dir(&root).unwrap();
+            let f = format(PcmEncoding::Signed16, 1);
+            let input = samples(f, 196_800, 0);
+            assert_eq!(input.len(), 393_600);
+            fs::write(root.join("input.pcm"), &input).unwrap();
+            for send_q in [false, true] {
+                stop_drain_case(&root, &ffmpeg, f, &input, send_q);
+            }
+            println!("S2B_NAMED_PIPE_STOP_DRAIN_PASS arms=2 bytes=393600 physical_capture=false");
+        }
+
         #[test]
         fn s2b_real_ffmpeg_named_pipe_roundtrip_when_requested() {
             let Some(root) = std::env::var_os("FLASH_SHOT_S2B_PIPE_EVIDENCE_ROOT") else {
