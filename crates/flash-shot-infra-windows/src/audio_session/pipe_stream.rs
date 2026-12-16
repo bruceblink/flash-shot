@@ -464,7 +464,9 @@ mod tests {
             let connected = start.elapsed();
             let pace = Instant::now();
             let mut receipt = PcmPipeReceipt::default();
-            for (index, data) in input.chunks_exact(960).enumerate() {
+            let (packets, remainder) = input.as_chunks::<960>();
+            assert!(remainder.is_empty(), "PCM fixture has a partial packet");
+            for (index, data) in packets.iter().enumerate() {
                 let target = Duration::from_millis(index as u64 * 10);
                 thread::sleep(target.saturating_sub(pace.elapsed()));
                 let remaining = limit.saturating_sub(start.elapsed());
