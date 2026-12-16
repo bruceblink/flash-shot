@@ -52,9 +52,9 @@ fn build_native_command(
             format!("FFmpeg does not support native PCM demuxer {raw}"),
         ));
     }
+    // FFmpeg 9.1 reserves thread_queue_size for muxer output. The native
+    // capture FIFO and pipe already enforce bounded backpressure.
     let args = [
-        "-thread_queue_size".into(),
-        "64".into(),
         "-f".into(),
         raw.into(),
         "-ar".into(),
@@ -121,10 +121,20 @@ trait ChildSide {
 
 impl ChildSide for RecordingProcess {
     fn exited(&mut self) -> io::Result<bool> {
-        self.try_wait_for_exit().map(|s| s.is_some())
+        let result = self.try_wait_for_exit().map(|s| s.is_some());
+        #[cfg(all(test, feature = "dev-tools", windows))]
+        if result.is_err() {
+            real_media::log_fixture_diagnostics(self);
+        }
+        result
     }
     fn stop(&mut self, timeout: Duration) -> io::Result<()> {
-        self.stop_gracefully(timeout).map(|_| ())
+        let result = self.stop_gracefully(timeout).map(|_| ());
+        #[cfg(all(test, feature = "dev-tools", windows))]
+        if result.is_err() {
+            real_media::log_fixture_diagnostics(self);
+        }
+        result
     }
     fn snapshot(&self) -> io::Result<RecordingProgress> {
         self.progress()
@@ -509,10 +519,8 @@ mod tests {
                     },
                 )
                 .unwrap();
-                assert!(command.arguments.windows(10).any(|a| {
+                assert!(command.arguments.windows(8).any(|a| {
                     a == [
-                        "-thread_queue_size",
-                        "64",
                         "-f",
                         encoding.ffmpeg_raw_format(),
                         "-ar",
@@ -540,7 +548,7 @@ mod tests {
                     !command
                         .arguments
                         .iter()
-                        .any(|a| a == "wasapi" || a == "-af")
+                        .any(|a| a == "wasapi" || a == "-af" || a == "-thread_queue_size")
                 );
             }
         }

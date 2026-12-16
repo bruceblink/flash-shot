@@ -5,6 +5,7 @@
 ## 数据与门禁
 
 - 测试专用 feature 仅由应用 dev-dependency 启用。Windows 合成音源采用 48 kHz、单声道、S16LE，每 10 ms 480 帧，1 kHz 方波，振幅 7000，最多 1200 个包。不会打开 COM 或真实设备。
+- FFmpeg 9.1 兼容性：不向 PCM 输入传递 `-thread_queue_size`。FFmpeg 上游 [8d8c3fd81383ba9d6bde08b00efb5212bc24bc02](https://github.com/FFmpeg/FFmpeg/commit/8d8c3fd81383ba9d6bde08b00efb5212bc24bc02) 将该参数限制为输出；保留原有有界 capture FIFO、pipe 及回收期限。合成专项失败时额外输出已保留的有界 stderr。初次 [CI #49682661990](https://github.com/bruceblink/flash-shot/actions/runs/49682661990) 的普通测试通过，实际输入报 Invalid argument；修复后必须重新执行专项验收。
 - 复用生产 Worker、音频传输、FFmpeg 参数、暂存文件及发布。仅替换视频设备输入为实时 lavfi testsrc2（160×120，15 fps），等待实际进度，再正常停止并 Join。
 - FFprobe 必须验证恰好 H.264 视频与 AAC 音频、尺寸、采样率、声道及有限时长；完整解码两条流，独立解码 PCM 并验证样本范围与非静音 RMS/峰值。时长范围不是同步或增益准确性判定。
 - 实际 FFmpeg 不存在的 lavfi filter 负例必须返回 Abandoned、资源已释放、已 Join；最终文件与暂存文件均不得存在。

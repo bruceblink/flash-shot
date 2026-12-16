@@ -6,6 +6,17 @@ use std::fs;
 
 const EVIDENCE_ENV: &str = "FLASH_SHOT_S2B_NATIVE_MEDIA_ROOT";
 
+/// Keep the bounded FFmpeg stderr in the synthetic test log on failure.
+/// The final FFmpeg line often discards the option/input-specific cause.
+pub(super) fn log_fixture_diagnostics(process: &RecordingProcess) {
+    if std::env::var_os(EVIDENCE_ENV).is_some() {
+        eprintln!(
+            "S2B_NATIVE_MEDIA_FFMPEG_DIAGNOSTICS:\n{}",
+            String::from_utf8_lossy(&process.diagnostics)
+        );
+    }
+}
+
 fn fixture_request(output: PathBuf) -> RecordingRequest {
     RecordingRequest {
         target: RecordingTarget::Region {
