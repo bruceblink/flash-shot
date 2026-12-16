@@ -1190,7 +1190,7 @@ fn run_native_application(
         .enable_all()
         .build()?;
     let _guard = runtime.enter();
-    gpui_platform::application().run(move |cx| {
+    gpui::application().run(move |cx| {
         cx.set_menus(build_menus());
         cx.on_action(|_: &Quit, cx: &mut App| app::request_application_quit(cx));
         cx.bind_keys([

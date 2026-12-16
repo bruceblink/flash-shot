@@ -26,7 +26,6 @@ flash-shot-infra-windows.workspace = true
 async-channel.workspace = true
 directories.workspace = true
 gpui.workspace = true
-gpui_platform.workspace = true
 image.workspace = true
 log.workspace = true
 png.workspace = true
