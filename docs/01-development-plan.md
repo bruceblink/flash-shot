@@ -167,7 +167,8 @@ Q1b 已关闭：固定 Rust 1.100.1 与 Windows x64 MSVC、锁定依赖；CI 与
    - PR #41 已验收合并（[CI #49684238110](https://github.com/bruceblink/flash-shot/actions/runs/49684238110)）：789 项默认、956 项全特性普通测试、11 项授权原生桌面测试，实际 FFmpeg 9.1 合成 H.264/AAC 完整解码与失败清理通过。见 [合成媒体验收记录](56-s2b-native-audio-media-acceptance-2026-12-16.md)。保留真实设备、音画同步、增益及暂停恢复验收。
    - 已验收：收集 FIFO 已接受 PCM 的音频时钟域证据（设备帧位置、QPC、连续性和缺失时间戳），见 [时间轴观测合同](59-s2b-pcm-timeline-evidence-contract.md) 和 [验收记录](60-s2b-pcm-timeline-evidence-acceptance-2026-12-16.md)。
    - 已验收：保留原生录制成功回执中的 PCM 时间轴与 FFmpeg 最终进度，见 [录制时间轴回执合同](61-s2b-native-audio-timing-receipt-contract.md) 和 [验收记录](62-s2b-native-audio-timing-receipt-acceptance-2026-12-16.md)。
-   - 当前切片：独立记录已编码音轨、视频轨的时间基、起始时间戳和持续时间，区分容器时长及 PCM 样本时长，见 [编码轨道时间轴观测合同](63-s2b-encoded-stream-timing-contract.md)。仅收集诊断证据；真实设备、同步策略、增益和暂停仍未验收。
+   - 已验收：独立记录已编码音轨、视频轨的时间基、起始时间戳和持续时间，区分容器时长及 PCM 样本时长，见 [编码轨道时间轴观测合同](63-s2b-encoded-stream-timing-contract.md) 和 [验收记录](64-s2b-encoded-stream-timing-acceptance-2026-12-16.md)。
+   - 当前切片：记录原生录制工作线程各阶段的单调时间偏移、首次正视频进度和停止时进度快照，见 [录制阶段观测合同](65-s2b-native-recording-phase-timing-contract.md)。只收集观测，真实设备、同步策略、增益和暂停仍未验收。
 3. **S2c：输入失败与清理。** 核验音源不可用、启动失败和录制中断后的错误、重试、输出文件、FFmpeg 进程及临时资源清理。缺少设备或输入支持时，明确保留未验收项。
 
 回滚边界为独立音频切片；保留新增设置字段的兼容默认值，以及既有视频录制和输出行为。

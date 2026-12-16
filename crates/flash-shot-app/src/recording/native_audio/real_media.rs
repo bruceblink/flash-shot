@@ -205,6 +205,13 @@ fn s2b_real_native_audio_media_when_requested() {
     );
     assert!(evidence.final_progress.finished);
     assert!(evidence.final_progress.frame.is_some_and(|n| n > 0));
+    let phase = evidence.phase_timing;
+    assert!(phase_order_is_valid(phase));
+    // This fixture explicitly waits for at least 15 frames before requesting
+    // stop. Other callers may stop before observing any encoded frame.
+    assert!(phase.first_video_progress_observed <= phase.stop_observed);
+    assert!(evidence.progress_at_stop.frame.is_some_and(|n| n >= 15));
+    assert!(!evidence.progress_at_stop.finished);
     let (metadata, encoded_timing) =
         probe_audio_media_with_timing(caps.executable(), &output).unwrap();
     let video_seconds = encoded_timing.video.duration_seconds();
@@ -280,8 +287,29 @@ fn s2b_real_native_audio_media_when_requested() {
             "frame": evidence.final_progress.frame, "output_time_us": evidence.final_progress.output_time_us,
             "finished": evidence.final_progress.finished,
     });
+    let micros =
+        |value: Duration| u64::try_from(value.as_micros()).expect("fixture offset fits u64");
+    let phase_json = serde_json::json!({
+        "clock": "session_monotonic_elapsed",
+        "input_prepared_us": micros(phase.input_prepared),
+        "child_spawned_us": micros(phase.child_spawned),
+        "audio_started_us": micros(phase.audio_started),
+        "started_event_sent_us": micros(phase.started_event_sent),
+        "first_video_progress_observed_us": micros(phase.first_video_progress_observed),
+        "stop_observed_us": micros(phase.stop_observed),
+        "audio_stop_request_returned_us": micros(phase.audio_stop_request_returned),
+        "audio_join_confirmed_us": micros(phase.audio_join_confirmed),
+        "graceful_stop_started_us": phase.graceful_stop_started.map(micros),
+        "child_exit_confirmed_us": micros(phase.child_exit_confirmed),
+        "final_progress_observed_us": micros(phase.final_progress_observed),
+    });
+    let stop_progress_json = serde_json::json!({
+        "frame": evidence.progress_at_stop.frame,
+        "output_time_us": evidence.progress_at_stop.output_time_us,
+        "finished": evidence.progress_at_stop.finished,
+    });
     let report = serde_json::json!({
-        "schema_version": 3, "source": "synthetic_pcm_capture_worker_windows_named_pipe_lavfi",
+        "schema_version": 4, "source": "synthetic_pcm_capture_worker_windows_named_pipe_lavfi",
         "physical_capture_performed": false, "av_sync_verified": false, "gain_verified": false,
         "full_decode": true, "worker_joined": true, "staging_absent": true,
         "early_failure_rejected": true, "failure_resources_released": true,
@@ -296,6 +324,8 @@ fn s2b_real_native_audio_media_when_requested() {
         "decoded_rms": rms, "decoded_peak": peak, "media_bytes": fs::metadata(&output).unwrap().len(),
         "pcm_timeline": pcm_timeline_json,
         "ffmpeg_final_progress": progress_json,
+        "phase_timing": phase_json,
+        "ffmpeg_progress_at_stop": stop_progress_json,
     });
     fs::write(
         root.join("report.json"),
