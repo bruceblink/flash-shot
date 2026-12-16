@@ -437,6 +437,31 @@ pub enum RecordingCompletion {
     },
 }
 
+/// Monotonic worker-observation offsets from entry into the native session,
+/// after the audio pipeline has been created. These are not capture/PTS clocks.
+/// Equal offsets are valid; the observations do not imply a media timestamp.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeRecordingPhaseEvidence {
+    pub input_prepared: Duration,
+    pub child_spawned: Duration,
+    pub audio_started: Duration,
+    pub started_event_sent: Duration,
+    /// First positive video-frame progress snapshot read by the worker.
+    pub first_video_progress_observed: Duration,
+    /// Worker observed the stop flag, not the caller's request timestamp.
+    pub stop_observed: Duration,
+    /// The stop request returned, not a native device-stop acknowledgement.
+    pub audio_stop_request_returned: Duration,
+    /// Both capture and pipe worker joins confirmed.
+    pub audio_join_confirmed: Duration,
+    /// None if the child already exited successfully after audio join.
+    pub graceful_stop_started: Option<Duration>,
+    /// Direct child and owned output resources confirmed released.
+    pub child_exit_confirmed: Duration,
+    pub final_progress_observed: Duration,
+}
+
 /// Observations from the explicitly authorized native audio path only.
 /// Raw PCM and FFmpeg progress retain separate clock domains. These values
 /// do not establish synchronized media timestamps.
@@ -447,6 +472,10 @@ pub struct NativeAudioRecordingEvidence {
     pub pcm_frames: u64,
     pub pcm_bytes: u64,
     pub pcm_timeline: flash_shot_infra_windows::audio_session::timeline::PcmTimelineEvidence,
+    pub phase_timing: NativeRecordingPhaseEvidence,
+    /// Last reported FFmpeg global progress when the stop flag was observed.
+    /// It may be empty or stale; it is not a synchronized per-track timestamp.
+    pub progress_at_stop: RecordingProgress,
     pub final_progress: RecordingProgress,
 }
 

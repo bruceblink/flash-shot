@@ -173,8 +173,13 @@ fn report_progress(
     child: &impl ChildSide,
     last: &mut RecordingProgress,
     events: &async_channel::Sender<RecordingEvent>,
+    origin: Instant,
+    first_video_progress: &mut Option<Duration>,
 ) -> io::Result<()> {
     let progress = child.snapshot()?;
+    if first_video_progress.is_none() && progress.frame.is_some_and(|n| n > 0) {
+        *first_video_progress = Some(origin.elapsed());
+    }
     if progress != *last {
         *last = progress;
         let _ = events.try_send(RecordingEvent::Progress(progress));
@@ -193,11 +198,14 @@ fn run_session<C: ChildSide>(
     if commands.stop_requested() {
         return Err(cancelled());
     }
+    let origin = Instant::now();
     let input = audio.prepare()?;
+    let input_prepared = origin.elapsed();
     if commands.stop_requested() {
         return Err(cancelled());
     }
     *child_slot = Some(spawn(input)?);
+    let child_spawned = origin.elapsed();
     let child = child_slot.as_mut().expect("owned child");
     if child.exited()? {
         return Err(premature_exit());
@@ -208,6 +216,7 @@ fn run_session<C: ChildSide>(
     // FFmpeg can be probing its raw input, so never wait on progress before
     // starting native capture. Child-spawn and native Start must both succeed.
     audio.start()?;
+    let audio_started = origin.elapsed();
     if child.exited()? {
         return Err(premature_exit());
     }
@@ -218,20 +227,31 @@ fn run_session<C: ChildSide>(
         ));
     }
 
+    let started_event_sent = origin.elapsed();
+    let mut first_video_progress = None;
     let mut progress = RecordingProgress::default();
     loop {
         if child.exited()? {
             return Err(premature_exit());
         }
         audio.check_active()?;
-        report_progress(child, &mut progress, events)?;
+        report_progress(
+            child,
+            &mut progress,
+            events,
+            origin,
+            &mut first_video_progress,
+        )?;
         if commands.stop_requested() {
             break;
         }
         thread::sleep(POLL);
     }
+    let stop_observed = origin.elapsed();
+    let progress_at_stop = progress;
     audio.request_stop()?;
     let started = Instant::now();
+    let audio_stop_request_returned = started.duration_since(origin);
     let pcm = loop {
         if started.elapsed() >= drain_wait {
             return Err(io::Error::new(
@@ -248,7 +268,13 @@ fn run_session<C: ChildSide>(
         if child.exited()? {
             return Err(premature_exit());
         }
-        report_progress(child, &mut progress, events)?;
+        report_progress(
+            child,
+            &mut progress,
+            events,
+            origin,
+            &mut first_video_progress,
+        )?;
         let remaining = drain_wait.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             return Err(io::Error::new(
@@ -261,21 +287,51 @@ fn run_session<C: ChildSide>(
     if !audio.joins_confirmed() {
         return Err(io::Error::other("native audio worker joins unconfirmed"));
     }
-    if !child.exited()? {
+    let audio_join_confirmed = origin.elapsed();
+    let graceful_stop_started = if !child.exited()? {
+        let time = origin.elapsed();
         child.stop(GRACEFUL_STOP_TIMEOUT)?;
-    }
-    report_progress(child, &mut progress, events)?;
+        Some(time)
+    } else {
+        None
+    };
+    let child_exit_confirmed = origin.elapsed();
+    report_progress(
+        child,
+        &mut progress,
+        events,
+        origin,
+        &mut first_video_progress,
+    )?;
+    let final_progress_observed = origin.elapsed();
     if !progress.finished || progress.frame.is_none_or(|n| n == 0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "native audio recording missing final video progress",
         ));
     }
+    let first_video_progress_observed = first_video_progress.ok_or_else(|| {
+        io::Error::other("native audio recording missing positive frame observation")
+    })?;
     Ok(NativeAudioRecordingEvidence {
         pcm_packets: pcm.packets,
         pcm_frames: pcm.frames,
         pcm_bytes: pcm.bytes,
         pcm_timeline: pcm.timeline,
+        phase_timing: NativeRecordingPhaseEvidence {
+            input_prepared,
+            child_spawned,
+            audio_started,
+            started_event_sent,
+            first_video_progress_observed,
+            stop_observed,
+            audio_stop_request_returned,
+            audio_join_confirmed,
+            graceful_stop_started,
+            child_exit_confirmed,
+            final_progress_observed,
+        },
+        progress_at_stop,
         final_progress: progress,
     })
 }
@@ -462,6 +518,30 @@ fn record_native<A: AudioSide>(
     RecordingCompletion::Published { output }
 }
 
+// This checks the partial order of worker observations. First video progress
+// may become visible only during drain or finalization; do not require it
+// to precede stop for every successful session.
+#[cfg(test)]
+fn phase_order_is_valid(phase: NativeRecordingPhaseEvidence) -> bool {
+    let sequence = [
+        phase.input_prepared,
+        phase.child_spawned,
+        phase.audio_started,
+        phase.started_event_sent,
+        phase.stop_observed,
+        phase.audio_stop_request_returned,
+        phase.audio_join_confirmed,
+        phase.child_exit_confirmed,
+        phase.final_progress_observed,
+    ];
+    sequence.windows(2).all(|pair| pair[0] <= pair[1])
+        && phase.started_event_sent <= phase.first_video_progress_observed
+        && phase.first_video_progress_observed <= phase.final_progress_observed
+        && phase.graceful_stop_started.is_none_or(|time| {
+            phase.audio_join_confirmed <= time && time <= phase.child_exit_confirmed
+        })
+}
+
 #[cfg(all(test, feature = "dev-tools", windows))]
 #[path = "native_audio/real_media.rs"]
 mod real_media;
@@ -630,6 +710,7 @@ mod tests {
         aborted: bool,
         joined: bool,
         pending: usize,
+        early_video_progress: bool,
     }
     impl Audio {
         fn mark(&self, event: &'static str) {
@@ -717,6 +798,7 @@ mod tests {
         exit_at: usize,
         fail_stop: bool,
         missing_progress: bool,
+        early_video_progress: bool,
         stopped: bool,
     }
     impl ChildSide for ChildMock<'_> {
@@ -737,15 +819,23 @@ mod tests {
             Ok(())
         }
         fn snapshot(&self) -> io::Result<RecordingProgress> {
-            Ok(if self.stopped && !self.missing_progress {
-                RecordingProgress {
-                    frame: Some(1),
-                    finished: true,
-                    output_time_us: Some(1),
-                }
-            } else {
-                RecordingProgress::default()
-            })
+            Ok(
+                if (self.stopped || self.polls == self.exit_at) && !self.missing_progress {
+                    RecordingProgress {
+                        frame: Some(1),
+                        finished: true,
+                        output_time_us: Some(1),
+                    }
+                } else if self.early_video_progress && self.polls >= 3 {
+                    RecordingProgress {
+                        frame: Some(1),
+                        finished: false,
+                        output_time_us: Some(1),
+                    }
+                } else {
+                    RecordingProgress::default()
+                },
+            )
         }
     }
     impl Drop for ChildMock<'_> {
@@ -762,6 +852,7 @@ mod tests {
         deadline: Duration,
     ) -> io::Result<NativeAudioRecordingEvidence> {
         let trace = audio.trace.clone();
+        let early_video_progress = audio.early_video_progress;
         let commands = RecordingCommands::new();
         let (events, _rx) = async_channel::bounded(8);
         execute_session(
@@ -778,6 +869,7 @@ mod tests {
                     exit_at,
                     fail_stop: stop_fail,
                     missing_progress,
+                    early_video_progress,
                     stopped: false,
                 })
             },
@@ -843,6 +935,47 @@ mod tests {
                 "child-drop"
             ]
         );
+    }
+
+    #[test]
+    fn s2b_native_recording_phase_marks_first_progress_before_stop() {
+        let mut audio = Audio {
+            pending: 2,
+            early_video_progress: true,
+            ..Audio::default()
+        };
+        let evidence = run_mock(&mut audio, 0, false, false, false, WAIT).unwrap();
+        let phase = evidence.phase_timing;
+        assert!(phase_order_is_valid(phase));
+        assert!(phase.first_video_progress_observed <= phase.stop_observed);
+        assert!(phase.graceful_stop_started.is_some());
+        assert_eq!(
+            evidence.progress_at_stop,
+            RecordingProgress {
+                frame: Some(1),
+                output_time_us: Some(1),
+                finished: false,
+            }
+        );
+        assert!(evidence.final_progress.finished);
+    }
+
+    #[test]
+    fn s2b_native_recording_phase_allows_late_first_progress_and_natural_exit() {
+        for exit_at in [0, 4] {
+            let mut audio = Audio::default();
+            let evidence = run_mock(&mut audio, exit_at, false, false, false, WAIT).unwrap();
+            let phase = evidence.phase_timing;
+            assert!(phase_order_is_valid(phase));
+            assert!(phase.first_video_progress_observed >= phase.child_exit_confirmed);
+            assert_eq!(evidence.progress_at_stop, RecordingProgress::default());
+            assert_eq!(phase.graceful_stop_started.is_some(), exit_at == 0);
+            assert!(evidence.final_progress.finished);
+            assert_eq!(
+                audio.trace.lock().unwrap().contains(&"child-q"),
+                exit_at == 0
+            );
+        }
     }
 
     #[test]

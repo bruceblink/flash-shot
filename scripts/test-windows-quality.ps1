@@ -352,7 +352,7 @@ try {
             $report = Get-Content -Raw -LiteralPath (Join-Path $nativeMediaRoot 'report.json') | ConvertFrom-Json
             if ([regex]::Matches($log,'S2B_NATIVE_AUDIO_MEDIA_PASS synthetic=true full_decode=true worker_joined=true early_failure_rejected=true physical_capture=false').Count -ne 1 -or
                 $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
-                $report.schema_version -ne 3 -or $report.source -cne 'synthetic_pcm_capture_worker_windows_named_pipe_lavfi' -or
+                $report.schema_version -ne 4 -or $report.source -cne 'synthetic_pcm_capture_worker_windows_named_pipe_lavfi' -or
                 $report.physical_capture_performed -ne $false -or $report.av_sync_verified -ne $false -or $report.gain_verified -ne $false -or
                 $report.full_decode -ne $true -or $report.worker_joined -ne $true -or $report.staging_absent -ne $true -or
                 $report.early_failure_rejected -ne $true -or $report.failure_resources_released -ne $true -or
@@ -378,6 +378,32 @@ try {
                 $progress.finished -ne $true -or $progress.frame -le 0 -or
                 ($null -ne $progress.output_time_us -and $progress.output_time_us -lt 0)) {
               throw 'Native audio recording timing receipt is invalid.'
+            }
+            $phase = $report.phase_timing
+            $stopProgress = $report.ffmpeg_progress_at_stop
+            if ($null -eq $phase -or $phase.clock -cne 'session_monotonic_elapsed' -or
+                $null -eq $stopProgress -or $stopProgress.frame -lt 15 -or $stopProgress.finished -ne $false -or
+                ($null -ne $stopProgress.output_time_us -and $stopProgress.output_time_us -lt 0)) {
+              throw 'Native audio recording phase observation is invalid.'
+            }
+            $phaseOrder = @('input_prepared_us', 'child_spawned_us', 'audio_started_us', 'started_event_sent_us',
+                'stop_observed_us', 'audio_stop_request_returned_us', 'audio_join_confirmed_us',
+                'child_exit_confirmed_us', 'final_progress_observed_us')
+            $previous = 0
+            foreach ($name in $phaseOrder) {
+              $offset = $phase.$name
+              if ($null -eq $offset -or $offset -lt $previous) {
+                throw "Native audio recording phase order is invalid: $name"
+              }
+              $previous = $offset
+            }
+            if ($null -eq $phase.first_video_progress_observed_us -or
+                $phase.first_video_progress_observed_us -lt $phase.started_event_sent_us -or
+                $phase.first_video_progress_observed_us -gt $phase.stop_observed_us -or
+                ($null -ne $phase.graceful_stop_started_us -and
+                 ($phase.graceful_stop_started_us -lt $phase.audio_join_confirmed_us -or
+                  $phase.graceful_stop_started_us -gt $phase.child_exit_confirmed_us))) {
+              throw 'Native audio first video/child exit observation is invalid.'
             }
             $encoded = $report.encoded_stream_timing
             $diagnostics = $report.timeline_diagnostics
