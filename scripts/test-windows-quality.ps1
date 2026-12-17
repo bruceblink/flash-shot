@@ -310,6 +310,9 @@ try {
     if ($env:FLASH_SHOT_S2C_START_FAILURE_REQUIRED -eq 'true' -and $env:FLASH_SHOT_S2C_UNAVAILABLE_ENDPOINT_REQUIRED -ne 'true') {
       throw 'Native Start failure gate requires the unavailable endpoint gate.'
     }
+    if ($env:FLASH_SHOT_S2C_FFMPEG_SPAWN_FAILURE_REQUIRED -eq 'true' -and $env:FLASH_SHOT_S2C_UNAVAILABLE_ENDPOINT_REQUIRED -ne 'true') {
+      throw 'FFmpeg spawn failure gate requires the unavailable endpoint gate.'
+    }
     if ($env:FLASH_SHOT_B5_PROBE_REQUIRED -eq 'true') {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Real FFmpeg support gate requires a disposable hosted Windows runner.'
@@ -671,6 +674,51 @@ try {
               Set-Content -LiteralPath (Join-Path $startFailureRoot 'gate.txt')
           } finally {
             $env:FLASH_SHOT_S2C_START_FAILURE_ROOT = $previousStartFailureRoot
+          }
+        }
+        if ($env:FLASH_SHOT_S2C_FFMPEG_SPAWN_FAILURE_REQUIRED -eq 'true') {
+          $previousSpawnFailureRoot = $env:FLASH_SHOT_S2C_FFMPEG_SPAWN_FAILURE_ROOT
+          $spawnFailureRoot = Join-Path $evidence 's2c-ffmpeg-spawn-failure-retry'
+          try {
+            $env:FLASH_SHOT_S2C_FFMPEG_SPAWN_FAILURE_ROOT = $spawnFailureRoot
+            Invoke-CheckedCargo -Name 's2c-ffmpeg-spawn-failure-retry' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','recording::native_audio::real_media::spawn_failure::s2c_real_native_ffmpeg_spawn_failure_and_retry_when_requested','--','--exact','--nocapture')
+            $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 's2c-ffmpeg-spawn-failure-retry.log')
+            $report = Get-Content -Raw -LiteralPath (Join-Path $spawnFailureRoot 'report.json') | ConvertFrom-Json
+            if ([regex]::Matches($log,'S2C_NATIVE_FFMPEG_SPAWN_FAILURE_RETRY_PASS synthetic=true pipe_prepared=true child_created=false cleanup=true retry=true physical_capture=false').Count -ne 1 -or
+                $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
+                $report.schema_version -ne 1 -or $report.source -cne 'synthetic_pcm_ffmpeg_spawn_failure_after_pipe_prepare' -or
+                $report.physical_capture_performed -ne $false -or
+                $report.pipe_prepared_before_spawn_attempt -ne $true -or $report.child_created -ne $false -or
+                [string]::IsNullOrWhiteSpace($report.failure_message) -or
+                $null -eq $report.failure_elapsed_ms -or $report.failure_elapsed_ms -lt 0 -or $report.failure_elapsed_ms -gt 25000 -or
+                $report.retry_media_bytes -le 0 -or
+                $report.retry_audio_duration_seconds -le 0 -or $report.retry_video_duration_seconds -le 0) {
+              throw 'FFmpeg spawn failure receipt is invalid.'
+            }
+            foreach ($name in @('failure_staging_removed','failure_resources_released','failure_worker_joined',
+                'failure_destination_preserved','failure_only_failed_event','failure_native_evidence_absent',
+                'retry_same_destination','retry_worker_joined','retry_finished_event_confirmed','retry_full_decode',
+                'staging_absent','unrelated_file_unchanged')) {
+              if ($report.$name -ne $true) { throw "Missing FFmpeg spawn failure guarantee: $name" }
+            }
+            $media = Join-Path $spawnFailureRoot 'retry.mp4'
+            $sentinel = Join-Path $spawnFailureRoot 'unrelated.txt'
+            $actualNames = @(Get-ChildItem -LiteralPath $spawnFailureRoot -Force | ForEach-Object { $_.Name } | Sort-Object)
+            if ((Get-Item -LiteralPath $media).Length -ne $report.retry_media_bytes -or
+                (Get-Content -Raw -LiteralPath $sentinel) -cne 'preserve unrelated file' -or
+                ($actualNames -join '|') -cne 'report.json|retry.mp4|unrelated.txt') {
+              throw 'FFmpeg spawn failure retry artifacts are invalid.'
+            }
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $ffmpeg).Hash.ToLowerInvariant() -cne $toolHash -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $ffprobe).Hash.ToLowerInvariant() -cne $probeHash) {
+              throw 'The FFmpeg/FFprobe binary identity changed during spawn failure tests.'
+            }
+            [ordered]@{ffmpeg_sha256=$toolHash; ffprobe_sha256=$probeHash; media_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $media).Hash.ToLowerInvariant()} |
+              ConvertTo-Json | Set-Content -LiteralPath (Join-Path $spawnFailureRoot 'hashes.json')
+            'PASS: actual pipe preparation, FFmpeg process creation failure cleanup and same-destination synthetic retry; physical audio not verified' |
+              Set-Content -LiteralPath (Join-Path $spawnFailureRoot 'gate.txt')
+          } finally {
+            $env:FLASH_SHOT_S2C_FFMPEG_SPAWN_FAILURE_ROOT = $previousSpawnFailureRoot
           }
         }
         if ($env:FLASH_SHOT_S2B_PIPE_REQUIRED -eq 'true') {
