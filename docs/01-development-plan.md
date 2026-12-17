@@ -177,7 +177,8 @@ Q1b 已关闭：固定 Rust 1.100.1 与 Windows x64 MSVC、锁定依赖；CI 与
    - 已验收：实际 FFmpeg 录制已出现正视频进度后注入合成 PCM 读取错误，验证失败不发布、Worker/进程回收、staging 删除及同一目标路径成功重试。见 [读取失败与重试合同](75-s2c-native-audio-read-failure-retry-contract.md)、[PR #51 验收记录](76-s2c-native-audio-read-failure-retry-acceptance-2026-12-17.md)。
    - 已验收：真实 Core Audio 不可用端点启动失败，两种目标状态均正确返回失败，现有文件不变，换用正常合成源重试成功。见 [不可用端点合同](77-s2c-unavailable-endpoint-startup-retry-contract.md) 与 [PR #52 验收记录](78-s2c-unavailable-endpoint-startup-retry-acceptance-2026-12-17.md)。
    - 已验收：在实际命名管道准备、FFmpeg 创建后注入合成 PCM Start 错误，验证失败回收及同路径重试。见 [原生音频 Start 失败与重试合同](79-s2c-native-audio-start-failure-retry-contract.md)、[PR #53 验收记录](80-s2c-native-audio-start-failure-retry-acceptance-2026-12-17.md)。测试使用实际 hosted Windows 和 FFmpeg，但不证明物理 WASAPI Start 失败。
-   - 已验收：在已有目标文件时注入相同的合成 PCM Start 错误，确认旧文件字节保持不变、staging 和子进程清理完成，并验证健康合成源重试路径。见 [原生音频 Start 失败与已有目标保护验收记录](81-s2c-native-audio-start-failure-existing-destination-acceptance-2026-12-17.md) 与 PR #55。物理音频设备、设备拔出、真实音画同步、增益、暂停恢复和默认 UI 录制路径继续保持未验收。\n   - 下一切片：在命名管道准备后注入受跟踪 FFmpeg 创建失败，验证错误保留、Worker/命名管道/staging 清理、已有目标保护和健康源重试。
+   - 已验收：在已有目标文件时注入相同的合成 PCM Start 错误，确认旧文件字节保持不变、staging 和子进程清理完成，并验证健康合成源重试路径。见 [原生音频 Start 失败与已有目标保护验收记录](81-s2c-native-audio-start-failure-existing-destination-acceptance-2026-12-17.md) 与 PR #55。物理音频设备、设备拔出、真实音画同步、增益、暂停恢复和默认 UI 录制路径继续保持未验收。
+   - 下一切片：在命名管道准备后注入受跟踪 FFmpeg 创建失败，验证错误保留、Worker/命名管道/staging 清理、已有目标保护和健康源重试。
 
 回滚边界为独立音频切片；保留新增设置字段的兼容默认值，以及既有视频录制和输出行为。
 
