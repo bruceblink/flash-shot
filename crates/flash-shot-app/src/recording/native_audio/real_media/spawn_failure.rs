@@ -87,7 +87,9 @@ fn s2c_real_native_ffmpeg_spawn_failure_and_retry_when_requested() {
         resources_released: existing_resources_released,
     } = existing_receipt
     else {
-        panic!("missing FFmpeg executable was published over an existing destination: {existing_receipt:?}");
+        panic!(
+            "missing FFmpeg executable was published over an existing destination: {existing_receipt:?}"
+        );
     };
     assert!(!existing_message.is_empty());
     assert!(existing_staging_removed && existing_resources_released);
