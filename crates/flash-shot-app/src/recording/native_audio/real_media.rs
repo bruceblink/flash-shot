@@ -5,11 +5,13 @@ use flash_shot_infra_windows::audio_session::audio_pipeline::AudioPipeline;
 use std::fs;
 
 const EVIDENCE_ENV: &str = "FLASH_SHOT_S2B_NATIVE_MEDIA_ROOT";
+const FAILURE_EVIDENCE_ENV: &str = "FLASH_SHOT_S2C_NATIVE_FAILURE_ROOT";
 
 /// Keep the bounded FFmpeg stderr in the synthetic test log on failure.
 /// The final FFmpeg line often discards the option/input-specific cause.
 pub(super) fn log_fixture_diagnostics(process: &RecordingProcess) {
-    if std::env::var_os(EVIDENCE_ENV).is_some() {
+    if std::env::var_os(EVIDENCE_ENV).is_some() || std::env::var_os(FAILURE_EVIDENCE_ENV).is_some()
+    {
         eprintln!(
             "S2B_NATIVE_MEDIA_FFMPEG_DIAGNOSTICS:\n{}",
             String::from_utf8_lossy(&process.diagnostics)
@@ -66,7 +68,7 @@ fn fixture_command(
     Ok(command)
 }
 
-fn wait_for_video(control: &mut RecordingControl) -> io::Result<()> {
+fn wait_for_video(control: &mut RecordingControl) -> io::Result<RecordingProgress> {
     let events = control.events();
     let deadline = Instant::now() + Duration::from_secs(16);
     let mut started = false;
@@ -74,7 +76,7 @@ fn wait_for_video(control: &mut RecordingControl) -> io::Result<()> {
         match events.try_recv() {
             Ok(RecordingEvent::Started) => started = true,
             Ok(RecordingEvent::Progress(p)) if started && p.frame.is_some_and(|n| n >= 15) => {
-                break Ok(());
+                break Ok(p);
             }
             Ok(RecordingEvent::Failed { message }) => break Err(io::Error::other(message)),
             Ok(RecordingEvent::Finished { .. }) => {
@@ -345,5 +347,170 @@ fn s2b_real_native_audio_media_when_requested() {
     .unwrap();
     println!(
         "S2B_NATIVE_AUDIO_MEDIA_PASS synthetic=true full_decode=true worker_joined=true early_failure_rejected=true physical_capture=false"
+    );
+}
+
+/// Use the production capture worker and FFmpeg, observe positive video
+/// progress, then inject a read failure rather than request normal Stop.
+#[test]
+fn s2c_real_native_audio_failure_and_retry_when_requested() {
+    let Some(root) = std::env::var_os(FAILURE_EVIDENCE_ENV).map(PathBuf::from) else {
+        return;
+    };
+    fs::create_dir(&root).unwrap();
+    let caps = discover().unwrap();
+    let output = root.join("retry.mp4");
+    let sentinel = root.join("unrelated.txt");
+    fs::write(&sentinel, b"preserve unrelated file").unwrap();
+
+    let trigger = Arc::new(AtomicBool::new(false));
+    let worker_trigger = Arc::clone(&trigger);
+    let mut failed = launch_native_worker(
+        caps.clone(),
+        fixture_request(output.clone()),
+        move || AudioPipeline::spawn_synthetic_media_fixture_with_read_failure(worker_trigger),
+        |caps, request, input| fixture_command(caps, request, input, false),
+    )
+    .unwrap();
+    let before = wait_for_video(&mut failed).unwrap();
+    assert!(!before.finished && before.frame.is_some_and(|n| n >= 15));
+    assert!(failed.native_audio_evidence().unwrap().is_none());
+    assert!(!output.exists());
+    // No stop request: the injected source failure must itself terminate the session.
+    let fault_started = Instant::now();
+    trigger.store(true, Ordering::Release);
+    let completion = failed.wait_for_completion(Duration::from_secs(25)).unwrap();
+    let failure_elapsed = fault_started.elapsed();
+    let RecordingCompletion::Abandoned {
+        message,
+        staging,
+        staging_removed,
+        resources_released,
+    } = completion
+    else {
+        panic!("failed capture was published: {completion:?}");
+    };
+    assert!(
+        message.contains("synthetic injected PCM read failure"),
+        "{message}"
+    );
+    assert!(staging_removed && resources_released);
+    assert!(!staging.exists() && !output.exists());
+    assert!(failed.worker.lock().unwrap().is_none());
+    assert!(failed.native_audio_evidence().unwrap().is_none());
+    let events = failed.events();
+    let failed_events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert_eq!(
+        failed_events
+            .iter()
+            .filter(|event| matches!(event, RecordingEvent::Failed { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        failed_events
+            .iter()
+            .filter(|event| matches!(event, RecordingEvent::Failed { message: m } if m == &message))
+            .count(),
+        1
+    );
+    assert!(
+        !failed_events
+            .iter()
+            .any(|event| matches!(event, RecordingEvent::Finished { .. }))
+    );
+    assert_eq!(fs::read(&sentinel).unwrap(), b"preserve unrelated file");
+
+    // A fresh worker must be able to claim the exact same destination after
+    // confirmed cleanup. It uses the original healthy synthetic source.
+    let mut retry = launch_native_worker(
+        caps.clone(),
+        fixture_request(output.clone()),
+        AudioPipeline::spawn_synthetic_media_fixture,
+        |caps, request, input| fixture_command(caps, request, input, false),
+    )
+    .unwrap();
+    let retry_before = wait_for_video(&mut retry).unwrap();
+    assert!(!retry_before.finished && retry_before.frame.is_some_and(|n| n >= 15));
+    assert_eq!(
+        retry.stop_and_wait(Duration::from_secs(25)).unwrap(),
+        RecordingCompletion::Published {
+            output: output.clone()
+        }
+    );
+    assert!(retry.worker.lock().unwrap().is_none());
+    let evidence = retry.native_audio_evidence().unwrap().unwrap();
+    assert!(phase_order_is_valid(evidence.phase_timing));
+    assert!(evidence.final_progress.finished);
+    assert!((1..=1200).contains(&evidence.pcm_packets));
+    assert_eq!(evidence.pcm_frames, evidence.pcm_packets * 480);
+    assert_eq!(evidence.pcm_bytes, evidence.pcm_frames * 2);
+    let events = retry.events();
+    let retry_events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert_eq!(
+        retry_events
+            .iter()
+            .filter(|event| matches!(event, RecordingEvent::Finished { output: p } if p == &output))
+            .count(),
+        1
+    );
+    assert!(
+        !retry_events
+            .iter()
+            .any(|event| matches!(event, RecordingEvent::Failed { .. }))
+    );
+    let (metadata, timing) = probe_audio_media_with_timing(caps.executable(), &output).unwrap();
+    assert_eq!((metadata.video.width, metadata.video.height), (160, 120));
+    assert_eq!(metadata.video.codec_name, "h264");
+    assert_eq!((metadata.sample_rate, metadata.channels), (48000, 1));
+    let pcm_seconds = evidence.pcm_frames as f64 / 48000.0;
+    let audio_seconds = timing.audio.duration_seconds();
+    let video_seconds = timing.video.duration_seconds();
+    let aac_frame_seconds = 1024.0 / 48000.0;
+    assert!((pcm_seconds - audio_seconds).abs() <= aac_frame_seconds + 1e-9);
+    assert!((video_seconds - audio_seconds).abs() <= 1.0 / 15.0 + aac_frame_seconds + 1e-9);
+    decode_audio_video(caps.executable(), &output).unwrap();
+    assert_eq!(fs::read(&sentinel).unwrap(), b"preserve unrelated file");
+    assert!(root.read_dir().unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".part-")
+    }));
+    let report = serde_json::json!({
+        "schema_version": 1,
+        "source": "synthetic_pcm_read_failure_windows_native_recording_worker",
+        "physical_capture_performed": false,
+        "failure_video_frame": before.frame,
+        "failure_message": message,
+        "failure_elapsed_ms": u64::try_from(failure_elapsed.as_millis()).unwrap(),
+        "failure_staging_removed": true,
+        "failure_resources_released": true,
+        "failure_worker_joined": true,
+        "failure_output_absent": true,
+        "failure_event_confirmed": true,
+        "failure_native_evidence_absent": true,
+        "retry_same_destination": true,
+        "retry_worker_joined": true,
+        "retry_finished_event_confirmed": true,
+        "retry_full_decode": true,
+        "retry_pcm_packets": evidence.pcm_packets,
+        "retry_pcm_frames": evidence.pcm_frames,
+        "retry_pcm_bytes": evidence.pcm_bytes,
+        "retry_audio_duration_seconds": audio_seconds,
+        "retry_video_duration_seconds": video_seconds,
+        "retry_encoded_stream_timing": timing,
+        "retry_media_bytes": fs::metadata(&output).unwrap().len(),
+        "staging_absent": true,
+        "unrelated_file_unchanged": true,
+    });
+    fs::write(
+        root.join("report.json"),
+        serde_json::to_vec_pretty(&report).unwrap(),
+    )
+    .unwrap();
+    println!(
+        "S2C_NATIVE_AUDIO_FAILURE_RETRY_PASS synthetic=true failed_after_video=true cleanup=true retry=true physical_capture=false"
     );
 }
