@@ -307,6 +307,9 @@ try {
     if ($env:FLASH_SHOT_S2C_UNAVAILABLE_ENDPOINT_REQUIRED -eq 'true' -and $env:FLASH_SHOT_S2C_NATIVE_FAILURE_REQUIRED -ne 'true') {
       throw 'Unavailable endpoint gate requires the active audio failure/retry gate.'
     }
+    if ($env:FLASH_SHOT_S2C_START_FAILURE_REQUIRED -eq 'true' -and $env:FLASH_SHOT_S2C_UNAVAILABLE_ENDPOINT_REQUIRED -ne 'true') {
+      throw 'Native Start failure gate requires the unavailable endpoint gate.'
+    }
     if ($env:FLASH_SHOT_B5_PROBE_REQUIRED -eq 'true') {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Real FFmpeg support gate requires a disposable hosted Windows runner.'
@@ -601,6 +604,68 @@ try {
               Set-Content -LiteralPath (Join-Path $unavailableRoot 'gate.txt')
           } finally {
             $env:FLASH_SHOT_S2C_UNAVAILABLE_ENDPOINT_ROOT = $previousUnavailableRoot
+          }
+        }
+        if ($env:FLASH_SHOT_S2C_START_FAILURE_REQUIRED -eq 'true') {
+          $previousStartFailureRoot = $env:FLASH_SHOT_S2C_START_FAILURE_ROOT
+          $startFailureRoot = Join-Path $evidence 's2c-native-start-failure-retry'
+          try {
+            $env:FLASH_SHOT_S2C_START_FAILURE_ROOT = $startFailureRoot
+            Invoke-CheckedCargo -Name 's2c-native-start-failure-retry' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','recording::native_audio::real_media::start_failure::s2c_real_native_start_failure_and_retry_when_requested','--','--exact','--nocapture')
+            $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 's2c-native-start-failure-retry.log')
+            $report = Get-Content -Raw -LiteralPath (Join-Path $startFailureRoot 'report.json') | ConvertFrom-Json
+            if ([regex]::Matches($log,'S2C_NATIVE_START_FAILURE_RETRY_PASS synthetic=true failed_after_spawn=true cleanup=true retry=true physical_capture=false').Count -ne 1 -or
+                $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
+                $report.schema_version -ne 1 -or $report.source -cne 'synthetic_pcm_start_failure_after_actual_tracked_ffmpeg_spawn' -or
+                $report.physical_capture_performed -ne $false -or
+                $report.failure_message -cnotmatch 'synthetic injected PCM start failure' -or
+                $null -eq $report.failure_elapsed_ms -or $report.failure_elapsed_ms -lt 0 -or $report.failure_elapsed_ms -gt 25000 -or
+                $report.retry_pcm_packets -lt 1 -or $report.retry_pcm_packets -gt 1200 -or
+                $report.retry_pcm_frames -ne (480 * $report.retry_pcm_packets) -or $report.retry_pcm_bytes -ne (2 * $report.retry_pcm_frames)) {
+              throw 'Actual native Start failure/retry receipt is invalid.'
+            }
+            foreach ($name in @('failure_staging_removed','failure_resources_released','failure_worker_joined',
+                'failure_output_absent','failure_only_failed_event','failure_native_evidence_absent',
+                'retry_same_destination','retry_worker_joined','retry_finished_event_confirmed','retry_full_decode',
+                'staging_absent','unrelated_file_unchanged')) {
+              if ($report.$name -ne $true) { throw "Missing native Start failure/retry guarantee: $name" }
+            }
+            $encoded = $report.retry_encoded_stream_timing
+            foreach ($track in @($encoded.video, $encoded.audio)) {
+              if ($null -eq $track -or $null -eq $track.start_pts -or $null -eq $track.end_pts -or
+                  $track.time_base_numerator -le 0 -or $track.time_base_denominator -le 0 -or $track.duration_ts -le 0 -or
+                  [decimal]$track.end_pts -ne ([decimal]$track.start_pts + [decimal]$track.duration_ts)) {
+                throw 'Retry encoded stream timing is invalid.'
+              }
+            }
+            $videoSeconds = $encoded.video.duration_ts * ([double]$encoded.video.time_base_numerator / $encoded.video.time_base_denominator)
+            $audioSeconds = $encoded.audio.duration_ts * ([double]$encoded.audio.time_base_numerator / $encoded.audio.time_base_denominator)
+            $aacFrameSeconds = 1024.0 / 48000.0
+            if ([math]::Abs($report.retry_pcm_frames / 48000.0 - $audioSeconds) -gt ($aacFrameSeconds + 0.000000001) -or
+                [math]::Abs($videoSeconds - $audioSeconds) -gt ((1.0 / 15.0) + $aacFrameSeconds + 0.000000001) -or
+                $null -eq $report.retry_audio_duration_seconds -or $null -eq $report.retry_video_duration_seconds -or
+                [math]::Abs($report.retry_audio_duration_seconds - $audioSeconds) -gt 0.000001 -or
+                [math]::Abs($report.retry_video_duration_seconds - $videoSeconds) -gt 0.000001) {
+              throw 'Retry PCM or encoded track durations differ.'
+            }
+            $media = Join-Path $startFailureRoot 'retry.mp4'
+            $sentinel = Join-Path $startFailureRoot 'unrelated.txt'
+            $actualNames = @(Get-ChildItem -LiteralPath $startFailureRoot -Force | ForEach-Object { $_.Name } | Sort-Object)
+            if ($report.retry_media_bytes -le 0 -or (Get-Item -LiteralPath $media).Length -ne $report.retry_media_bytes -or
+                (Get-Content -Raw -LiteralPath $sentinel) -cne 'preserve unrelated file' -or
+                ($actualNames -join '|') -cne 'report.json|retry.mp4|unrelated.txt') {
+              throw 'Native Start failure/retry artifacts are invalid.'
+            }
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $ffmpeg).Hash.ToLowerInvariant() -cne $toolHash -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $ffprobe).Hash.ToLowerInvariant() -cne $probeHash) {
+              throw 'The FFmpeg/FFprobe binary identity changed between native tests.'
+            }
+            [ordered]@{ffmpeg_sha256=$toolHash; ffprobe_sha256=$probeHash; media_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $media).Hash.ToLowerInvariant()} |
+              ConvertTo-Json | Set-Content -LiteralPath (Join-Path $startFailureRoot 'hashes.json')
+            'PASS: synthetic PCM Start failure after actual tracked child spawn, worker/process cleanup and same-destination retry; physical audio not verified' |
+              Set-Content -LiteralPath (Join-Path $startFailureRoot 'gate.txt')
+          } finally {
+            $env:FLASH_SHOT_S2C_START_FAILURE_ROOT = $previousStartFailureRoot
           }
         }
         if ($env:FLASH_SHOT_S2B_PIPE_REQUIRED -eq 'true') {
