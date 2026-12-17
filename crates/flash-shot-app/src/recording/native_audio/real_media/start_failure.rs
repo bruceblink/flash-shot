@@ -76,7 +76,9 @@ fn s2c_real_native_start_failure_and_retry_when_requested() {
         resources_released: existing_resources_released,
     } = existing_receipt
     else {
-        panic!("failed source Start was published over an existing destination: {existing_receipt:?}");
+        panic!(
+            "failed source Start was published over an existing destination: {existing_receipt:?}"
+        );
     };
     assert!(
         existing_message.contains("synthetic injected PCM start failure"),
