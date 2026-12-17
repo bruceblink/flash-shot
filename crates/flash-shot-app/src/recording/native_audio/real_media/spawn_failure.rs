@@ -140,7 +140,6 @@ fn s2c_real_native_ffmpeg_spawn_failure_and_retry_when_requested() {
         names,
         [
             OsString::from("existing.mp4"),
-            OsString::from("report.json"),
             OsString::from("retry.mp4"),
             OsString::from("unrelated.txt"),
         ]
