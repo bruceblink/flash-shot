@@ -4,10 +4,10 @@ use crate::dev_tools::{decode_audio_video, probe_audio_media_with_timing};
 use flash_shot_infra_windows::audio_session::audio_pipeline::AudioPipeline;
 use std::fs;
 
-#[path = "real_media/start_failure.rs"]
-mod start_failure;
 #[path = "real_media/spawn_failure.rs"]
 mod spawn_failure;
+#[path = "real_media/start_failure.rs"]
+mod start_failure;
 #[path = "real_media/unavailable_endpoint.rs"]
 mod unavailable_endpoint;
 
