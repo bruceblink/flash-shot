@@ -132,21 +132,12 @@ impl AudioSide for flash_shot_infra_windows::audio_session::audio_pipeline::Audi
 trait ChildSide {
     /// Poll exit while draining progress and diagnostics. A failed exit is Err.
     fn exited(&mut self) -> io::Result<bool>;
-    fn stop(&mut self, timeout: Duration) -> io::Result<()>;
     fn snapshot(&self) -> io::Result<RecordingProgress>;
 }
 
 impl ChildSide for RecordingProcess {
     fn exited(&mut self) -> io::Result<bool> {
         let result = self.try_wait_for_exit().map(|s| s.is_some());
-        #[cfg(all(test, feature = "dev-tools", windows))]
-        if result.is_err() {
-            real_media::log_fixture_diagnostics(self);
-        }
-        result
-    }
-    fn stop(&mut self, timeout: Duration) -> io::Result<()> {
-        let result = self.stop_gracefully(timeout).map(|_| ());
         #[cfg(all(test, feature = "dev-tools", windows))]
         if result.is_err() {
             real_media::log_fixture_diagnostics(self);
@@ -252,6 +243,7 @@ fn run_session<C: ChildSide>(
     audio.request_stop()?;
     let started = Instant::now();
     let audio_stop_request_returned = started.duration_since(origin);
+    let mut child_exit_confirmed = None;
     let pcm = loop {
         if started.elapsed() >= drain_wait {
             return Err(io::Error::new(
@@ -265,8 +257,10 @@ fn run_session<C: ChildSide>(
         }
         // Do not write q or suspend the child while it is consuming PCM.
         // Continue draining both child output pipes during the shared deadline.
-        if child.exited()? {
-            return Err(premature_exit());
+        // A successful EOF exit can race the observation of the writer join.
+        // Reap once, but still require the complete, successful audio receipt.
+        if child_exit_confirmed.is_none() && child.exited()? {
+            child_exit_confirmed = Some(origin.elapsed());
         }
         report_progress(
             child,
@@ -288,14 +282,35 @@ fn run_session<C: ChildSide>(
         return Err(io::Error::other("native audio worker joins unconfirmed"));
     }
     let audio_join_confirmed = origin.elapsed();
-    let graceful_stop_started = if !child.exited()? {
-        let time = origin.elapsed();
-        child.stop(GRACEFUL_STOP_TIMEOUT)?;
-        Some(time)
-    } else {
-        None
+    // Once the writer has closed, allow a bounded natural exit. Never send
+    // q: that would stop demuxing before all accepted PCM reached the encoder.
+    let exit_wait_started = Instant::now();
+    let child_exit_confirmed = loop {
+        if let Some(time) = child_exit_confirmed {
+            break time;
+        }
+        if exit_wait_started.elapsed() >= drain_wait {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "native FFmpeg EOF exit deadline expired",
+            ));
+        }
+        if child.exited()? {
+            break origin.elapsed();
+        }
+        report_progress(
+            child,
+            &mut progress,
+            events,
+            origin,
+            &mut first_video_progress,
+        )?;
+        thread::sleep(
+            drain_wait
+                .saturating_sub(exit_wait_started.elapsed())
+                .min(POLL),
+        );
     };
-    let child_exit_confirmed = origin.elapsed();
     report_progress(
         child,
         &mut progress,
@@ -327,7 +342,7 @@ fn run_session<C: ChildSide>(
             stop_observed,
             audio_stop_request_returned,
             audio_join_confirmed,
-            graceful_stop_started,
+            graceful_stop_started: None,
             child_exit_confirmed,
             final_progress_observed,
         },
@@ -531,15 +546,14 @@ fn phase_order_is_valid(phase: NativeRecordingPhaseEvidence) -> bool {
         phase.stop_observed,
         phase.audio_stop_request_returned,
         phase.audio_join_confirmed,
-        phase.child_exit_confirmed,
         phase.final_progress_observed,
     ];
     sequence.windows(2).all(|pair| pair[0] <= pair[1])
         && phase.started_event_sent <= phase.first_video_progress_observed
         && phase.first_video_progress_observed <= phase.final_progress_observed
-        && phase.graceful_stop_started.is_none_or(|time| {
-            phase.audio_join_confirmed <= time && time <= phase.child_exit_confirmed
-        })
+        && phase.audio_stop_request_returned <= phase.child_exit_confirmed
+        && phase.child_exit_confirmed <= phase.final_progress_observed
+        && phase.graceful_stop_started.is_none()
 }
 
 #[cfg(all(test, feature = "dev-tools", windows))]
@@ -649,6 +663,9 @@ mod tests {
                         .windows(2)
                         .any(|a| a == ["-c:a", "aac"].map(OsString::from))
                 );
+                assert!(command.arguments.windows(4).any(|a| {
+                    a == ["-tune", "zerolatency", "-shortest", "-nostdin"].map(OsString::from)
+                }));
                 assert!(
                     !command
                         .arguments
@@ -657,6 +674,12 @@ mod tests {
                 );
             }
         }
+        let mut silent = request();
+        silent.audio = None;
+        let legacy = build_recording_command(&caps, &silent).unwrap();
+        assert!(!legacy.arguments.iter().any(|a| {
+            a == "-tune" || a == "zerolatency" || a == "-shortest" || a == "-nostdin"
+        }));
         let mut unsupported = caps;
         unsupported.input_formats.retain(|v| v != "s16le");
         assert_eq!(
@@ -711,6 +734,7 @@ mod tests {
         joined: bool,
         pending: usize,
         early_video_progress: bool,
+        join_marker: Option<PathBuf>,
     }
     impl Audio {
         fn mark(&self, event: &'static str) {
@@ -753,6 +777,9 @@ mod tests {
             }
             self.joined = true;
             self.mark("join");
+            if let Some(marker) = &self.join_marker {
+                std::fs::write(marker, b"joined").unwrap();
+            }
             Poll::Ready(if self.aborted || self.drain_fail {
                 Err(io::Error::other("audio failed"))
             } else {
@@ -796,10 +823,9 @@ mod tests {
         commands: &'a RecordingCommands,
         polls: usize,
         exit_at: usize,
-        fail_stop: bool,
+        fail_exit: bool,
         missing_progress: bool,
         early_video_progress: bool,
-        stopped: bool,
     }
     impl ChildSide for ChildMock<'_> {
         fn exited(&mut self) -> io::Result<bool> {
@@ -808,34 +834,27 @@ mod tests {
             if self.polls == 3 {
                 self.commands.request_stop().unwrap();
             }
+            if self.fail_exit && self.polls >= 4 {
+                return Err(io::Error::other("child exit failed"));
+            }
             Ok(self.polls == self.exit_at)
         }
-        fn stop(&mut self, _: Duration) -> io::Result<()> {
-            self.trace.lock().unwrap().push("child-q");
-            if self.fail_stop {
-                return Err(io::Error::other("child stop failed"));
-            }
-            self.stopped = true;
-            Ok(())
-        }
         fn snapshot(&self) -> io::Result<RecordingProgress> {
-            Ok(
-                if (self.stopped || self.polls == self.exit_at) && !self.missing_progress {
-                    RecordingProgress {
-                        frame: Some(1),
-                        finished: true,
-                        output_time_us: Some(1),
-                    }
-                } else if self.early_video_progress && self.polls >= 3 {
-                    RecordingProgress {
-                        frame: Some(1),
-                        finished: false,
-                        output_time_us: Some(1),
-                    }
-                } else {
-                    RecordingProgress::default()
-                },
-            )
+            Ok(if (self.polls == self.exit_at) && !self.missing_progress {
+                RecordingProgress {
+                    frame: Some(1),
+                    finished: true,
+                    output_time_us: Some(1),
+                }
+            } else if self.early_video_progress && self.polls >= 3 {
+                RecordingProgress {
+                    frame: Some(1),
+                    finished: false,
+                    output_time_us: Some(1),
+                }
+            } else {
+                RecordingProgress::default()
+            })
         }
     }
     impl Drop for ChildMock<'_> {
@@ -847,7 +866,7 @@ mod tests {
         audio: &mut Audio,
         exit_at: usize,
         spawn_fail: bool,
-        stop_fail: bool,
+        exit_fail: bool,
         missing_progress: bool,
         deadline: Duration,
     ) -> io::Result<NativeAudioRecordingEvidence> {
@@ -867,10 +886,9 @@ mod tests {
                     commands: &commands,
                     polls: 0,
                     exit_at,
-                    fail_stop: stop_fail,
+                    fail_exit: exit_fail,
                     missing_progress,
                     early_video_progress,
-                    stopped: false,
                 })
             },
             &commands,
@@ -881,12 +899,12 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(2);
 
     #[test]
-    fn s2b_native_recording_drains_before_q_and_polls_child_while_pending() {
+    fn s2b_native_recording_waits_for_eof_and_polls_child_while_draining() {
         let mut a = Audio {
             pending: 2,
             ..Audio::default()
         };
-        let evidence = run_mock(&mut a, 0, false, false, false, WAIT).unwrap();
+        let evidence = run_mock(&mut a, 7, false, false, false, WAIT).unwrap();
         assert_eq!(
             (
                 evidence.pcm_packets,
@@ -931,7 +949,7 @@ mod tests {
                 "child-poll",
                 "join",
                 "child-poll",
-                "child-q",
+                "child-poll",
                 "child-drop"
             ]
         );
@@ -944,11 +962,11 @@ mod tests {
             early_video_progress: true,
             ..Audio::default()
         };
-        let evidence = run_mock(&mut audio, 0, false, false, false, WAIT).unwrap();
+        let evidence = run_mock(&mut audio, 6, false, false, false, WAIT).unwrap();
         let phase = evidence.phase_timing;
         assert!(phase_order_is_valid(phase));
         assert!(phase.first_video_progress_observed <= phase.stop_observed);
-        assert!(phase.graceful_stop_started.is_some());
+        assert!(phase.graceful_stop_started.is_none());
         assert_eq!(
             evidence.progress_at_stop,
             RecordingProgress {
@@ -962,25 +980,27 @@ mod tests {
 
     #[test]
     fn s2b_native_recording_phase_allows_late_first_progress_and_natural_exit() {
-        for exit_at in [0, 4] {
-            let mut audio = Audio::default();
+        for (exit_at, pending) in [(4, 0), (4, 2), (6, 0)] {
+            let mut audio = Audio {
+                pending,
+                ..Audio::default()
+            };
             let evidence = run_mock(&mut audio, exit_at, false, false, false, WAIT).unwrap();
             let phase = evidence.phase_timing;
             assert!(phase_order_is_valid(phase));
             assert!(phase.first_video_progress_observed >= phase.child_exit_confirmed);
             assert_eq!(evidence.progress_at_stop, RecordingProgress::default());
-            assert_eq!(phase.graceful_stop_started.is_some(), exit_at == 0);
+            assert!(phase.graceful_stop_started.is_none());
             assert!(evidence.final_progress.finished);
-            assert_eq!(
-                audio.trace.lock().unwrap().contains(&"child-q"),
-                exit_at == 0
-            );
+            if pending > 0 {
+                assert!(phase.child_exit_confirmed <= phase.audio_join_confirmed);
+            }
         }
     }
 
     #[test]
     fn s2b_native_recording_evidence_requires_published_and_joined_worker() {
-        let evidence = run_mock(&mut Audio::default(), 0, false, false, false, WAIT).unwrap();
+        let evidence = run_mock(&mut Audio::default(), 4, false, false, false, WAIT).unwrap();
         let output = PathBuf::from("fixture.mp4");
         let published = RecordingCompletion::Published { output };
         let abandoned = RecordingCompletion::Abandoned {
@@ -1024,7 +1044,7 @@ mod tests {
 
     #[test]
     fn s2b_native_recording_evidence_requires_successful_thread_join() {
-        let evidence = run_mock(&mut Audio::default(), 0, false, false, false, WAIT).unwrap();
+        let evidence = run_mock(&mut Audio::default(), 4, false, false, false, WAIT).unwrap();
         let commands = Arc::new(RecordingCommands::new());
         let (_, events) = async_channel::bounded(1);
         let mut control = RecordingControl {
@@ -1074,7 +1094,6 @@ mod tests {
             assert!(run_mock(&mut a, 0, spawn_fail, false, false, WAIT).is_err());
             assert!(a.joined && a.aborted);
             let trace = a.trace.lock().unwrap();
-            assert!(!trace.contains(&"child-q"));
             assert_eq!(trace.contains(&"start"), start_fail);
             if start_fail {
                 assert!(
@@ -1087,7 +1106,7 @@ mod tests {
 
     #[test]
     fn s2b_native_recording_early_child_or_audio_failure_cannot_succeed() {
-        for (exit, active_fail) in [(1, false), (2, false), (3, false), (4, false), (0, true)] {
+        for (exit, active_fail) in [(1, false), (2, false), (3, false), (0, true)] {
             let mut a = Audio {
                 active_fail,
                 pending: 1,
@@ -1095,7 +1114,6 @@ mod tests {
             };
             assert!(run_mock(&mut a, exit, false, false, false, WAIT).is_err());
             assert!(a.joined && a.aborted);
-            assert!(!a.trace.lock().unwrap().contains(&"child-q"));
         }
     }
 
@@ -1114,13 +1132,12 @@ mod tests {
         );
         assert!(a.joined && a.aborted);
         let trace = a.trace.lock().unwrap();
-        assert!(!trace.contains(&"child-q"));
         assert!(
             trace.iter().position(|e| *e == "child-drop").unwrap()
                 < trace.iter().position(|e| *e == "join").unwrap()
         );
         drop(trace);
-        for (drain_fail, stop_fail, missing_progress) in [
+        for (drain_fail, exit_fail, missing_progress) in [
             (true, false, false),
             (false, true, false),
             (false, false, true),
@@ -1129,18 +1146,55 @@ mod tests {
                 drain_fail,
                 ..Audio::default()
             };
-            assert!(run_mock(&mut a, 0, false, stop_fail, missing_progress, WAIT).is_err());
+            assert!(run_mock(&mut a, 4, false, exit_fail, missing_progress, WAIT).is_err());
             assert!(a.joined);
-            assert_eq!(a.trace.lock().unwrap().contains(&"child-q"), !drain_fail);
+            assert!(a.aborted);
         }
+    }
+
+    #[test]
+    fn s2b_native_recording_eof_timeout_and_failed_receipt_after_exit_are_rejected() {
+        let mut stalled = Audio::default();
+        assert_eq!(
+            run_mock(
+                &mut stalled,
+                0,
+                false,
+                false,
+                false,
+                Duration::from_millis(50)
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(stalled.aborted && stalled.joined);
+        let mut failed = Audio {
+            pending: 2,
+            drain_fail: true,
+            ..Audio::default()
+        };
+        assert!(run_mock(&mut failed, 4, false, false, false, WAIT).is_err());
+        assert!(failed.aborted && failed.joined);
     }
 
     #[test]
     fn s2b_native_recording_real_process_adapter_reaps_after_audio_join() {
         let commands = RecordingCommands::new();
         let (tx, rx) = async_channel::bounded(8);
+        struct Marker(PathBuf);
+        impl Drop for Marker {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let marker = Marker(
+            std::env::temp_dir().join(format!("flash-shot-native-eof-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_file(&marker.0);
         let mut a = Audio {
             pending: 2,
+            join_marker: Some(marker.0.clone()),
             ..Audio::default()
         };
         let resources = Arc::new(AtomicBool::new(true));
@@ -1162,23 +1216,29 @@ mod tests {
                 |_| {
                     #[cfg(windows)]
                     let mut cmd = {
-                        let mut c = Command::new("cmd.exe");
-                        c.args(["/C", "more > nul & echo frame=1 & echo progress=end"]);
+                        let mut c = Command::new("powershell.exe");
+                        c.args([
+                            "-NoProfile", "-NonInteractive", "-Command",
+                            "while (!(Test-Path -LiteralPath $env:FLASH_SHOT_NATIVE_JOIN_MARKER)) { Start-Sleep -Milliseconds 10 }; Write-Output 'frame=1'; Write-Output 'progress=end'",
+                        ]);
                         c
                     };
                     #[cfg(not(windows))]
                     let mut cmd = {
                         let mut c = Command::new("sh");
-                        c.args(["-c", "cat >/dev/null; printf 'frame=1\\nprogress=end\\n'"]);
+                        c.args([
+                            "-c",
+                            "while [ ! -f \"$FLASH_SHOT_NATIVE_JOIN_MARKER\" ]; do sleep 0.01; done; printf 'frame=1\\nprogress=end\\n'",
+                        ]);
                         c
                     };
                     // Set the environment explicitly without changing global state.
-                    cmd.env("FLASH_SHOT_NATIVE_PROCESS_TEST", "1");
+                    cmd.env("FLASH_SHOT_NATIVE_JOIN_MARKER", &marker.0);
                     RecordingProcess::start_command(cmd, Arc::clone(&resources))
                 },
                 &commands,
                 &tx,
-                WAIT,
+                Duration::from_secs(5),
             )
             .unwrap();
         });
