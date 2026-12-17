@@ -1,8 +1,11 @@
-//! Explicitly gated actual FFmpeg media test. Synthetic sources only.
+//! Explicitly gated actual FFmpeg media tests; no physical capture.
 use super::*;
 use crate::dev_tools::{decode_audio_video, probe_audio_media_with_timing};
 use flash_shot_infra_windows::audio_session::audio_pipeline::AudioPipeline;
 use std::fs;
+
+#[path = "real_media/unavailable_endpoint.rs"]
+mod unavailable_endpoint;
 
 const EVIDENCE_ENV: &str = "FLASH_SHOT_S2B_NATIVE_MEDIA_ROOT";
 const FAILURE_EVIDENCE_ENV: &str = "FLASH_SHOT_S2C_NATIVE_FAILURE_ROOT";
@@ -10,7 +13,9 @@ const FAILURE_EVIDENCE_ENV: &str = "FLASH_SHOT_S2C_NATIVE_FAILURE_ROOT";
 /// Keep the bounded FFmpeg stderr in the synthetic test log on failure.
 /// The final FFmpeg line often discards the option/input-specific cause.
 pub(super) fn log_fixture_diagnostics(process: &RecordingProcess) {
-    if std::env::var_os(EVIDENCE_ENV).is_some() || std::env::var_os(FAILURE_EVIDENCE_ENV).is_some()
+    if std::env::var_os(EVIDENCE_ENV).is_some()
+        || std::env::var_os(FAILURE_EVIDENCE_ENV).is_some()
+        || std::env::var_os(unavailable_endpoint::UNAVAILABLE_EVIDENCE_ENV).is_some()
     {
         eprintln!(
             "S2B_NATIVE_MEDIA_FFMPEG_DIAGNOSTICS:\n{}",
