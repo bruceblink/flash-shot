@@ -352,7 +352,7 @@ try {
             $report = Get-Content -Raw -LiteralPath (Join-Path $nativeMediaRoot 'report.json') | ConvertFrom-Json
             if ([regex]::Matches($log,'S2B_NATIVE_AUDIO_MEDIA_PASS synthetic=true full_decode=true worker_joined=true early_failure_rejected=true physical_capture=false').Count -ne 1 -or
                 $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
-                $report.schema_version -ne 4 -or $report.source -cne 'synthetic_pcm_capture_worker_windows_named_pipe_lavfi' -or
+                $report.schema_version -ne 5 -or $report.source -cne 'synthetic_pcm_capture_worker_windows_named_pipe_lavfi' -or
                 $report.physical_capture_performed -ne $false -or $report.av_sync_verified -ne $false -or $report.gain_verified -ne $false -or
                 $report.full_decode -ne $true -or $report.worker_joined -ne $true -or $report.staging_absent -ne $true -or
                 $report.early_failure_rejected -ne $true -or $report.failure_resources_released -ne $true -or
@@ -388,7 +388,7 @@ try {
             }
             $phaseOrder = @('input_prepared_us', 'child_spawned_us', 'audio_started_us', 'started_event_sent_us',
                 'stop_observed_us', 'audio_stop_request_returned_us', 'audio_join_confirmed_us',
-                'child_exit_confirmed_us', 'final_progress_observed_us')
+                'final_progress_observed_us')
             $previous = 0
             foreach ($name in $phaseOrder) {
               $offset = $phase.$name
@@ -400,9 +400,10 @@ try {
             if ($null -eq $phase.first_video_progress_observed_us -or
                 $phase.first_video_progress_observed_us -lt $phase.started_event_sent_us -or
                 $phase.first_video_progress_observed_us -gt $phase.stop_observed_us -or
-                ($null -ne $phase.graceful_stop_started_us -and
-                 ($phase.graceful_stop_started_us -lt $phase.audio_join_confirmed_us -or
-                  $phase.graceful_stop_started_us -gt $phase.child_exit_confirmed_us))) {
+                $null -ne $phase.graceful_stop_started_us -or
+                $null -eq $phase.child_exit_confirmed_us -or
+                $phase.child_exit_confirmed_us -lt $phase.audio_stop_request_returned_us -or
+                $phase.child_exit_confirmed_us -gt $phase.final_progress_observed_us) {
               throw 'Native audio first video/child exit observation is invalid.'
             }
             $encoded = $report.encoded_stream_timing
@@ -419,6 +420,11 @@ try {
             $videoSeconds = $encoded.video.duration_ts * $videoBase
             $audioSeconds = $encoded.audio.duration_ts * $audioBase
             $pcmSeconds = $timeline.frames / [double]$timeline.sample_rate_hz
+            $aacFrameSeconds = 1024.0 / $timeline.sample_rate_hz
+            if ([math]::Abs($pcmSeconds - $audioSeconds) -gt ($aacFrameSeconds + 0.000000001) -or
+                [math]::Abs($videoSeconds - $audioSeconds) -gt ((1.0 / 15.0) + $aacFrameSeconds + 0.000000001)) {
+              throw 'Native synthetic recording did not conserve PCM duration or fixture endpoints.'
+            }
             $checks = [ordered]@{
               pcm_accepted_duration_seconds = $pcmSeconds
               pcm_minus_encoded_audio_duration_seconds = $pcmSeconds - $audioSeconds

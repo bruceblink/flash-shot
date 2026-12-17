@@ -217,6 +217,17 @@ fn s2b_real_native_audio_media_when_requested() {
     let video_seconds = encoded_timing.video.duration_seconds();
     let audio_seconds = encoded_timing.audio.duration_seconds();
     let pcm_seconds = evidence.pcm_frames as f64 / f64::from(timeline.sample_rate_hz);
+    // The fixture is deterministic PCM, not a physical capture or A/V sync test.
+    // One AAC frame allows encoder granularity, not systematic sample loss.
+    let aac_frame_seconds = 1024.0 / f64::from(timeline.sample_rate_hz);
+    assert!(
+        (pcm_seconds - audio_seconds).abs() <= aac_frame_seconds + 1e-9,
+        "PCM receipt {pcm_seconds}s differs from encoded audio {audio_seconds}s"
+    );
+    assert!(
+        (video_seconds - audio_seconds).abs() <= 1.0 / 15.0 + aac_frame_seconds + 1e-9,
+        "synthetic video {video_seconds}s and audio {audio_seconds}s endpoints differ"
+    );
     assert!((metadata.audio_duration_seconds - audio_seconds).abs() <= 1e-6);
     assert!(video_seconds > 0.0 && video_seconds <= 30.0);
     assert_eq!((metadata.video.width, metadata.video.height), (160, 120));
@@ -309,7 +320,7 @@ fn s2b_real_native_audio_media_when_requested() {
         "finished": evidence.progress_at_stop.finished,
     });
     let report = serde_json::json!({
-        "schema_version": 4, "source": "synthetic_pcm_capture_worker_windows_named_pipe_lavfi",
+        "schema_version": 5, "source": "synthetic_pcm_capture_worker_windows_named_pipe_lavfi",
         "physical_capture_performed": false, "av_sync_verified": false, "gain_verified": false,
         "full_decode": true, "worker_joined": true, "staging_absent": true,
         "early_failure_rejected": true, "failure_resources_released": true,

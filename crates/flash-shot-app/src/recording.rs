@@ -455,9 +455,9 @@ pub struct NativeRecordingPhaseEvidence {
     pub audio_stop_request_returned: Duration,
     /// Both capture and pipe worker joins confirmed.
     pub audio_join_confirmed: Duration,
-    /// None if the child already exited successfully after audio join.
+    /// Historical q observation; always None on the native EOF policy.
     pub graceful_stop_started: Option<Duration>,
-    /// Direct child and owned output resources confirmed released.
+    /// Direct child and owned output resources confirmed released. May precede audio join.
     pub child_exit_confirmed: Duration,
     pub final_progress_observed: Duration,
 }
@@ -1683,6 +1683,11 @@ fn build_recording_command_with_native_input(
     ]);
     if has_audio {
         arguments.extend([OsString::from("-c:a"), OsString::from("aac")]);
+    }
+    if using_native {
+        // Only the explicitly authorized raw PCM route terminates on audio EOF.
+        // Disable x264 buffering and interactive stdin: no immediate q fallback.
+        arguments.extend(["-tune", "zerolatency", "-shortest", "-nostdin"].map(OsString::from));
     }
     arguments.push(request.output.as_os_str().to_owned());
     Ok(FfmpegCommand {
