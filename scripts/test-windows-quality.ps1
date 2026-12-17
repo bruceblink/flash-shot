@@ -620,12 +620,15 @@ try {
                 $report.physical_capture_performed -ne $false -or
                 $report.failure_message -cnotmatch 'synthetic injected PCM start failure' -or
                 $null -eq $report.failure_elapsed_ms -or $report.failure_elapsed_ms -lt 0 -or $report.failure_elapsed_ms -gt 25000 -or
+                $report.existing_destination_bytes -ne 31 -or
+                $report.existing_failure_message -cnotmatch 'synthetic injected PCM start failure' -or
                 $report.retry_pcm_packets -lt 1 -or $report.retry_pcm_packets -gt 1200 -or
                 $report.retry_pcm_frames -ne (480 * $report.retry_pcm_packets) -or $report.retry_pcm_bytes -ne (2 * $report.retry_pcm_frames)) {
               throw 'Actual native Start failure/retry receipt is invalid.'
             }
             foreach ($name in @('failure_staging_removed','failure_resources_released','failure_worker_joined',
                 'failure_output_absent','failure_only_failed_event','failure_native_evidence_absent',
+                'existing_destination_preserved',
                 'retry_same_destination','retry_worker_joined','retry_finished_event_confirmed','retry_full_decode',
                 'staging_absent','unrelated_file_unchanged')) {
               if ($report.$name -ne $true) { throw "Missing native Start failure/retry guarantee: $name" }
@@ -649,11 +652,13 @@ try {
               throw 'Retry PCM or encoded track durations differ.'
             }
             $media = Join-Path $startFailureRoot 'retry.mp4'
+            $existing = Join-Path $startFailureRoot 'existing.mp4'
             $sentinel = Join-Path $startFailureRoot 'unrelated.txt'
             $actualNames = @(Get-ChildItem -LiteralPath $startFailureRoot -Force | ForEach-Object { $_.Name } | Sort-Object)
             if ($report.retry_media_bytes -le 0 -or (Get-Item -LiteralPath $media).Length -ne $report.retry_media_bytes -or
+                (Get-Content -Raw -LiteralPath $existing) -cne 'pre-existing destination bytes' -or
                 (Get-Content -Raw -LiteralPath $sentinel) -cne 'preserve unrelated file' -or
-                ($actualNames -join '|') -cne 'report.json|retry.mp4|unrelated.txt') {
+                ($actualNames -join '|') -cne 'existing.mp4|report.json|retry.mp4|unrelated.txt') {
               throw 'Native Start failure/retry artifacts are invalid.'
             }
             if ((Get-FileHash -Algorithm SHA256 -LiteralPath $ffmpeg).Hash.ToLowerInvariant() -cne $toolHash -or
