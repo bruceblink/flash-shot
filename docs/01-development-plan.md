@@ -172,8 +172,9 @@ Q1b 已关闭：固定 Rust 1.100.1 与 Windows x64 MSVC、锁定依赖；CI 与
    - 已验收：使用固定 PCM 与有限合成视频的实际 FFmpeg TCP 对照实验，见 [停止与排空对照实验合同](67-s2b-stop-drain-experiment-contract.md) 和 [验收记录](68-s2b-stop-drain-experiment-acceptance-2026-12-16.md)。
    - 已验收：复用生产 Windows 命名管道写入器对比自然 EOF 与 writer.finish 后立即 q，见 [原生命名管道对照实验合同](69-s2b-native-pipe-stop-drain-experiment-contract.md) 和 [验收记录](70-s2b-native-pipe-stop-drain-acceptance-2026-12-17.md)。
    - 已验收：无限视频输入与 -tune zerolatency、-shortest 的音频 EOF 驱动停止候选方案，见 [候选合同](71-s2b-eof-driven-termination-candidate-contract.md) 与 [PR #49 最终验收记录](72-s2b-eof-driven-termination-candidate-acceptance-2026-12-17.md)。
-   - 当前切片：仅在显式授权、零增益的原生 PCM 录制路径应用 EOF 停止策略；禁止 q 回退，分别确认音频线程 join 和子进程/资源回收，保留有界失败清理，并在真实 FFmpeg 合成录制中核验 PCM 与 AAC 时长、端点和完整解码，见 [原生录制 EOF 停止合同](73-s2b-native-recording-eof-stop-contract.md)。候选尚待 Windows CI 与实际媒体工件验收。物理采集、同步、增益与暂停仍未验收。
+   - 已验收：显式授权、零增益原生 PCM 录制的 EOF 停止策略，禁止 q 回退。见 [原生录制 EOF 停止合同](73-s2b-native-recording-eof-stop-contract.md) 与 [PR #50 实际验收记录](74-s2b-native-recording-eof-stop-acceptance-2026-12-17.md)。物理采集、同步、增益与暂停仍未验收。
 3. **S2c：输入失败与清理。** 核验音源不可用、启动失败和录制中断后的错误、重试、输出文件、FFmpeg 进程及临时资源清理。缺少设备或输入支持时，明确保留未验收项。
+   - 当前切片：实际 FFmpeg 录制已出现正视频进度后注入合成 PCM 读取错误，验证放弃发布、Worker/进程回收、临时文件删除与同一目标路径成功重试。见 [读取失败与重试合同](75-s2c-native-audio-read-failure-retry-contract.md)。实际 Windows 专项验收待完成。
 
 回滚边界为独立音频切片；保留新增设置字段的兼容默认值，以及既有视频录制和输出行为。
 

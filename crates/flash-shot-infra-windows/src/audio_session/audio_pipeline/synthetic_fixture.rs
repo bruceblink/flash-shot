@@ -8,6 +8,11 @@ use crate::{
     },
 };
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 const FRAMES: u32 = 480;
 const PERIOD: Duration = Duration::from_millis(10);
 // Bounded to 12 seconds of fixture samples; no unbounded memory allocation.
@@ -17,6 +22,7 @@ struct Tone {
     format: LoopbackPcmFormat,
     next: Instant,
     packets: u32,
+    read_failure: Option<Arc<AtomicBool>>,
 }
 
 impl PreparedSource for Tone {
@@ -35,6 +41,13 @@ impl PreparedSource for Tone {
 
 impl RunningSource for Tone {
     fn read_packet(&mut self) -> io::Result<Option<CapturedLoopbackPacket>> {
+        if self
+            .read_failure
+            .as_ref()
+            .is_some_and(|trigger| trigger.load(Ordering::Acquire))
+        {
+            return Err(io::Error::other("synthetic injected PCM read failure"));
+        }
         if self.packets == MAX_PACKETS || Instant::now() < self.next {
             return Ok(None);
         }
@@ -64,6 +77,21 @@ impl AudioPipeline {
     /// private Windows named pipe, and join, without opening a device.
     #[doc(hidden)]
     pub fn spawn_synthetic_media_fixture() -> io::Result<Self> {
+        Self::spawn_synthetic_media_fixture_inner(None)
+    }
+
+    /// Synthetic-only fault injection; the caller triggers a read error after
+    /// it observes actual recording progress. No endpoint is opened.
+    #[doc(hidden)]
+    pub fn spawn_synthetic_media_fixture_with_read_failure(
+        trigger: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
+        Self::spawn_synthetic_media_fixture_inner(Some(trigger))
+    }
+
+    fn spawn_synthetic_media_fixture_inner(
+        read_failure: Option<Arc<AtomicBool>>,
+    ) -> io::Result<Self> {
         let config =
             CaptureWorkerConfig::new(256, 2, Duration::from_secs(10), Duration::from_secs(2))?;
         let format = LoopbackPcmFormat::parse_wave_format(&[
@@ -74,6 +102,7 @@ impl AudioPipeline {
                 format,
                 next: Instant::now(),
                 packets: 0,
+                read_failure,
             })
         })
         .map(Self::new)
