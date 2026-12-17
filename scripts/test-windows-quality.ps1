@@ -304,6 +304,9 @@ try {
     if ($env:FLASH_SHOT_S2C_NATIVE_FAILURE_REQUIRED -eq 'true' -and $env:FLASH_SHOT_S2B_NATIVE_MEDIA_REQUIRED -ne 'true') {
       throw 'Native audio failure/retry gate requires the baseline native media gate.'
     }
+    if ($env:FLASH_SHOT_S2C_UNAVAILABLE_ENDPOINT_REQUIRED -eq 'true' -and $env:FLASH_SHOT_S2C_NATIVE_FAILURE_REQUIRED -ne 'true') {
+      throw 'Unavailable endpoint gate requires the active audio failure/retry gate.'
+    }
     if ($env:FLASH_SHOT_B5_PROBE_REQUIRED -eq 'true') {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Real FFmpeg support gate requires a disposable hosted Windows runner.'
@@ -526,6 +529,78 @@ try {
               Set-Content -LiteralPath (Join-Path $failureRoot 'gate.txt')
           } finally {
             $env:FLASH_SHOT_S2C_NATIVE_FAILURE_ROOT = $previousFailureRoot
+          }
+        }
+        if ($env:FLASH_SHOT_S2C_UNAVAILABLE_ENDPOINT_REQUIRED -eq 'true') {
+          $previousUnavailableRoot = $env:FLASH_SHOT_S2C_UNAVAILABLE_ENDPOINT_ROOT
+          $unavailableRoot = Join-Path $evidence 's2c-unavailable-endpoint-retry'
+          try {
+            $env:FLASH_SHOT_S2C_UNAVAILABLE_ENDPOINT_ROOT = $unavailableRoot
+            Invoke-CheckedCargo -Name 's2c-unavailable-endpoint-retry' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','recording::native_audio::real_media::unavailable_endpoint::s2c_real_unavailable_endpoint_and_retry_when_requested','--','--exact','--nocapture')
+            $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 's2c-unavailable-endpoint-retry.log')
+            $report = Get-Content -Raw -LiteralPath (Join-Path $unavailableRoot 'report.json') | ConvertFrom-Json
+            if ([regex]::Matches($log,'S2C_UNAVAILABLE_ENDPOINT_RETRY_PASS actual_get_device=true cases=2 cleanup=true synthetic_retry=true physical_capture=false').Count -ne 1 -or
+                $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
+                $report.schema_version -ne 1 -or $report.source -cne 'actual_core_audio_get_device_rejection_and_synthetic_retry' -or
+                $report.physical_capture_performed -ne $false -or $report.endpoint_absent_from_active_inventory -ne $true -or
+                $null -eq $report.active_render_endpoint_count -or $report.active_render_endpoint_count -lt 0 -or $report.active_render_endpoint_count -gt 1024 -or
+                $report.default_multimedia_present -isnot [bool] -or $report.retry_source -cne 'synthetic_pcm') {
+              throw 'Actual unavailable endpoint receipt is invalid.'
+            }
+            foreach ($name in @('absent_destination','occupied_destination')) {
+              $case = $report.$name
+              if ($null -eq $case -or $case.existing_destination -ne ($name -ceq 'occupied_destination') -or
+                  $case.failure_message -cnotmatch 'WASAPI GetDevice failed \(HRESULT 0x[0-9a-f]{8}\)' -or
+                  $null -eq $case.elapsed_ms -or $case.elapsed_ms -lt 0 -or $case.elapsed_ms -gt 25000) {
+                throw "Invalid actual endpoint rejection: $name"
+              }
+              foreach ($flag in @('destination_preserved','staging_removed','resources_released','worker_joined','only_failed_event','native_evidence_absent')) {
+                if ($case.$flag -ne $true) { throw "Missing endpoint rejection guarantee: $name / $flag" }
+              }
+            }
+            foreach ($flag in @('retry_same_destination','retry_worker_joined','retry_finished_event_confirmed','retry_full_decode','existing_destination_unchanged','staging_absent')) {
+              if ($report.$flag -ne $true) { throw "Missing unavailable endpoint retry guarantee: $flag" }
+            }
+            if ($report.retry_pcm_packets -lt 1 -or $report.retry_pcm_packets -gt 1200 -or
+                $report.retry_pcm_frames -ne (480 * $report.retry_pcm_packets) -or $report.retry_pcm_bytes -ne (2 * $report.retry_pcm_frames)) {
+              throw 'Unavailable endpoint retry PCM receipt is invalid.'
+            }
+            $encoded = $report.retry_encoded_stream_timing
+            foreach ($track in @($encoded.video, $encoded.audio)) {
+              if ($null -eq $track -or $null -eq $track.start_pts -or $null -eq $track.end_pts -or
+                  $track.time_base_numerator -le 0 -or $track.time_base_denominator -le 0 -or $track.duration_ts -le 0 -or
+                  [decimal]$track.end_pts -ne ([decimal]$track.start_pts + [decimal]$track.duration_ts)) {
+                throw 'Unavailable endpoint retry encoded timing is invalid.'
+              }
+            }
+            $videoSeconds = $encoded.video.duration_ts * ([double]$encoded.video.time_base_numerator / $encoded.video.time_base_denominator)
+            $audioSeconds = $encoded.audio.duration_ts * ([double]$encoded.audio.time_base_numerator / $encoded.audio.time_base_denominator)
+            $aacFrameSeconds = 1024.0 / 48000.0
+            if ([math]::Abs($report.retry_pcm_frames / 48000.0 - $audioSeconds) -gt ($aacFrameSeconds + 0.000000001) -or
+                [math]::Abs($videoSeconds - $audioSeconds) -gt ((1.0 / 15.0) + $aacFrameSeconds + 0.000000001) -or
+                $null -eq $report.retry_audio_duration_seconds -or $null -eq $report.retry_video_duration_seconds -or
+                [math]::Abs($report.retry_audio_duration_seconds - $audioSeconds) -gt 0.000001 -or
+                [math]::Abs($report.retry_video_duration_seconds - $videoSeconds) -gt 0.000001) {
+              throw 'Unavailable endpoint retry durations differ.'
+            }
+            $media = Join-Path $unavailableRoot 'retry.mp4'
+            $existing = Join-Path $unavailableRoot 'existing.mp4'
+            $actualNames = @(Get-ChildItem -LiteralPath $unavailableRoot -Force | ForEach-Object { $_.Name } | Sort-Object)
+            if ($report.retry_media_bytes -le 0 -or (Get-Item -LiteralPath $media).Length -ne $report.retry_media_bytes -or
+                (Get-Content -Raw -LiteralPath $existing) -cne 'preserve existing destination' -or
+                ($actualNames -join '|') -cne 'existing.mp4|report.json|retry.mp4') {
+              throw 'Unavailable endpoint retry artifacts are invalid.'
+            }
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $ffmpeg).Hash.ToLowerInvariant() -cne $toolHash -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $ffprobe).Hash.ToLowerInvariant() -cne $probeHash) {
+              throw 'The FFmpeg/FFprobe binary identity changed during endpoint tests.'
+            }
+            [ordered]@{ffmpeg_sha256=$toolHash; ffprobe_sha256=$probeHash; media_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $media).Hash.ToLowerInvariant(); existing_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $existing).Hash.ToLowerInvariant()} |
+              ConvertTo-Json | Set-Content -LiteralPath (Join-Path $unavailableRoot 'hashes.json')
+            'PASS: actual Core Audio lookup rejection, absent/existing destination preservation, cleanup and synthetic retry; physical audio not verified' |
+              Set-Content -LiteralPath (Join-Path $unavailableRoot 'gate.txt')
+          } finally {
+            $env:FLASH_SHOT_S2C_UNAVAILABLE_ENDPOINT_ROOT = $previousUnavailableRoot
           }
         }
         if ($env:FLASH_SHOT_S2B_PIPE_REQUIRED -eq 'true') {
