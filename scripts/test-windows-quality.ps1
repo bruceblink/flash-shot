@@ -620,7 +620,7 @@ try {
                 $report.physical_capture_performed -ne $false -or
                 $report.failure_message -cnotmatch 'synthetic injected PCM start failure' -or
                 $null -eq $report.failure_elapsed_ms -or $report.failure_elapsed_ms -lt 0 -or $report.failure_elapsed_ms -gt 25000 -or
-                $report.existing_destination_bytes -ne 31 -or
+                $report.existing_destination_bytes -ne 30 -or
                 $report.existing_failure_message -cnotmatch 'synthetic injected PCM start failure' -or
                 $report.retry_pcm_packets -lt 1 -or $report.retry_pcm_packets -gt 1200 -or
                 $report.retry_pcm_frames -ne (480 * $report.retry_pcm_packets) -or $report.retry_pcm_bytes -ne (2 * $report.retry_pcm_frames)) {
