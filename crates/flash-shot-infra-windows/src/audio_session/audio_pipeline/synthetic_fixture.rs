@@ -23,6 +23,7 @@ struct Tone {
     next: Instant,
     packets: u32,
     read_failure: Option<Arc<AtomicBool>>,
+    fail_start: bool,
 }
 
 impl PreparedSource for Tone {
@@ -34,6 +35,9 @@ impl PreparedSource for Tone {
         FRAMES
     }
     fn start(mut self) -> io::Result<Self> {
+        if self.fail_start {
+            return Err(io::Error::other("synthetic injected PCM start failure"));
+        }
         self.next = Instant::now();
         Ok(self)
     }
@@ -77,7 +81,7 @@ impl AudioPipeline {
     /// private Windows named pipe, and join, without opening a device.
     #[doc(hidden)]
     pub fn spawn_synthetic_media_fixture() -> io::Result<Self> {
-        Self::spawn_synthetic_media_fixture_inner(None)
+        Self::spawn_synthetic_media_fixture_inner(None, false)
     }
 
     /// Synthetic-only fault injection; the caller triggers a read error after
@@ -86,11 +90,18 @@ impl AudioPipeline {
     pub fn spawn_synthetic_media_fixture_with_read_failure(
         trigger: Arc<AtomicBool>,
     ) -> io::Result<Self> {
-        Self::spawn_synthetic_media_fixture_inner(Some(trigger))
+        Self::spawn_synthetic_media_fixture_inner(Some(trigger), false)
+    }
+
+    /// Fail Start after actual capture preparation; no physical device.
+    #[doc(hidden)]
+    pub fn spawn_synthetic_media_fixture_with_start_failure() -> io::Result<Self> {
+        Self::spawn_synthetic_media_fixture_inner(None, true)
     }
 
     fn spawn_synthetic_media_fixture_inner(
         read_failure: Option<Arc<AtomicBool>>,
+        fail_start: bool,
     ) -> io::Result<Self> {
         let config =
             CaptureWorkerConfig::new(256, 2, Duration::from_secs(10), Duration::from_secs(2))?;
@@ -103,6 +114,7 @@ impl AudioPipeline {
                 next: Instant::now(),
                 packets: 0,
                 read_failure,
+                fail_start,
             })
         })
         .map(Self::new)

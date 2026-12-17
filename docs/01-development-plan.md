@@ -175,7 +175,8 @@ Q1b 已关闭：固定 Rust 1.100.1 与 Windows x64 MSVC、锁定依赖；CI 与
    - 已验收：显式授权、零增益原生 PCM 录制的 EOF 停止策略，禁止 q 回退。见 [原生录制 EOF 停止合同](73-s2b-native-recording-eof-stop-contract.md) 与 [PR #50 实际验收记录](74-s2b-native-recording-eof-stop-acceptance-2026-12-17.md)。物理采集、同步、增益与暂停仍未验收。
 3. **S2c：输入失败与清理。** 核验音源不可用、启动失败和录制中断后的错误、重试、输出文件、FFmpeg 进程及临时资源清理。缺少设备或输入支持时，明确保留未验收项。
    - 已验收：实际 FFmpeg 录制已出现正视频进度后注入合成 PCM 读取错误，验证失败不发布、Worker/进程回收、staging 删除及同一目标路径成功重试。见 [读取失败与重试合同](75-s2c-native-audio-read-failure-retry-contract.md)、[PR #51 验收记录](76-s2c-native-audio-read-failure-retry-acceptance-2026-12-17.md)。
-   - 当前切片：真实 Core Audio 不可用端点启动失败，验证两种目标文件状态下的失败回执及清理，并换用正常合成源重试。见 [不可用端点启动失败与重试合同](77-s2c-unavailable-endpoint-startup-retry-contract.md)。实际 Windows 专项待验收。
+   - 已验收：真实 Core Audio 不可用端点启动失败，两种目标状态均正确返回失败，现有文件不变，换用正常合成源重试成功。见 [不可用端点合同](77-s2c-unavailable-endpoint-startup-retry-contract.md) 与 [PR #52 验收记录](78-s2c-unavailable-endpoint-startup-retry-acceptance-2026-12-17.md)。
+   - 当前切片：在实际命名管道准备、FFmpeg 创建后注入合成 PCM Start 错误，验证失败回收及同路径重试。见 [原生音频 Start 失败与重试合同](79-s2c-native-audio-start-failure-retry-contract.md)。实际 Windows 专项待验收。
 
 回滚边界为独立音频切片；保留新增设置字段的兼容默认值，以及既有视频录制和输出行为。
 
