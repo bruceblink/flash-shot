@@ -1178,6 +1178,31 @@ mod tests {
         assert!(failed.aborted && failed.joined);
     }
 
+    // A self-hosted child avoids shell startup, argument quoting and execution
+    // policy differences. The child never reads stdin; its only successful
+    // exit is after observing the audio-join marker.
+    const JOIN_MARKER_ENV: &str = "FLASH_SHOT_NATIVE_EOF_CHILD_JOIN_MARKER";
+
+    #[test]
+    fn s2b_native_recording_eof_child_fixture() {
+        let Some(marker) = std::env::var_os(JOIN_MARKER_ENV) else {
+            return;
+        };
+        let marker = PathBuf::from(marker);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if std::fs::read(&marker).is_ok_and(|bytes| bytes == b"joined") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "audio join marker not observed");
+            thread::sleep(POLL);
+        }
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(b"\nframe=1\nprogress=end\n").unwrap();
+        stdout.flush().unwrap();
+        std::process::exit(0);
+    }
+
     #[test]
     fn s2b_native_recording_real_process_adapter_reaps_after_audio_join() {
         let commands = RecordingCommands::new();
@@ -1189,9 +1214,8 @@ mod tests {
             }
         }
         let marker = Marker(
-            std::env::temp_dir().join(format!("flash-shot-native-eof-{}", std::process::id())),
+            std::env::temp_dir().join(format!("flash-shot-native-eof-{}", uuid::Uuid::now_v7())),
         );
-        let _ = std::fs::remove_file(&marker.0);
         let mut a = Audio {
             pending: 2,
             join_marker: Some(marker.0.clone()),
@@ -1214,26 +1238,13 @@ mod tests {
             execute_session(
                 &mut a,
                 |_| {
-                    #[cfg(windows)]
-                    let mut cmd = {
-                        let mut c = Command::new("powershell.exe");
-                        c.args([
-                            "-NoProfile", "-NonInteractive", "-Command",
-                            "while (!(Test-Path -LiteralPath $env:FLASH_SHOT_NATIVE_JOIN_MARKER)) { Start-Sleep -Milliseconds 10 }; Write-Output 'frame=1'; Write-Output 'progress=end'",
-                        ]);
-                        c
-                    };
-                    #[cfg(not(windows))]
-                    let mut cmd = {
-                        let mut c = Command::new("sh");
-                        c.args([
-                            "-c",
-                            "while [ ! -f \"$FLASH_SHOT_NATIVE_JOIN_MARKER\" ]; do sleep 0.01; done; printf 'frame=1\\nprogress=end\\n'",
-                        ]);
-                        c
-                    };
-                    // Set the environment explicitly without changing global state.
-                    cmd.env("FLASH_SHOT_NATIVE_JOIN_MARKER", &marker.0);
+                    let mut cmd = Command::new(std::env::current_exe()?);
+                    cmd.args([
+                        "--exact",
+                        "recording::native_audio::tests::s2b_native_recording_eof_child_fixture",
+                        "--nocapture",
+                    ])
+                    .env(JOIN_MARKER_ENV, &marker.0);
                     RecordingProcess::start_command(cmd, Arc::clone(&resources))
                 },
                 &commands,
