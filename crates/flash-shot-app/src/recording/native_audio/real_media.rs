@@ -6,6 +6,8 @@ use std::fs;
 
 #[path = "real_media/start_failure.rs"]
 mod start_failure;
+#[path = "real_media/spawn_failure.rs"]
+mod spawn_failure;
 #[path = "real_media/unavailable_endpoint.rs"]
 mod unavailable_endpoint;
 
@@ -19,6 +21,7 @@ pub(super) fn log_fixture_diagnostics(process: &RecordingProcess) {
         || std::env::var_os(FAILURE_EVIDENCE_ENV).is_some()
         || std::env::var_os(unavailable_endpoint::UNAVAILABLE_EVIDENCE_ENV).is_some()
         || std::env::var_os(start_failure::START_FAILURE_EVIDENCE_ENV).is_some()
+        || std::env::var_os(spawn_failure::SPAWN_FAILURE_EVIDENCE_ENV).is_some()
     {
         eprintln!(
             "S2B_NATIVE_MEDIA_FFMPEG_DIAGNOSTICS:\n{}",
