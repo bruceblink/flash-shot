@@ -54,6 +54,48 @@ fn s2c_real_native_start_failure_and_retry_when_requested() {
     );
     assert_eq!(fs::read(&sentinel).unwrap(), b"preserve unrelated file");
 
+    // An existing destination must remain byte-identical when the prepared
+    // source fails Start. The failure owns only its staging path.
+    let existing = root.join("existing.mp4");
+    let existing_bytes = b"pre-existing destination bytes";
+    fs::write(&existing, existing_bytes).unwrap();
+    let mut existing_failed = launch_native_worker(
+        caps.clone(),
+        fixture_request(existing.clone()),
+        AudioPipeline::spawn_synthetic_media_fixture_with_start_failure,
+        |caps, request, input| fixture_command(caps, request, input, false),
+    )
+    .unwrap();
+    let existing_receipt = existing_failed
+        .wait_for_completion(Duration::from_secs(25))
+        .unwrap();
+    let RecordingCompletion::Abandoned {
+        message: existing_message,
+        staging: existing_staging,
+        staging_removed: existing_staging_removed,
+        resources_released: existing_resources_released,
+    } = existing_receipt
+    else {
+        panic!("failed source Start was published over an existing destination: {existing_receipt:?}");
+    };
+    assert!(
+        existing_message.contains("synthetic injected PCM start failure"),
+        "{existing_message}"
+    );
+    assert!(existing_staging_removed && existing_resources_released);
+    assert!(!existing_staging.exists());
+    assert_eq!(fs::read(&existing).unwrap(), existing_bytes);
+    assert!(existing_failed.worker.lock().unwrap().is_none());
+    assert!(existing_failed.native_audio_evidence().unwrap().is_none());
+    let rx = existing_failed.events();
+    let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert_eq!(
+        events,
+        [RecordingEvent::Failed {
+            message: existing_message.clone()
+        }]
+    );
+
     // Actual healthy pipeline and child must be reusable after the failed Start.
     let mut retry = launch_native_worker(
         caps.clone(),
@@ -112,7 +154,11 @@ fn s2c_real_native_start_failure_and_retry_when_requested() {
     names.sort();
     assert_eq!(
         names,
-        [OsString::from("retry.mp4"), OsString::from("unrelated.txt")]
+        [
+            OsString::from("existing.mp4"),
+            OsString::from("retry.mp4"),
+            OsString::from("unrelated.txt"),
+        ]
     );
 
     let report = serde_json::json!({
@@ -127,6 +173,9 @@ fn s2c_real_native_start_failure_and_retry_when_requested() {
         "failure_output_absent": true,
         "failure_only_failed_event": true,
         "failure_native_evidence_absent": true,
+        "existing_destination_preserved": true,
+        "existing_destination_bytes": existing_bytes.len(),
+        "existing_failure_message": existing_message,
         "retry_same_destination": true,
         "retry_worker_joined": true,
         "retry_finished_event_confirmed": true,
