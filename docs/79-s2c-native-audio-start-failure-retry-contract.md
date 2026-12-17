@@ -7,7 +7,7 @@
 ## 验收条件
 
 1. 未请求正常 Stop；25 秒内返回 Abandoned，错误保留 synthetic injected PCM start failure。
-2. 确认录制 Worker join、子进程与音频资源已回收，staging 已删除，无目标文件。事件队列仅存在一次与失败回执一致的 Failed，无 Started、Progress 或 Finished；无成功证据。
+2. 确认录制 Worker join、子进程与音频资源已回收，staging 已删除。不存在的目标路径不得产生文件；已有目标文件必须保持原始字节。两种情况的事件队列仅存在一次与失败回执一致的 Failed，无 Started、Progress 或 Finished；无成功证据。
 3. 保留无关文件原始字节；换用健康合成源在同一目标路径重试。等待实际编码视频进度后使用正常 EOF 停止，确认成功发布、Worker join、成功回执及唯一 Finished。
 4. 实际 FFprobe 核对 H.264 160×120、AAC 48 kHz 单声道；PCM packet/帧/字节一致，AAC 与 PCM 时长误差不超过一个 AAC 帧，音视频轨道时长差不超过一个视频帧加一个 AAC 帧，完整解码通过，无临时残留。
 5. 仅同仓 `acceptance/s2b-native-media-s2c-start-failure-*` PR 分支触发该专项；必须同时通过 S2b 原生媒体、S2c 读取故障和不可用端点专项。CI 核对唯一成功标记、精确测试名、结构化回执、工件集合及 FFmpeg/FFprobe/媒体 SHA-256。合并前独立核验工件和检出树。
