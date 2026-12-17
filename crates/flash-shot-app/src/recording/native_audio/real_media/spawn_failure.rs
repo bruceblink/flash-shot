@@ -49,8 +49,7 @@ fn s2c_real_native_ffmpeg_spawn_failure_and_retry_when_requested() {
     assert!(command_built.load(std::sync::atomic::Ordering::SeqCst));
     assert!(!message.is_empty());
     assert!(staging_removed && resources_released);
-    assert!(!staging.exists());
-    assert_eq!(fs::read(&output).unwrap(), existing_bytes);
+    assert!(!staging.exists() && !output.exists());
     assert!(failed.worker.lock().unwrap().is_none());
     assert!(failed.native_audio_evidence().unwrap().is_none());
     let rx = failed.events();
