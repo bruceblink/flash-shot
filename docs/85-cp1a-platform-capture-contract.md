@@ -11,4 +11,10 @@
 - 合并门禁：采用现有 `acceptance/gpui-1-` 专项 CI 路径，要求 Windows 锁文件、格式、Clippy、默认/全特性普通测试、授权原生桌面测试、GPUI 原生窗口及 B4 Copy/Save/Cancel 精确像素回归通过；保留已有 S2a 和发布脚本门禁。核对候选及合并树，不用 Linux 测试代替 Windows。
 - 尚未实现 macOS 捕获或宿主构建。应用仍存在 Windows 原生服务、录屏合成夹具及兼容依赖；CP1b 继续处理，Apple Silicon 原生验收仍待执行。
 
-合同描述预期与本地已执行证据；正式 Windows 验收结果另行记录，不预先标记 CP1a 完成。
+## 正式验收与合并（2026-12-18）
+
+- PR [#61](https://github.com/bruceblink/flash-shot/pull/61)，候选 `7fa2a6b4878eaf700149316e61ac0c52569aec90`；验收树 `7236b1fe5b97fb340805fbdd3fd42e2ca3355009` 与 CI 原始日志 TREE 完全一致。
+- [Windows CI 50219523954](https://github.com/bruceblink/flash-shot/actions/runs/50219523954) 通过：workspace 格式、锁文件、Clippy、默认/全特性测试与原生桌面门禁；授权原生测试 11 项全部通过（含虚拟桌面、按屏捕获和光标），未授权拒绝守卫按预期触发。负坐标回归、B4 Copy/Save/Cancel、GPUI、S2a 及发布脚本检查通过。
+- Windows 目标静态 check 与全特性严格 Clippy 也在 Linux Sprite 通过，但不替代原生测试。
+- [原生验收产物](https://github.com/bruceblink/flash-shot/actions/runs/50219523954/artifacts/17193014774)：9,770,949 字节，SHA-256 `96b097caaa67d9ac92ce62e0503460b357df120eef15b0ae158bcb43b7bdde2e`。已核对原始日志与产物元数据，未逐张复验截图。
+- 已 Rebase 合并至 `5d6a1990982afd807949c91347660a95569aeff7`；候选与合并后全部 14 个变更文件 Blob SHA 一致。CP1a 已验收，CP1b Apple Silicon 原生宿主仍未验收。

@@ -16,6 +16,7 @@
 | 可复用截图核心库 | Reusable Capture Core / 候选 `flash-shot-capture-core` | 面向其他 Rust 项目提供平台无关的截图请求、帧处理、标注合成、导出和取消边界 | 不是 GPUI 界面、Windows 资源适配器、系统剪贴板或桌面常驻程序 |
 | 捕获适配器 | Capture Adapter | 将操作系统的显示器、窗口或区域捕获转换为核心库可消费的 `CaptureFrame` | 不是核心库的业务流程、UI 控件或公共 ABI |
 | 导出管线 | Export Pipeline | 按调用方选择完成裁切、标注合成、编码、原子写入并返回可诊断错误 | 不是历史索引、设置保存或系统通知 |
+| 内部平台契约库 | Platform Contracts / `flash-shot-platform` | 截图与显示接口、物理像素边界和共享帧编排 | 不是系统 API、GPUI、公共 ABI 或发布包 |
 | Windows 基础设施库 | Windows Infrastructure Crate / `flash-shot-infra-windows` | 显示器、捕获、快捷键、托盘、剪贴板、自启动、目录、进程、窗口、光标和辅助滚轮的 Windows 实现 | 不是应用用例、界面或组合根 |
 | 应用库 | Application Crate / `flash-shot-app` | GPUI 装配、产品用例、持久化策略、状态反馈和迁移期兼容导出 | 不是 Cargo 应用入口或 Windows 服务 |
 | 开发工具模块 | Development Tool Modules / `dev-tools` | 库内可选的 Release 验收、压力和资源探针，由唯一二进制调度 | 不是发布包中的独立 EXE 或普通用户入口 |
@@ -56,14 +57,18 @@ Flash Shot 是面向 Windows、macOS 和后续 Linux 的原生 Rust/GPUI 截图�
 
 ## 2. 当前工作区与依赖方向
 
-当前工作区包含五个产品相关 Cargo workspace 成员及一个 GPUI Kit 实验成员，根目录默认只选择 `crates/flash-shot-bin`：
+当前工作区包含六个产品相关 Cargo workspace 成员及一个 GPUI Kit 实验成员，根目录默认只选择 `crates/flash-shot-bin`：
 
 ```text
 flash-shot-bin
   -> flash-shot-app
        -> flash-shot-infra-windows
+            -> flash-shot-platform
             -> flash-shot-image
-                 -> flash-shot-domain
+            -> flash-shot-domain
+       -> flash-shot-platform
+            -> flash-shot-image -> flash-shot-domain
+            -> flash-shot-domain
        -> flash-shot-image
        -> flash-shot-domain
 ```
@@ -77,7 +82,7 @@ flash-shot-bin
 
 ### 跨平台适配设计与实现边界（设计目标，尚未完成）
 
-Windows 已验收路径是行为基线。当前 `flash-shot-app/src/platform/{capture,display,clipboard,shortcut}.rs` 等模块直接重导出 Windows 基础设施 API；应用 Cargo.toml 也无条件依赖 Windows 基础设施库（包括合成音频开发依赖）。Windows 基础设施内已经存在 `CaptureBackend`、`DisplayProvider`、`ClipboardService` 和 `ClipboardCommitGate`；应先复用这些产品导向的契约，不再发明第二套捕获/导出框架。
+Windows 已验收路径是行为基线。CP1a 已将 `CaptureBackend`、`DisplayProvider` 以及截图与显示公共类型、编排提取至私有 `flash-shot-platform`；应用和 Windows 库单向依赖该内部契约。`capture`/`display` 模块仍选用 Windows 具体适配器，其他服务（如 `clipboard`/`shortcut`）仍经 Windows 基础设施重导出，应用 Cargo.toml 仍无条件依赖 Windows 基础设施库（包括合成音频开发依赖）。后续继续复用 `ClipboardService`、`ClipboardCommitGate` 等现有契约，不再发明第二套捕获/导出框架。
 
 目标依赖方向（不是现有文件列表）：
 

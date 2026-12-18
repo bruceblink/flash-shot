@@ -80,7 +80,7 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 
 #### CP1：平台边界和原生构建（P0）
 
-- [ ] CP1a：审计并提取截图/显示接口的最小公共边界。起点：`crates/flash-shot-app/src/platform/{mod,capture,display}.rs`、`crates/flash-shot-infra-windows/src/{capture,display}.rs`、两 crate Cargo.toml。复用已有 `CaptureBackend`/`DisplayProvider`，保留兼容导出及 Windows 原实现，针对调用方建立产品内部访问路径，新增 mock 验证帧校验、边界、排序、错误与取消；无真实桌面的测试不得读取屏幕。交付：依赖图、依赖/类型清单、实现最小 patch、纯测试和 Windows 原生回归。禁止同时改录屏或改设置格式。门槛：现有 Windows 捕获、Copy/Save/Cancel 与负坐标测试通过；macOS 构建所需未移除的 Windows 依赖记录为后续项。
+- [x] CP1a：审计并提取截图/显示接口的最小公共边界。起点：`crates/flash-shot-app/src/platform/{mod,capture,display}.rs`、`crates/flash-shot-infra-windows/src/{capture,display}.rs`、两 crate Cargo.toml。复用已有 `CaptureBackend`/`DisplayProvider`，保留兼容导出及 Windows 原实现，针对调用方建立产品内部访问路径，新增 mock 验证帧校验、边界、排序、错误与取消；无真实桌面的测试不得读取屏幕。交付：依赖图、依赖/类型清单、实现最小 patch、纯测试和 Windows 原生回归。禁止同时改录屏或改设置格式。门槛：现有 Windows 捕获、Copy/Save/Cancel 与负坐标测试通过；macOS 构建所需未移除的 Windows 依赖记录为后续项。
 - [ ] CP1b：macOS 宿主构建与启动。核查 `crates/flash-shot-app/Cargo.toml` 的无条件 Windows 依赖及开发依赖、`crates/flash-shot-bin/src/main.rs` 和 app `src/lib.rs` 组合根、资源和 Win32 句柄调用；按目标平台装配，保留一套二进制入口。使用实际 Apple Silicon Mac（aarch64-apple-darwin）记录芯片、OS/SDK、系统依赖和 Rust 工具链，设置最低系统版本候选；不建立 Intel Mac 构建或验收矩阵。新增/扩展受控宿主 CI 及最小 GPUI 窗口探针，编译、启动、实际可见/获得输入、关闭、重新打开和资源回收；无采集授权不访问桌面。不能用交叉编译或创建了窗口句柄代替可见验收。无 Mac 环境标 BLOCKED，可先完成独立纯逻辑测试，不宣称 CP1b 已完成。
 - [ ] CP1c：能力/权限与窗口基础。起点：`crates/flash-shot-app/src/platform/{shortcut,tray,window_visibility,window_inspector,directory}.rs`、`src/app/workflow/windowing.rs`、`src/lib.rs`。候选仅按需增加内部能力状态/adapter；显式区分 unsupported、权限、暂时失败，普通启动不索取录屏、OCR 或辅助输入权限；验证拒绝、取消、重新检查、窗口实际可见、焦点和关闭。视具体实现选择最小 macOS 应用身份/临时 .app 测试夹具；不提前冻结签名/发行策略。FS-DESK-01。
 
@@ -97,7 +97,7 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 - [ ] CP3b：截图常用动作和设置对齐。现有全屏、延时、快速保存、光标、目录菜单、语言主题、快捷键配置与重启持久化按平台复用；增加延时取消、路径不可写、权限、文件名、设置损坏/升级、输入文字焦点回归。起点：`src/app/workflow/{settings,capture,exporting}.rs`、`src/settings.rs`、bin startup。验收：Windows/macOS 原生流程无路径串用，旧配置不静默覆盖。
 - [ ] CP3c：前置发布资格。执行 M1 所涉 FS-CAP-01/02/03、FS-DESK-01、FS-PIN-01，至少覆盖目标平台用户声明的核心功能，明确未覆盖 Pin/窗口等能力；完成相关 D1/Q2 核心质量矩阵和 REL1–REL3。真实 Mac 与 Windows 结果分别记录；普通宿主 CI/截图不能证明全平台原生验收。无发行条件不阻塞后续独立开发。
 
-**当前执行入口：** S2c-R 已归档，执行 CP1a；CP1a 只进行显示/捕获边界，不一次性重构所有平台模块。CP1b 的 Mac 环境可以并行准备，但不得在未验收状态下合并不完整实现。正式开始前读取实际主线 SHA 及 AGENTS.md。
+**当前执行入口：** S2c-R 已归档，CP1a 已通过 Windows 原生回归并合并（[验收合同与结果](85-cp1a-platform-capture-contract.md)）。进入 CP1b：先完成 Apple Silicon 宿主构建、启动与窗口验收；无原生 Mac 环境时只推进独立可验证切片，禁止将未验收实现合并为完整能力。正式开始前读取实际主线 SHA 及 AGENTS.md。
 
 ### 阶段 2：双平台截图效率完整版（S3、S4、CP3）
 
