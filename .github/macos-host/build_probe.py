@@ -10,6 +10,7 @@ import sys
 import tempfile
 import tomllib
 
+from macho_metadata import inspect_macho
 from probe import ROOT, TARGET, collect, command, require
 
 
@@ -49,6 +50,7 @@ def production_build(run, compile_binary, directory):
         "binary_architecture": "arm64",
         "binary_sha256": digest,
         "binary_size_bytes": binary.stat().st_size,
+        "macho_metadata": inspect_macho(binary),
         "app_launched": False,
         "desktop_access": False,
         "app_window_verified": False,

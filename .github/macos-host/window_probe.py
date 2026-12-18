@@ -13,6 +13,7 @@ import tempfile
 import tomllib
 
 from build_probe import build
+from macho_metadata import inspect_macho
 from probe import ROOT, TARGET, collect, command, require
 
 PACKAGE = "flash-shot-gpui-kit-spike"
@@ -32,7 +33,8 @@ def build_window_probe(run, compile_binary, directory):
     with binary.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     return binary, {"window_probe_build": "passed", "binary_architecture": "arm64",
-                    "binary_sha256": digest, "binary_size_bytes": binary.stat().st_size}
+                    "binary_sha256": digest, "binary_size_bytes": binary.stat().st_size,
+                    "macho_metadata": inspect_macho(binary)}
 
 
 def observe(prompt):

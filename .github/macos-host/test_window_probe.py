@@ -32,13 +32,20 @@ class WindowProbeTests(unittest.TestCase):
         self.binary.write_bytes(b"probe")
 
     def test_build_selects_isolated_locked_probe(self):
-        binary, report = build_window_probe(self.run, self.build, self.directory)
+        with patch("window_probe.inspect_macho", return_value={"deployment": "fixture"}) as inspect:
+            binary, report = build_window_probe(self.run, self.build, self.directory)
+        inspect.assert_called_once_with(self.binary)
+        self.assertEqual(report["macho_metadata"], {"deployment": "fixture"})
         self.assertEqual(binary, self.binary)
         self.build.assert_called_once_with(
             "cargo", "build", "--locked", "--package", PACKAGE, "--bin",
             PACKAGE, "--target", TARGET, "--target-dir", str(self.directory))
         self.run.assert_called_once_with("lipo", "-archs", str(binary))
         self.assertEqual(report["binary_sha256"], hashlib.sha256(b"probe").hexdigest())
+
+    def test_arm64_lipo_result_cannot_replace_macho_validation(self):
+        with self.assertRaisesRegex(ValueError, "Mach-O header"):
+            build_window_probe(self.run, self.build, self.directory)
 
     def test_build_rejects_universal_binary(self):
         self.run.return_value = "arm64 x86_64"

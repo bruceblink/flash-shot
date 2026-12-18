@@ -23,7 +23,10 @@ class ProductionBuildTests(unittest.TestCase):
         self.binary.write_bytes(b"synthetic binary")
 
     def test_build_selects_locked_production_target(self):
-        report = production_build(self.run, self.compile, self.directory)
+        with patch("build_probe.inspect_macho", return_value={"deployment": "fixture"}) as inspect:
+            report = production_build(self.run, self.compile, self.directory)
+        inspect.assert_called_once_with(self.binary)
+        self.assertEqual(report["macho_metadata"], {"deployment": "fixture"})
         self.compile.assert_called_once_with(
             "cargo", "build", "--locked", "--package", "flash-shot", "--bin",
             "flash-shot", "--target", TARGET, "--target-dir", str(self.directory),
@@ -36,6 +39,10 @@ class ProductionBuildTests(unittest.TestCase):
         for key in ("app_launched", "desktop_access", "app_window_verified",
                     "minimum_os_verified"):
             self.assertIs(report[key], False)
+
+    def test_arm64_lipo_result_cannot_replace_macho_validation(self):
+        with self.assertRaisesRegex(ValueError, "Mach-O header"):
+            production_build(self.run, self.compile, self.directory)
 
     def test_build_failure_does_not_inspect_binary(self):
         self.compile.side_effect = subprocess.CalledProcessError(1, "cargo")
