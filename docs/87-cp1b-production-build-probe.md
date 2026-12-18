@@ -27,6 +27,6 @@ python3 .github/macos-host/build_probe.py > /tmp/flash-shot-macos-build.json
 
 独立模拟测试覆盖调用参数、失败/超时、缺失/旧产物、Intel/Universal Binary 拒绝、摘要以及未验证字段。现有宿主 CI 继续执行全部模拟测试与最小 Rust 宿主探针；实际生产构建由 Apple Silicon 宿主显式执行，避免把尚未定位的生产编译失败误报为宿主失败。
 
-本切片仅交付可执行的构建诊断工具与装配审计；生产 Rust 编译结果、最小系统版本、物理设备窗口输入/关闭/重新打开仍待验证，CP1b 不标记完成。
+本切片仅交付可执行的构建诊断工具与装配审计；生产 Rust debug/ARM64 编译已通过，证据及后续窗口探针合同见 [CP1b-2a](88-cp1b-window-probe-contract.md)；最小系统版本、物理设备窗口输入/关闭/重新打开仍待验证，CP1b 不标记完成。
 
 GitHub Actions 提供独立手动工作流 `macOS Apple Silicon production build probe`。仅在明确调度后运行，失败保持失败，成功才上传 `macos-arm64-production-build`；不改变 Windows 或宿主预检工作流的触发条件。

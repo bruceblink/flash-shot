@@ -97,7 +97,7 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 - [ ] CP3b：截图常用动作和设置对齐。现有全屏、延时、快速保存、光标、目录菜单、语言主题、快捷键配置与重启持久化按平台复用；增加延时取消、路径不可写、权限、文件名、设置损坏/升级、输入文字焦点回归。起点：`src/app/workflow/{settings,capture,exporting}.rs`、`src/settings.rs`、bin startup。验收：Windows/macOS 原生流程无路径串用，旧配置不静默覆盖。
 - [ ] CP3c：前置发布资格。执行 M1 所涉 FS-CAP-01/02/03、FS-DESK-01、FS-PIN-01，至少覆盖目标平台用户声明的核心功能，明确未覆盖 Pin/窗口等能力；完成相关 D1/Q2 核心质量矩阵和 REL1–REL3。真实 Mac 与 Windows 结果分别记录；普通宿主 CI/截图不能证明全平台原生验收。无发行条件不阻塞后续独立开发。
 
-**当前执行入口：** S2c-R 已归档，CP1a 已通过 Windows 原生回归并合并（[验收合同与结果](85-cp1a-platform-capture-contract.md)）。进入 CP1b：先完成 Apple Silicon 宿主构建、启动与窗口验收；无原生 Mac 环境时只推进独立可验证切片，禁止将未验收实现合并为完整能力。正式开始前读取实际主线 SHA 及 AGENTS.md。
+**当前执行入口：** S2c-R 已归档，CP1a 已通过 Windows 原生回归并合并（[验收合同与结果](85-cp1a-platform-capture-contract.md)）。CP1b-0 Apple Silicon 宿主预检与 CP1b-1b 生产目标 debug/ARM64 原生构建已经通过（[构建与窗口探针合同](88-cp1b-window-probe-contract.md)）；推进 CP1b-2a 隔离 GPUI Kit 窗口探针构建及物理 Mac 操作员交互。生产应用窗口、同进程关闭/重开、实际输入与资源回收及最低系统版本仍待验证，CP1b 保持未完成。无原生交互 Mac 环境时只推进独立可验证切片，禁止将未验收实现合并为完整能力。正式开始前读取实际主线 SHA 及 AGENTS.md。
 
 ### 阶段 2：双平台截图效率完整版（S3、S4、CP3）
 

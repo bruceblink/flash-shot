@@ -1,0 +1,56 @@
+name: macOS Apple Silicon GPUI window probe build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/macos-host/**'
+      - '.github/workflows/macos-window-probe.yml'
+      - 'crates/gpui-kit-spike/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/macos-host/**'
+      - '.github/workflows/macos-window-probe.yml'
+      - 'crates/gpui-kit-spike/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-window-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-only:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test probe
+        run: python -m unittest discover -s .github/macos-host -p 'test_*.py' -v
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - name: Build isolated GPUI window probe without desktop access
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/macos-host/window_probe.py | tee "$RUNNER_TEMP/macos-window-probe.json"
+      - name: Upload build-only evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-window-probe-build
+          path: ${{ runner.temp }}/macos-window-probe.json
+          if-no-files-found: error
+          retention-days: 7
