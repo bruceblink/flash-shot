@@ -1,0 +1,53 @@
+name: macOS Apple Silicon host preflight
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/macos-host/**'
+      - '.github/workflows/macos-host.yml'
+      - 'rust-toolchain.toml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/macos-host/**'
+      - '.github/workflows/macos-host.yml'
+      - 'rust-toolchain.toml'
+
+concurrency:
+  group: macos-host-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test host probe
+        run: python -m unittest discover -s .github/macos-host -p 'test_*.py' -v
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show
+          rustup target list --installed
+      - name: Verify native arm64 compiler and executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/macos-host/probe.py | tee "$RUNNER_TEMP/macos-host.json"
+      - name: Upload host evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-host-preflight
+          path: ${{ runner.temp }}/macos-host.json
+          if-no-files-found: error
+          retention-days: 7
