@@ -1926,6 +1926,7 @@ dependencies = [
  "flash-shot-domain",
  "flash-shot-image",
  "flash-shot-infra-windows",
+ "flash-shot-platform",
  "gpui-kit",
  "image",
  "libc",
@@ -1980,10 +1981,19 @@ dependencies = [
  "async-channel",
  "flash-shot-domain",
  "flash-shot-image",
+ "flash-shot-platform",
  "log",
  "windows 0.61.3",
  "windows-sys 0.61.2",
  "winreg",
+]
+
+[[package]]
+name = "flash-shot-platform"
+version = "0.2.1"
+dependencies = [
+ "flash-shot-domain",
+ "flash-shot-image",
 ]
 
 [[package]]

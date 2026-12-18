@@ -1,29 +1,31 @@
-//! Immutable capture frames and the platform capture boundary.
+//! Windows native capture adapter and compatibility exports.
 
-use std::{io, sync::Arc, time::Duration};
+use std::io;
 
-use crate::display::{DisplayInfo, DisplayProvider, SystemDisplayProvider, virtual_desktop_bounds};
+use crate::display::{DisplayProvider, SystemDisplayProvider, virtual_desktop_bounds};
 use flash_shot_domain::domain::geometry::PhysicalRect;
-
-// Keep the old platform path as a compatibility re-export while the frame data belongs to the
-// platform-independent domain crate.
-pub use flash_shot_image::{CaptureFrame, PixelColor, PixelFormat};
-
-pub trait CaptureBackend {
-    fn capture(&self, bounds: PhysicalRect) -> io::Result<CaptureFrame>;
-}
+pub use flash_shot_platform::capture::{
+    CaptureBackend, CaptureFrame, CaptureOptions, DisplayCapture, PixelColor, PixelFormat,
+    VirtualDesktopCapture, compose_virtual_desktop,
+};
+use flash_shot_platform::capture::{
+    capture_displays_with, capture_displays_with_options as capture_with_backend,
+};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemCaptureBackend;
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CaptureOptions {
-    pub include_cursor: bool,
-}
-
 impl CaptureBackend for SystemCaptureBackend {
     fn capture(&self, bounds: PhysicalRect) -> io::Result<CaptureFrame> {
         capture_with_options(bounds, CaptureOptions::default())
+    }
+
+    fn capture_with_options(
+        &self,
+        bounds: PhysicalRect,
+        options: CaptureOptions,
+    ) -> io::Result<CaptureFrame> {
+        capture_with_options(bounds, options)
     }
 }
 
@@ -34,137 +36,17 @@ pub fn capture_with_options(
     platform::capture(bounds, options)
 }
 
-#[derive(Clone, Debug)]
-pub struct VirtualDesktopCapture {
-    pub frame: CaptureFrame,
-    pub display_count: usize,
-}
-
-#[derive(Clone, Debug)]
-pub struct DisplayCapture {
-    pub display: DisplayInfo,
-    pub frame: CaptureFrame,
-}
-
 pub fn capture_displays() -> io::Result<Vec<DisplayCapture>> {
     capture_displays_with(&SystemDisplayProvider, &SystemCaptureBackend)
 }
 
 pub fn capture_displays_with_options(options: CaptureOptions) -> io::Result<Vec<DisplayCapture>> {
-    let mut displays = SystemDisplayProvider.displays()?;
-    if displays.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "display capture requires at least one display",
-        ));
-    }
-    displays.sort_by(|left, right| {
-        left.physical_bounds
-            .top
-            .cmp(&right.physical_bounds.top)
-            .then_with(|| left.physical_bounds.left.cmp(&right.physical_bounds.left))
-            .then_with(|| left.id.cmp(&right.id))
-    });
-    displays
-        .into_iter()
-        .map(|display| {
-            let frame = capture_with_options(display.physical_bounds, options)?;
-            frame.validate()?;
-            if frame.bounds != display.physical_bounds {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "captured frame bounds do not match the display",
-                ));
-            }
-            Ok(DisplayCapture { display, frame })
-        })
-        .collect()
-}
-
-pub fn compose_virtual_desktop(captures: &[DisplayCapture]) -> io::Result<CaptureFrame> {
-    let displays: Vec<_> = captures
-        .iter()
-        .map(|capture| capture.display.clone())
-        .collect();
-    let bounds = virtual_desktop_bounds(&displays)?;
-    let width = bounds.width();
-    let height = bounds.height();
-    let stride = width as usize * 4;
-    let length = stride
-        .checked_mul(height as usize)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "frame size overflow"))?;
-    let mut pixels = vec![0_u8; length];
-    let mut capture_duration = Duration::ZERO;
-    let mut cpu_copy_count = 0_u32;
-
-    for capture in captures {
-        capture.frame.validate()?;
-        if capture.frame.bounds != capture.display.physical_bounds {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "captured frame bounds do not match the display",
-            ));
-        }
-        let destination_x = capture.frame.bounds.left.saturating_sub(bounds.left) as usize * 4;
-        let destination_y = capture.frame.bounds.top.saturating_sub(bounds.top) as usize;
-        let row_bytes = capture.frame.width as usize * 4;
-        for row in 0..capture.frame.height as usize {
-            let source_start = row * capture.frame.stride;
-            let destination_start = (destination_y + row) * stride + destination_x;
-            pixels[destination_start..destination_start + row_bytes]
-                .copy_from_slice(&capture.frame.pixels[source_start..source_start + row_bytes]);
-        }
-        capture_duration = capture_duration.max(capture.frame.capture_duration);
-        cpu_copy_count = cpu_copy_count.saturating_add(capture.frame.cpu_copy_count);
-    }
-
-    let frame = CaptureFrame {
-        bounds,
-        width,
-        height,
-        stride,
-        format: PixelFormat::Bgra8,
-        pixels: Arc::from(pixels),
-        capture_duration,
-        cpu_copy_count: cpu_copy_count.saturating_add(1),
-    };
-    frame.validate()?;
-    Ok(frame)
-}
-
-fn capture_displays_with(
-    display_provider: &impl DisplayProvider,
-    capture_backend: &impl CaptureBackend,
-) -> io::Result<Vec<DisplayCapture>> {
-    let mut displays = display_provider.displays()?;
-    if displays.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "display capture requires at least one display",
-        ));
-    }
-    displays.sort_by(|left, right| {
-        left.physical_bounds
-            .top
-            .cmp(&right.physical_bounds.top)
-            .then_with(|| left.physical_bounds.left.cmp(&right.physical_bounds.left))
-            .then_with(|| left.id.cmp(&right.id))
-    });
-
-    displays
-        .into_iter()
-        .map(|display| {
-            let frame = capture_backend.capture(display.physical_bounds)?;
-            frame.validate()?;
-            if frame.bounds != display.physical_bounds {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "captured frame bounds do not match the display",
-                ));
-            }
-            Ok(DisplayCapture { display, frame })
-        })
-        .collect()
+    capture_with_backend(
+        &SystemDisplayProvider,
+        &SystemCaptureBackend,
+        options,
+        || false,
+    )
 }
 
 pub fn capture_virtual_desktop() -> io::Result<VirtualDesktopCapture> {
