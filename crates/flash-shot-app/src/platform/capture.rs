@@ -1,3 +1,10 @@
-//! Compatibility exports for capture infrastructure owned by the Windows crate.
+//! Application capture boundary: shared contracts and the current native adapter.
 
-pub use flash_shot_infra_windows::capture::*;
+pub use flash_shot_infra_windows::capture::{
+    SystemCaptureBackend, capture_displays, capture_displays_with_options, capture_virtual_desktop,
+    capture_with_options,
+};
+pub use flash_shot_platform::capture::{
+    CaptureBackend, CaptureFrame, CaptureOptions, DisplayCapture, PixelColor, PixelFormat,
+    VirtualDesktopCapture, compose_virtual_desktop,
+};

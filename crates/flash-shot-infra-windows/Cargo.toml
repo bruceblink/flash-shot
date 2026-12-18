@@ -19,6 +19,7 @@ synthetic-audio-fixture = []
 async-channel.workspace = true
 flash-shot-domain.workspace = true
 flash-shot-image.workspace = true
+flash-shot-platform.workspace = true
 log.workspace = true
 
 [target.'cfg(windows)'.dependencies]
