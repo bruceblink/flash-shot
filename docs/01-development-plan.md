@@ -50,7 +50,7 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 - S2c：读取失败、不可用端点、Start 失败、已有目标保护及 FFmpeg 创建失败已验收。见 [读取失败](76-s2c-native-audio-read-failure-retry-acceptance-2026-12-17.md)、
   [不可用端点](78-s2c-unavailable-endpoint-startup-retry-acceptance-2026-12-17.md)、[Start 失败](80-s2c-native-audio-start-failure-retry-acceptance-2026-12-17.md)、
   [已有目标保护](81-s2c-native-audio-start-failure-existing-destination-acceptance-2026-12-17.md)、[FFmpeg 创建失败](82-s2c-ffmpeg-spawn-failure-acceptance-2026-12-17.md)。
-  截至本次核查，[PR #59](https://github.com/bruceblink/flash-shot/pull/59) 为提前退出候选，尚未合并，[Windows CI](https://github.com/bruceblink/flash-shot/actions/runs/50192616010) 未结束。不得据此关闭 S2c。
+  [PR #59](https://github.com/bruceblink/flash-shot/pull/59) 已通过 [Windows CI](https://github.com/bruceblink/flash-shot/actions/runs/50192616010) 并 Rebase 合并为 `3bb9406b5c85eff236fa3d11684ccd58b70750aa`；合并树与候选树一致。见 [提前退出合同](83-s2c-ffmpeg-early-exit-contract.md)。实际 FFmpeg 四种提前退出、合成输入重试、已有目标保护及并发启动诊断属于本次验收范围。原生证据工件已上传，本次仅独立核对其元数据。真实音频设备仍未验收，不得据此关闭 S2c。
 - macOS/Linux：纯领域和图像能力可复用，但尚未具备经过原生验收的产品级捕获后端。非 Windows 桩或 UI 编译结果不等于平台支持。
 
 ## 3. 优先级与执行顺序
@@ -60,7 +60,7 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 
 ### 阶段 0：当前 Windows 录屏回归收敛（S2c）
 
-- [ ] PR #59 完成准确候选提交的 Windows 专项验收与 Rebase 合并；核对实际检出树和合并结果。
+- [x] PR #59 完成准确候选提交的 Windows 专项 CI 与 Rebase 合并；核对候选和合并树一致。
 - [ ] 汇总准备、创建、立即退出、Start、活动读取、停止、取消及清理未确认等失败类别，对已有证据去重。只补尚有风险或发生真实回归的场景。
 - [ ] 将实际设备断开和真实录屏音频异常归入 阶段 2 的物理设备门禁，不在合成测试上重复宣称设备验收。
 
@@ -78,7 +78,7 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 
 完成条件：真实 macOS 桌面执行快捷键→选择→标注→Copy/Save/Pin/Cancel，验证截图像素、复制消费者、保存结果、权限恢复、窗口和任务清理。
 Windows 对应路径回归通过。普通 macOS CI 通过不等于真实桌面验收。首批 macOS 目标设备与最低系统版本在 CP1 确定。
-D1 的 macOS Retina/混合缩放和 Windows 高 DPI/多显示器验证并入 P4；CP2 已须满足真实目标屏幕的物理坐标契约。
+D1 的 macOS Retina/混合缩放和 Windows 高 DPI/多显示器验证并入阶段 4；CP2 已须满足真实目标屏幕的物理坐标契约。
 
 ### 阶段 2：两平台录屏与音频产品闭环（S2b/S2c）
 
