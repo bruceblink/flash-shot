@@ -239,6 +239,7 @@ FFmpeg 能力快照：
 - [B9 原生验收记录](docs/09-b9-native-acceptance-2026-12-13.md)
 
 - [产品需求](docs/requirements.md)
+- [软件产品设计](docs/product-design.md)
 - [开发设计思路](docs/architecture.md)
 - [主线开发计划](docs/01-development-plan.md)
 - [2026-12-11 代码审查报告](docs/04-code-review-2026-12-11.md)

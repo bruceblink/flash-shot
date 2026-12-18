@@ -2,7 +2,7 @@
 
 更新日期：2026-12-18
 
-本文档说明 Flash Shot 的组件职责、依赖方向、生命周期、验证边界和设计约束。
+本文档说明 Flash Shot 的组件职责、依赖方向、生命周期、验证边界和设计约束。用户交互与验收场景见 [软件产品设计](product-design.md)。
 版本目标、执行顺序与切片状态只写入[主线开发计划](01-development-plan.md)；产品需求、Windows 验收、分发和 Linux 可行性文档
 只记录各自职责内的事实，不得复制或改写路线图与架构决策。
 
@@ -75,15 +75,37 @@ flash-shot-bin
 未来是否提取独立 `flash-shot-ui` 或 `flash-shot-acceptance`，取决于稳定的依赖和发布边界；当前先在应用库内按职责
 拆分模块，不预先增加 crate 或二进制。开发工具继续作为库模块，避免把验收路径误发布为用户程序。
 
-### 跨平台适配设计约束（候选，尚未实现）
+### 跨平台适配设计与实现边界（设计目标，尚未完成）
 
-Windows 已验收路径作为行为基线，按实际依赖关系逐步抽取私有平台接口，不预先建立公共 API 或替换 GPUI Kit。
-共享领域、图像、标注、设置格式和应用状态机；各平台拥有捕获、显示器坐标、剪贴板、快捷键、菜单栏/托盘、
-窗口层级、权限、目录及录屏资源的具体适配器。组合根按目标平台选择实现，不将 Windows HWND、COM 或平台线程约束
-泄漏给共享领域。可选能力通过显式能力和错误状态呈现，禁止假成功桩。
-候选 macOS 后端使用 ScreenCaptureKit、Accessibility 和原生剪贴板接口；Linux 分别研究 X11 与 portal/PipeWire。
-这只是设计方向，不代表接口、依赖 crate、最低系统版本或任何原生能力已验收。
-平台原生事件循环、权限、物理像素、取消及资源所有权必须分别验证；任务与顺序见主线开发计划。
+Windows 已验收路径是行为基线。当前 `flash-shot-app/src/platform/{capture,display,clipboard,shortcut}.rs` 等模块直接重导出 Windows 基础设施 API；应用 Cargo.toml 也无条件依赖 Windows 基础设施库（包括合成音频开发依赖）。Windows 基础设施内已经存在 `CaptureBackend`、`DisplayProvider`、`ClipboardService` 和 `ClipboardCommitGate`；应先复用这些产品导向的契约，不再发明第二套捕获/导出框架。
+
+目标依赖方向（不是现有文件列表）：
+
+```text
+flash-shot-bin（唯一组合根、目标平台装配）
+  -> flash-shot-app（GPUI、用例、平台选择、持久化策略）
+       -> 产品内部平台接口（按 CP1 小步提取）
+       -> flash-shot-image -> flash-shot-domain
+       -> flash-shot-infra-windows / macOS 适配 / Linux 适配
+```
+
+平台契约优先留在现有适当模块或私有边界，只有出现反向依赖、稳定的复用或明确生命周期需求才新增基础设施 crate；若新增私有平台契约 crate，被应用及具体 adapter 单向依赖，不依赖应用或 GPUI。Windows 原生实现保持独立；macOS/Linux 适配位置按首个实际后端确定，不能让 Windows 类型成为新平台接口的依赖。禁止创建对外公共 API、第二生产入口或提前泛化插件接口。
+
+#### 产品内部平台契约
+
+以下名称表示机制，不要求同一次 PR 引入全部 trait 或改写现有 API：
+
+- 捕获、显示：复用 `CaptureBackend`、`DisplayProvider`、`CaptureOptions`、`DisplayInfo`、`CaptureFrame`、`PhysicalRect` 及现有校验。请求携带显示/窗口/区域、光标选项、操作标识及取消上下文；返回明确的目标与帧映射。平台目标 ID 不持久化为跨重启稳定身份，不暴露 HWND、COM 或 Objective-C 句柄。
+- 显示映射：每个显示器分别记录实际原生几何、逻辑坐标、物理像素尺寸、变换、缩放、旋转和拓扑代次。原点、Y 方向和 DPI 由适配层显式转换；禁止对整个混合缩放桌面乘单一比例。负坐标、间隙、边界取整及裁切采用可重复规则。保持现有物理 `PhysicalRect` 和帧校验；若 macOS 的跨屏选区无法证明统一像素语义，先限制在同一显示器，明确反馈并在 D1 完成跨屏前不宣传支持，不修改 Windows 已验收行为。
+- 帧生命周期：捕获帧在后台得到可验证的 BGRA8 像素、宽高、stride、物理边界和耗时；系统帧与纹理不得在生命周期结束后继续访问。必要的颜色/alpha 转换只在 adapter 边界发生，测试行填充和像素通道。覆盖层在成功获取底图后打开；显示重排、目标消失或权限撤销使该代次失效。
+- 剪贴板：复用 `ClipboardService` / `ClipboardCommitGate`，在系统实际不可逆写入前检查取消和所有权。Windows 保持 PNG/DIB 兼容，macOS 候选原生剪贴板格式由独立消费者测试确认。解码与编码继续复用图像层；取消发生在提交前不得清空原剪贴板。
+- 快捷键与菜单：保持 `ShortcutAction` 的动作语义、用户配置和冲突/释放行为。平台修饰键及原生注册/回调不同；原生事件送入应用，通过一次会话许可去重。未注册不得显示为已启用；调用系统设置或再次检查授权必须由用户触发。
+- 窗口/输入：窗口可见、实际焦点、层级、坐标与清理凭据区分。GPUI/原生窗口操作在各平台允许的事件线程执行；后台只处理数据和任务。控件目标、模拟滚轮等采用明确的可选能力。系统权限/输入无法满足时禁用该动作，并保留合法手动方案。
+- 目录、单实例、进程：沿用现有数据版本和原子写入；默认路径由平台适配决定。平台拥有外部子进程的回收/等待；超时且所有权未确认则保留 Blocked 与清理诊断。禁止把现有 Windows Job Object/WASAPI 的实现或判断直接套在 macOS/Linux。
+- 权限/能力：建议区分 Unsupported、NotDetermined、Denied、Available、TemporarilyUnavailable（英文仅为候选结构化分类）。区分平台/系统版本不支持、权限未决定/拒绝、外部依赖缺失与临时失败；不将一切映射为通用 I/O 错误，也不调用平台 API 前假定已授权。启动、截图、OCR、录屏、辅助输入的能力检查应互相独立。
+- macOS 候选 ScreenCaptureKit、Accessibility、NSPasteboard 和系统原生快捷键/菜单，仅 CP1/CP2 的宿主试验证明依赖、API、系统版本及线程行为后才能选定。通过独立应用包测试权限身份的实际行为；Linux 候选 X11 与 portal/PipeWire，按 [Linux 平台可行性验证](linux-platform-validation.md) 独立验收。
+
+公共领域、图像、标注、设置版本和应用状态机继续共享。平台适配失败不得更改选区、历史、用户文件或默认能力声明；失败后释放实际拥有的窗口、线程、纹理和授权会话，保留可重试上下文。各平台可用性独立，不阻塞无关的公共用例。接口提取顺序、具体任务和 native test 门禁见 [主线开发计划](01-development-plan.md)。
 
 ### 2.1 可复用截图核心 crate 评估
 

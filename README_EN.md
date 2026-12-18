@@ -387,6 +387,7 @@ It still injects no global input and does not write the system clipboard:
 - [B9 native acceptance record (Chinese)](docs/09-b9-native-acceptance-2026-12-13.md)
 
 - [Product requirements (Chinese)](docs/requirements.md)
+- [Software product design (Chinese)](docs/product-design.md)
 - [Development design (Chinese)](docs/architecture.md)
 - [Mainline development plan (Chinese)](docs/01-development-plan.md)
 - [Code review dated 2026-12-11 (Chinese)](docs/04-code-review-2026-12-11.md)
