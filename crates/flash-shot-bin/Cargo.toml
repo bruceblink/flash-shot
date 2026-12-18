@@ -25,5 +25,5 @@ mimalloc.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 winres.workspace = true
