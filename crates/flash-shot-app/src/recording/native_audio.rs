@@ -206,7 +206,15 @@ fn run_session<C: ChildSide>(
     }
     // FFmpeg can be probing its raw input, so never wait on progress before
     // starting native capture. Child-spawn and native Start must both succeed.
-    audio.start()?;
+    if let Err(primary) = audio.start() {
+        // A child may exit while Start is pending. Retain both errors if
+        // the child has already exited rather than masking its diagnostic.
+        return Err(match child.exited() {
+            Err(exit) => io::Error::new(primary.kind(), format!("{primary}; {exit}")),
+            Ok(true) => io::Error::new(primary.kind(), format!("{primary}; {}", premature_exit())),
+            Ok(false) => primary,
+        });
+    }
     let audio_started = origin.elapsed();
     if child.exited()? {
         return Err(premature_exit());
@@ -1102,6 +1110,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn s2c_start_failure_retains_concurrent_child_exit_error() {
+        struct ExitsDuringStart(bool);
+        impl ChildSide for ExitsDuringStart {
+            fn exited(&mut self) -> io::Result<bool> {
+                if std::mem::replace(&mut self.0, true) {
+                    Err(io::Error::other("FFmpeg exited with fixture diagnostic"))
+                } else {
+                    Ok(false)
+                }
+            }
+            fn snapshot(&self) -> io::Result<RecordingProgress> {
+                Ok(RecordingProgress::default())
+            }
+        }
+        let mut audio = Audio {
+            start_fail: true,
+            ..Audio::default()
+        };
+        let commands = RecordingCommands::new();
+        let (events, rx) = async_channel::bounded(8);
+        let error = execute_session(
+            &mut audio,
+            |_| Ok(ExitsDuringStart(false)),
+            &commands,
+            &events,
+            WAIT,
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("start failed"), "{message}");
+        assert!(
+            message.contains("FFmpeg exited with fixture diagnostic"),
+            "{message}"
+        );
+        assert!(audio.joined && audio.aborted);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

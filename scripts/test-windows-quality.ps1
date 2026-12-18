@@ -313,6 +313,9 @@ try {
     if ($env:FLASH_SHOT_S2C_FFMPEG_SPAWN_FAILURE_REQUIRED -eq 'true' -and $env:FLASH_SHOT_S2C_UNAVAILABLE_ENDPOINT_REQUIRED -ne 'true') {
       throw 'FFmpeg spawn failure gate requires the unavailable endpoint gate.'
     }
+    if ($env:FLASH_SHOT_S2C_FFMPEG_EARLY_EXIT_REQUIRED -eq 'true' -and $env:FLASH_SHOT_S2C_NATIVE_FAILURE_REQUIRED -ne 'true') {
+      throw 'FFmpeg early exit gate requires the active audio failure/retry gate.'
+    }
     if ($env:FLASH_SHOT_B5_PROBE_REQUIRED -eq 'true') {
       if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Real FFmpeg support gate requires a disposable hosted Windows runner.'
@@ -724,6 +727,55 @@ try {
               Set-Content -LiteralPath (Join-Path $spawnFailureRoot 'gate.txt')
           } finally {
             $env:FLASH_SHOT_S2C_FFMPEG_SPAWN_FAILURE_ROOT = $previousSpawnFailureRoot
+          }
+        }
+        if ($env:FLASH_SHOT_S2C_FFMPEG_EARLY_EXIT_REQUIRED -eq 'true') {
+          $previousEarlyExitRoot = $env:FLASH_SHOT_S2C_FFMPEG_EARLY_EXIT_ROOT
+          $earlyExitRoot = Join-Path $evidence 's2c-ffmpeg-early-exit-retry'
+          try {
+            $env:FLASH_SHOT_S2C_FFMPEG_EARLY_EXIT_ROOT = $earlyExitRoot
+            Invoke-CheckedCargo -Name 's2c-ffmpeg-early-exit-retry' -CargoArgs @('test','--locked','-p','flash-shot-app','--lib','--all-features','--target','x86_64-pc-windows-msvc','recording::native_audio::real_media::early_exit::s2c_real_native_ffmpeg_early_exit_and_retry_when_requested','--','--exact','--nocapture')
+            $log = Get-Content -Raw -LiteralPath (Join-Path $evidence 's2c-ffmpeg-early-exit-retry.log')
+            $report = Get-Content -Raw -LiteralPath (Join-Path $earlyExitRoot 'report.json') | ConvertFrom-Json
+            if ([regex]::Matches($log,'S2C_NATIVE_FFMPEG_EARLY_EXIT_RETRY_PASS synthetic=true cases=4 physical_capture=false').Count -ne 1 -or
+                $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored;' -or
+                $report.schema_version -ne 1 -or $report.physical_capture_performed -ne $false -or
+                $report.staging_absent -ne $true -or @($report.cases).Count -ne 4) {
+              throw 'Invalid FFmpeg early exit receipt.'
+            }
+            foreach ($name in @('zero-absent','zero-existing','nonzero-absent','nonzero-existing')) {
+              $cases = @($report.cases | Where-Object { $_.name -ceq $name })
+              if ($cases.Count -ne 1) { throw "Missing or duplicate early exit case: $name" }
+              $case = $cases[0]
+              $nonzero = $name.StartsWith('nonzero-')
+              $existing = $name.EndsWith('-existing')
+              $expected = if ($nonzero) { 'FFmpeg exited with' } else { 'FFmpeg exited before confirmed audio drain' }
+              if ($case.nonzero_exit -ne $nonzero -or $case.existing_destination -ne $existing -or
+                  $case.cleanup_confirmed -ne $true -or $case.destination_preserved -ne $true -or
+                  $case.single_failure -ne $true -or $case.message -cnotmatch $expected -or
+                  $null -eq $case.elapsed_ms -or $case.elapsed_ms -lt 0 -or $case.elapsed_ms -gt 25000) {
+                throw "Invalid early exit case: $name"
+              }
+              $media = Join-Path $earlyExitRoot "$name.mp4"
+              if ($existing) {
+                if ($null -ne $case.retry_media_bytes -or (Get-Content -Raw -LiteralPath $media) -cne 'pre-existing destination bytes') {
+                  throw "Existing destination changed: $name"
+                }
+              } elseif ($case.retry_media_bytes -le 0 -or (Get-Item -LiteralPath $media).Length -ne $case.retry_media_bytes) {
+                throw "Missing retry media: $name"
+              }
+            }
+            $names = @(Get-ChildItem -LiteralPath $earlyExitRoot -Force | ForEach-Object { $_.Name } | Sort-Object)
+            if (($names -join '|') -cne 'nonzero-absent.mp4|nonzero-existing.mp4|report.json|unrelated.txt|zero-absent.mp4|zero-existing.mp4' -or
+                (Get-Content -Raw -LiteralPath (Join-Path $earlyExitRoot 'unrelated.txt')) -cne 'preserve unrelated file' -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $ffmpeg).Hash.ToLowerInvariant() -cne $toolHash -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $ffprobe).Hash.ToLowerInvariant() -cne $probeHash) {
+              throw 'Invalid early exit artifacts or FFmpeg binary identity.'
+            }
+            'PASS: tracked FFmpeg early exit matrix and same-path retries; physical audio not verified' |
+              Set-Content -LiteralPath (Join-Path $earlyExitRoot 'gate.txt')
+          } finally {
+            $env:FLASH_SHOT_S2C_FFMPEG_EARLY_EXIT_ROOT = $previousEarlyExitRoot
           }
         }
         if ($env:FLASH_SHOT_S2B_PIPE_REQUIRED -eq 'true') {

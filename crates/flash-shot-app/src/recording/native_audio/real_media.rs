@@ -4,6 +4,8 @@ use crate::dev_tools::{decode_audio_video, probe_audio_media_with_timing};
 use flash_shot_infra_windows::audio_session::audio_pipeline::AudioPipeline;
 use std::fs;
 
+#[path = "real_media/early_exit.rs"]
+mod early_exit;
 #[path = "real_media/spawn_failure.rs"]
 mod spawn_failure;
 #[path = "real_media/start_failure.rs"]
@@ -22,6 +24,7 @@ pub(super) fn log_fixture_diagnostics(process: &RecordingProcess) {
         || std::env::var_os(unavailable_endpoint::UNAVAILABLE_EVIDENCE_ENV).is_some()
         || std::env::var_os(start_failure::START_FAILURE_EVIDENCE_ENV).is_some()
         || std::env::var_os(spawn_failure::SPAWN_FAILURE_EVIDENCE_ENV).is_some()
+        || std::env::var_os(early_exit::EVIDENCE_ENV).is_some()
     {
         eprintln!(
             "S2B_NATIVE_MEDIA_FFMPEG_DIAGNOSTICS:\n{}",
