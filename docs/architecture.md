@@ -1,6 +1,6 @@
 # 开发设计思路
 
-更新日期：2026-10-31
+更新日期：2026-12-18
 
 本文档说明 Flash Shot 的组件职责、依赖方向、生命周期、验证边界和设计约束。
 版本目标、执行顺序与切片状态只写入[主线开发计划](01-development-plan.md)；产品需求、Windows 验收、分发和 Linux 可行性文档
@@ -44,11 +44,11 @@
 
 ## 1. 设计目标与约束
 
-Flash Shot 是 Windows-first 的原生 Rust/GPUI 截图与录屏工具。设计优先保证低延迟、物理像素正确、失败可恢复、
+Flash Shot 是面向 Windows、macOS 和后续 Linux 的原生 Rust/GPUI 截图与录屏工具，Windows 与 macOS 为一级产品目标。当前生产实现仍以 Windows 为基线。设计优先保证低延迟、物理像素正确、失败可恢复、
 资源有界和 UI 可验证，不以拆分数量或新功能数量作为架构目标。
 
 1. GPUI 只负责界面、输入和呈现，不拥有领域规则或 Windows API 细节。
-2. 平台 API 藏在描述产品操作和错误的接口后，平台实现集中在 `flash-shot-infra-windows`。
+2. 平台 API 藏在描述产品操作和错误的接口后，目前原生实现集中在 `flash-shot-infra-windows`；新增平台适配器不应向业务层泄漏系统专属类型。
 3. 截图帧（`CaptureFrame`）是不可变像素所有者；预览、标注合成、复制和保存不得无谓地往返编码。
 4. 长耗时工作在后台执行器中运行，带取消、操作代次/资源所有者检查和可观察失败状态。
 5. 设置、历史和标注文档带版本；原子写入失败时保留可重试的旧状态。
@@ -56,7 +56,7 @@ Flash Shot 是 Windows-first 的原生 Rust/GPUI 截图与录屏工具。设计�
 
 ## 2. 当前工作区与依赖方向
 
-当前实现是五个 Cargo workspace 成员，根目录默认只选择 `crates/flash-shot-bin`：
+当前工作区包含五个产品相关 Cargo workspace 成员及一个 GPUI Kit 实验成员，根目录默认只选择 `crates/flash-shot-bin`：
 
 ```text
 flash-shot-bin
@@ -74,6 +74,16 @@ flash-shot-bin
 
 未来是否提取独立 `flash-shot-ui` 或 `flash-shot-acceptance`，取决于稳定的依赖和发布边界；当前先在应用库内按职责
 拆分模块，不预先增加 crate 或二进制。开发工具继续作为库模块，避免把验收路径误发布为用户程序。
+
+### 跨平台适配设计约束（候选，尚未实现）
+
+Windows 已验收路径作为行为基线，按实际依赖关系逐步抽取私有平台接口，不预先建立公共 API 或替换 GPUI Kit。
+共享领域、图像、标注、设置格式和应用状态机；各平台拥有捕获、显示器坐标、剪贴板、快捷键、菜单栏/托盘、
+窗口层级、权限、目录及录屏资源的具体适配器。组合根按目标平台选择实现，不将 Windows HWND、COM 或平台线程约束
+泄漏给共享领域。可选能力通过显式能力和错误状态呈现，禁止假成功桩。
+候选 macOS 后端使用 ScreenCaptureKit、Accessibility 和原生剪贴板接口；Linux 分别研究 X11 与 portal/PipeWire。
+这只是设计方向，不代表接口、依赖 crate、最低系统版本或任何原生能力已验收。
+平台原生事件循环、权限、物理像素、取消及资源所有权必须分别验证；任务与顺序见主线开发计划。
 
 ### 2.1 可复用截图核心 crate 评估
 

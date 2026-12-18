@@ -8,16 +8,16 @@
 
 Flash Shot is a high-performance native screenshot and screen recording application built with Rust and [GPUI](https://www.gpui.rs/). It uses Snow Shot's proven workflows as product research without inheriting its Tauri, WebView, React, or customized Excalidraw architecture.
 
-The project is Windows-first. Startup time, capture latency, mixed-DPI correctness, stability, and predictable resource ownership are acceptance requirements rather than later optimization work.
+Windows and macOS are first-tier target platforms, with Linux as a follow-up desktop target. Startup time, capture latency, mixed-DPI correctness, stability, and predictable resource ownership are acceptance requirements rather than later optimization work.
 
 ## Status
 
-The current mainline implements native Windows capture, annotation, scrolling capture, and an FFmpeg-based recording workflow. The engineering shell borrows the thin entry point, module layout, Tokio background runtime, and native resource packaging patterns proven in `synchub-desktop` and `hiposter`. The production UI uses the GPUI API directly, without calling `gpui-component` directly.
+Flash Shot targets native desktop capture on Windows, macOS, and later Linux. The current mainline implements native Windows capture, annotation, scrolling capture, and an FFmpeg-based recording workflow. The engineering shell borrows the thin entry point, module layout, Tokio background runtime, and native resource packaging patterns proven in `synchub-desktop` and `hiposter`. The production UI uses the GPUI API directly, without calling `gpui-component` directly.
 
 The current `gpui` dependency uses the published `gpui-kit 1.0.0` package (official GPUI / Platform 0.3.0 default backend). Kit owns the platform entry point; there is no separate legacy GPUI Pre Platform dependency. See the root `Cargo.toml` and the [GPUI Kit 1.0 upgrade acceptance contract](docs/57-gpui-kit-1-upgrade-contract.md).
 
 The source version remains `0.2.1`. Published versions are identified by published GitHub Releases. Post-`v0.2.1` mainline changes appear under Unreleased in [CHANGELOG](CHANGELOG.md), not as a new release.
-B10, B3 and B8 save protection and the GPUI Kit 0.13.0 upgrade have been merged with native Windows acceptance. B9 history retention protection has passed Windows filesystem and application logic acceptance and is merged. Q1a test isolation and Q1b toolchain/release gate alignment have passed acceptance and been merged; B4 scrolling-stitch row loss is fixed and merged with exact-pixel native Cancel/Copy/Save acceptance; B11a background scroll matching and verified join reuse have passed acceptance and merged; B11b resource budgets and cooperative cancellation have passed deterministic and native scroll/export acceptance and are merged; B5-OCR bounded process output and actual Tesseract support checks have passed and merged; B5-Probe bounded FFmpeg output handling and actual FFmpeg/Tesseract checks have passed and merged; B6a worker completion and pause-stop have passed acceptance and merged; B6b1 normal quit coordination and startup admission have passed acceptance and merged; B6b2 bounded cleanup and synthetic FFmpeg MP4 decoding have passed acceptance and merged; four native recording quit scenarios and independently decoded MP4s have passed acceptance and merged; probe shutdown cleanup and B7 terminal events remain open; see the [mainline development plan](docs/01-development-plan.md).
+Windows and macOS are first-tier product targets; Linux is a follow-up desktop target. Windows is currently the only platform with native core-workflow acceptance. B1–B11, Q1a/Q1b, GPUI Kit 1.0.0 and S2a have passed their documented acceptance scopes, including B6b2 probe shutdown and B7 terminal recovery. S2b/S2c are partially accepted; physical audio, default audio recording and the remaining failure matrix are not complete. See the [mainline development plan](docs/01-development-plan.md).
 
 The repository currently includes:
 
@@ -37,7 +37,7 @@ the real-environment matrix.
 
 ## Download and security notice
 
-Prebuilt binaries are distributed only through [GitHub Releases](https://github.com/bruceblink/flash-shot/releases).
+Currently distributed assets are Windows-only. Prebuilt binaries are distributed only through [GitHub Releases](https://github.com/bruceblink/flash-shot/releases).
 The existing Windows installer and portable release policy explicitly allows unsigned assets, so the GitHub Release workflow
 does not require or use `WINDOWS_SIGNING_CERTIFICATE_BASE64` or
 `WINDOWS_SIGNING_CERTIFICATE_PASSWORD`. Windows may show a SmartScreen or unknown-publisher warning.

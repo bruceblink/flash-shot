@@ -8,16 +8,16 @@
 
 Flash Shot 是一款使用 Rust 和 [GPUI](https://www.gpui.rs/) 构建的高性能原生截图与录屏工具。项目以 Snow Shot 已验证的实用工作流作为需求参考，但不继承其 Tauri、WebView、React 和定制 Excalidraw 架构。
 
-项目优先支持 Windows。启动速度、截图延迟、混合 DPI 正确性、稳定性以及可预测的资源生命周期，都是产品验收要求，而不是后期优化项。
+Windows 与 macOS 是一级目标平台，Linux 是后续目标平台。启动速度、截图延迟、混合 DPI 正确性、稳定性以及可预测的资源生命周期，都是产品验收要求，而不是后期优化项。
 
 ## 当前状态
 
-当前主线已完成 Windows 原生截图、标注、滚动截图和基于 FFmpeg 的录屏工作流。工程骨架参考了 `synchub-desktop` 与 `hiposter` 中经过验证的精简入口、模块组织、Tokio 后台运行时和原生资源打包方式。生产界面直接使用原生 GPUI API，不直接调用 `gpui-component`。
+Flash Shot 的目标是 Windows、macOS 和后续 Linux 的原生桌面截图软件。当前主线已完成 Windows 原生截图、标注、滚动截图和基于 FFmpeg 的录屏工作流。工程骨架参考了 `synchub-desktop` 与 `hiposter` 中经过验证的精简入口、模块组织、Tokio 后台运行时和原生资源打包方式。生产界面直接使用原生 GPUI API，不直接调用 `gpui-component`。
 
 当前 `gpui` 使用发布版 `gpui-kit 1.0.0`（默认后端为官方 GPUI / Platform 0.3.0），由 Kit 统一提供平台启动入口，不独立依赖旧 GPUI Pre Platform。版本配置见根目录 `Cargo.toml`；原生验收要求见 [GPUI Kit 1.0 升级合同](docs/57-gpui-kit-1-upgrade-contract.md)。
 
 当前源码版本为 `0.2.1`；正式版本以 GitHub Releases 上的已发布记录为准。自 `v0.2.1` 以来的主线变更记入 [CHANGELOG](CHANGELOG.md) 的 Unreleased 段，不视为已发布内容。
-B10、B3、B8 的保存保护及 GPUI Kit 0.13.0 升级已合并并通过各自的 Windows 验收。B9 历史清理保护已通过 Windows 文件系统与应用逻辑验收并合并。Q1a 测试隔离与 Q1b 工具链/发布门禁统一已验收合并；B4 滚动拼接少行问题已通过 Windows 原生 Cancel/Copy/Save 精确像素验收并合并，B11a 后台滚动计算和已验重叠复用已验收合并，B11b 资源预算及协作取消已通过确定性回归和原生滚动导出验收并合并；B5-OCR 已通过双管道回归及真实 Tesseract 支持检查并合并；B5-Probe 已通过双管道回归和实际 FFmpeg/Tesseract 支持检查并合并；B6a 工作线程完成凭据及暂停停止已验收合并；B6b1 正常退出协调与启动登记已验收合并；B6b2 异常回收及 FFmpeg 合成 MP4 解码切片已验收合并；四种真实退出场景及实际录屏 MP4 独立解码已验收合并；探测任务退出回收及 B7 终止事件仍待验收，见 [主线开发计划](docs/01-development-plan.md)。
+Windows 与 macOS 是一级产品目标，Linux 是后续桌面目标。当前只有 Windows 具有已验收的原生核心流程。B1～B11、Q1a/Q1b、GPUI Kit 1.0.0 和 S2a 已在记录的范围内验收，包含 B6b2 探测任务退出回收及 B7 终止状态恢复。S2b/S2c 部分验收，真实音频、默认音频录制路径和剩余失败矩阵尚未完成。见 [主线开发计划](docs/01-development-plan.md)。
 
 当前已包含：
 
@@ -36,7 +36,7 @@ B10、B3、B8 的保存保护及 GPUI Kit 0.13.0 升级已合并并通过各自�
 
 ## 下载与安全提示
 
-预编译版本只通过 [GitHub Releases](https://github.com/bruceblink/flash-shot/releases) 发布。
+当前分发资产仅支持 Windows。预编译版本只通过 [GitHub Releases](https://github.com/bruceblink/flash-shot/releases) 发布。
 当前 Windows 安装器和便携版默认采用明确记录的未签名分发策略，因此现有 GitHub Release 工作流不需要
 配置 `WINDOWS_SIGNING_CERTIFICATE_BASE64` 或 `WINDOWS_SIGNING_CERTIFICATE_PASSWORD`。
 Windows 可能显示 SmartScreen 或“未知发布者”警告；请只从上述页面下载，核对随附的 SHA-256
