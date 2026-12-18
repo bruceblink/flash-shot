@@ -1,0 +1,39 @@
+name: macOS Apple Silicon production build probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-production-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  production-build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test probe
+        run: python -m unittest discover -s .github/macos-host -p 'test_*.py' -v
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - name: Build and verify production executable architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/macos-host/build_probe.py | tee "$RUNNER_TEMP/macos-production-build.json"
+      - name: Upload production build evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-production-build
+          path: ${{ runner.temp }}/macos-production-build.json
+          if-no-files-found: error
+          retention-days: 7
