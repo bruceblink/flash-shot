@@ -12,7 +12,7 @@ Windows 和 macOS 是一级目标平台，Linux 是后续目标平台。现有 W
 不承诺所有平台采用相同系统 API 或同时实现全部可选能力。平台差异要通过能力状态、权限提示和降级策略明确呈现。
 
 - Windows：保持现有生产能力及验收门禁，完成录屏音频和显示环境收敛。
-- macOS：进入主线优先研发范围；先实现截图核心闭环，再逐步补齐高级能力。首批建议优先 Apple Silicon 原生环境；Intel 支持范围、最低版本及发行方式待实测和确认。
+- macOS：进入主线优先研发范围；先实现截图核心闭环，再逐步补齐高级能力。仅支持 Apple Silicon（ARM64）；不开发、构建、测试或发行 Intel Mac/x86_64 macOS 及 Universal Binary。最低 macOS 版本和发行方式待实测和确认。
 - Linux：完成平台边界后分别推进 Wayland 与 X11，不承诺以 X11 兼容层绕过 Wayland 授权。
 - 浏览器、移动端和通用协作白板不纳入当前桌面产品路线。
 
@@ -81,7 +81,7 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 #### CP1：平台边界和原生构建（P0）
 
 - [ ] CP1a：审计并提取截图/显示接口的最小公共边界。起点：`crates/flash-shot-app/src/platform/{mod,capture,display}.rs`、`crates/flash-shot-infra-windows/src/{capture,display}.rs`、两 crate Cargo.toml。复用已有 `CaptureBackend`/`DisplayProvider`，保留兼容导出及 Windows 原实现，针对调用方建立产品内部访问路径，新增 mock 验证帧校验、边界、排序、错误与取消；无真实桌面的测试不得读取屏幕。交付：依赖图、依赖/类型清单、实现最小 patch、纯测试和 Windows 原生回归。禁止同时改录屏或改设置格式。门槛：现有 Windows 捕获、Copy/Save/Cancel 与负坐标测试通过；macOS 构建所需未移除的 Windows 依赖记录为后续项。
-- [ ] CP1b：macOS 宿主构建与启动。核查 `crates/flash-shot-app/Cargo.toml` 的无条件 Windows 依赖及开发依赖、`crates/flash-shot-bin/src/main.rs` 和 app `src/lib.rs` 组合根、资源和 Win32 句柄调用；按目标平台装配，保留一套二进制入口。实际 Mac 记录芯片、OS/SDK、系统依赖和 Rust 工具链，设置最低系统版本候选。新增/扩展受控宿主 CI 及最小 GPUI 窗口探针，编译、启动、实际可见/获得输入、关闭、重新打开和资源回收；无采集授权不访问桌面。不能用交叉编译或创建了窗口句柄代替可见验收。无 Mac 环境标 BLOCKED，可先完成独立纯逻辑测试，不宣称 CP1b 已完成。
+- [ ] CP1b：macOS 宿主构建与启动。核查 `crates/flash-shot-app/Cargo.toml` 的无条件 Windows 依赖及开发依赖、`crates/flash-shot-bin/src/main.rs` 和 app `src/lib.rs` 组合根、资源和 Win32 句柄调用；按目标平台装配，保留一套二进制入口。使用实际 Apple Silicon Mac（aarch64-apple-darwin）记录芯片、OS/SDK、系统依赖和 Rust 工具链，设置最低系统版本候选；不建立 Intel Mac 构建或验收矩阵。新增/扩展受控宿主 CI 及最小 GPUI 窗口探针，编译、启动、实际可见/获得输入、关闭、重新打开和资源回收；无采集授权不访问桌面。不能用交叉编译或创建了窗口句柄代替可见验收。无 Mac 环境标 BLOCKED，可先完成独立纯逻辑测试，不宣称 CP1b 已完成。
 - [ ] CP1c：能力/权限与窗口基础。起点：`crates/flash-shot-app/src/platform/{shortcut,tray,window_visibility,window_inspector,directory}.rs`、`src/app/workflow/windowing.rs`、`src/lib.rs`。候选仅按需增加内部能力状态/adapter；显式区分 unsupported、权限、暂时失败，普通启动不索取录屏、OCR 或辅助输入权限；验证拒绝、取消、重新检查、窗口实际可见、焦点和关闭。视具体实现选择最小 macOS 应用身份/临时 .app 测试夹具；不提前冻结签名/发行策略。FS-DESK-01。
 
 #### CP2：macOS 核心截图（P0）
@@ -140,7 +140,7 @@ Q2/D1 为持续任务，每次功能切片需要与变更相关的回归。高�
 
 - [ ] REL1：确定实际支持平台、功能范围、具体版本、系统/处理器范围与用户已知限制，更新 README 中英文、CHANGELOG、实际平台部署手册及本计划。当前固定 Windows 分发规则；macOS/Linux 打包范围需新增平台规范并经过批准。不修改当前 0.2.1 源码版本或创建 Tag，直到进入真实版本准备。
 - [ ] REL2-W：Windows 保留 [Release 规范](release-policy.md)、[Windows 分发手册](windows-distribution.md) 的安装器、便携 ZIP、实际 Authenticode 签名模式和签名/校验门禁。若候选跨平台发布工作流变化，保持准确主线 CI 和原有 Windows gate。
-- [ ] REL2-M：Mac 发行先以实际原生应用包验证 bundle 标识、原生架构、依赖、权限、安装/启动/退出、实际签名及公证策略和校验值；不得默认引入 Mac App Store 或未批准的发行渠道，不擅自选择证书或静默降级。明确 Apple Silicon/Intel 与最低系统（CP1b+实际验收），按用户批准的策略更新 Release 规范及脚本。
+- [ ] REL2-M：Mac 发行先以实际原生应用包验证 bundle 标识、原生架构、依赖、权限、安装/启动/退出、实际签名及公证策略和校验值；不得默认引入 Mac App Store 或未批准的发行渠道，不擅自选择证书或静默降级。仅提供通过验收的 Apple Silicon（ARM64）原生发行包，验证实际架构；不构建 Intel Mac 或通用二进制发行资产。最低系统（CP1b+实际验收）及发行渠道仍待确定，按用户批准的策略更新 Release 规范及脚本。
 - [ ] REL2-L：Linux 分发格式与安装依赖/签名等由 CP4 验收后单独确定；验证原生包、桌面集成、卸载与用户权限。不承诺统一安装包或所有发行版。
 - [ ] REL3：准确版本准备提交的 main push CI 全通过，核对源码树及所有适用平台门禁。Tag 前核验实际版本、Tag 不存在及签名策略，按 [Release 规范](release-policy.md) 从同一源码生成实际 Draft 资产。下载复核清单、SHA-256、签名/公证、安装启动、FS-REL-01。全部通过且获授权后公开同一 Draft，再回读 Release、Tag、下载资产与签名状态。失败按规范保留证据，不重打 Tag、不覆盖已公开文件。
 
@@ -150,7 +150,8 @@ Q2/D1 为持续任务，每次功能切片需要与变更相关的回归。高�
 
 - C1 原生打印：按原用户决策暂缓，重新排期才验证图片/PDF 方向、缩放、透明底色及成功/取消/失败。
 - R1 私有截图核心：CP1 允许最小平台边界提取；不预先创建公共 crate、公共 ABI 或额外生产二进制。
-- P3 插件平台（历史编号）：仍为 0.3.0+ 候选，明确权限、FrameStream、资源限制与隔离后再评估；不是阶段 3 中的必要功能。
+- P3 插件平台（历史编号）：仍为 0.3.0+ 候选，明确权限、FrameStream、资源限制与隔离后再评估；不是阶段 3 中的必要功能。不因潜在付费插件提前开发，不把核心功能迁移至付费插件。
+- 商业化：当前不立项。未来若启动，基础版一次性买断，高级插件独立付费；具体功能/权益、价格、插件计费方式、授权与许可证兼容性届时单独决策。当前不开发收费、许可证激活或插件交易系统，不修改现有 AGPL-3.0-only 许可证。
 - 真实 HTTPS 翻译：具备明确服务配置后验收请求、取消、恢复和隐私边界，测试响应不证明远程通过。
 - 高级标注（橡皮擦、聚光灯、滤镜、更多形状/样式）及 Table/LaTeX/Markdown/HTML 识别输出：选定场景后再开发，不阻塞截图核心。
 - 不自动纳入插件市场、通用协作、云同步、浏览器或移动端。

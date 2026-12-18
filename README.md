@@ -8,7 +8,9 @@
 
 Flash Shot 是一款使用 Rust 和 [GPUI](https://www.gpui.rs/) 构建的高性能原生截图与录屏工具。项目以 Snow Shot 已验证的实用工作流作为需求参考，但不继承其 Tauri、WebView、React 和定制 Excalidraw 架构。
 
-Windows 与 macOS 是一级目标平台，Linux 是后续目标平台。启动速度、截图延迟、混合 DPI 正确性、稳定性以及可预测的资源生命周期，都是产品验收要求，而不是后期优化项。
+Windows 与 macOS 是一级目标平台（macOS 仅面向 Apple Silicon/ARM64，不支持 Intel Mac），Linux 是后续目标平台。启动速度、截图延迟、混合 DPI 正确性、稳定性以及可预测的资源生命周期，都是产品验收要求，而不是后期优化项。
+
+当前暂无商业化计划。如未来启动商业化，将采用基础版一次性买断、高级插件另行付费的模式。现有开源许可证不变。
 
 ## 当前状态
 

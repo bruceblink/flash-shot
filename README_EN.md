@@ -8,7 +8,9 @@
 
 Flash Shot is a high-performance native screenshot and screen recording application built with Rust and [GPUI](https://www.gpui.rs/). It uses Snow Shot's proven workflows as product research without inheriting its Tauri, WebView, React, or customized Excalidraw architecture.
 
-Windows and macOS are first-tier target platforms, with Linux as a follow-up desktop target. Startup time, capture latency, mixed-DPI correctness, stability, and predictable resource ownership are acceptance requirements rather than later optimization work.
+Windows and macOS are first-tier target platforms (macOS targets Apple Silicon/ARM64 only, not Intel Macs), with Linux as a follow-up desktop target. Startup time, capture latency, mixed-DPI correctness, stability, and predictable resource ownership are acceptance requirements rather than later optimization work.
+
+There are no commercialization plans at present. If commercialization is pursued in the future, the base edition will be a one-time purchase, with optional advanced plugins paid for separately. The existing open-source license remains unchanged.
 
 ## Status
 
