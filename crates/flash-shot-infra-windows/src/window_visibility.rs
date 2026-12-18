@@ -290,47 +290,53 @@ mod platform {
     use super::NativeWindowCenter;
     use std::io;
 
+    // These functions accept Win32 handles. Until a native adapter exists,
+    // never report a window operation or compositor synchronization as successful.
+    fn unsupported<T>() -> io::Result<T> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "native window visibility control is not implemented on this platform",
+        ))
+    }
+
     pub fn hide(_handle: isize) -> io::Result<bool> {
-        Ok(false)
+        unsupported()
     }
 
     pub fn flush_after_visibility_change() -> io::Result<()> {
-        Ok(())
+        unsupported()
     }
 
     pub fn restore(_handle: isize) -> io::Result<()> {
-        Ok(())
+        unsupported()
     }
 
     pub fn show(_handle: isize) -> io::Result<()> {
-        Ok(())
+        unsupported()
     }
 
     pub fn make_topmost(_handle: isize) -> io::Result<()> {
-        Ok(())
+        unsupported()
     }
 
     pub fn make_not_topmost(_handle: isize) -> io::Result<()> {
-        Ok(())
+        unsupported()
     }
 
     pub fn snapshot_window_center(_handle: isize) -> io::Result<NativeWindowCenter> {
-        Ok(NativeWindowCenter {
-            x_twice: 0,
-            y_twice: 0,
-        })
+        unsupported()
     }
 
     pub fn recenter_window(_handle: isize, _center: NativeWindowCenter) -> io::Result<()> {
-        Ok(())
+        unsupported()
     }
 
     pub fn set_opacity(_handle: isize, _opacity: u8) -> io::Result<()> {
-        Ok(())
+        unsupported()
     }
 
     pub fn set_mouse_through(_handle: isize, _enabled: bool) -> io::Result<()> {
-        Ok(())
+        unsupported()
     }
 }
 
@@ -355,6 +361,39 @@ mod tests {
         NativeWindowCenter, PIN_WINDOW_MAX_WIDTH, PIN_WINDOW_MIN_WIDTH, centered_outer_origin,
         compositor_flush_needed_after_hide, scaled_extent,
     };
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unimplemented_native_controls_report_unsupported() {
+        use super::*;
+
+        let center = NativeWindowCenter {
+            x_twice: 24,
+            y_twice: 48,
+        };
+        for handle in [0, 42, -1] {
+            let results = [
+                hide(handle),
+                hide_and_flush_if_changed(handle),
+                flush_after_visibility_change(),
+                restore(handle),
+                show(handle),
+                make_topmost(handle),
+                make_not_topmost(handle),
+                recenter_window(handle, center),
+                set_opacity(handle, 128),
+                set_mouse_through(handle, true),
+                set_mouse_through(handle, false),
+            ];
+            for result in results {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
+            }
+            assert_eq!(
+                snapshot_window_center(handle).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
+    }
 
     #[test]
     fn repeated_hide_skips_the_compositor_wait() {

@@ -97,7 +97,7 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 - [ ] CP3b：截图常用动作和设置对齐。现有全屏、延时、快速保存、光标、目录菜单、语言主题、快捷键配置与重启持久化按平台复用；增加延时取消、路径不可写、权限、文件名、设置损坏/升级、输入文字焦点回归。起点：`src/app/workflow/{settings,capture,exporting}.rs`、`src/settings.rs`、bin startup。验收：Windows/macOS 原生流程无路径串用，旧配置不静默覆盖。
 - [ ] CP3c：前置发布资格。执行 M1 所涉 FS-CAP-01/02/03、FS-DESK-01、FS-PIN-01，至少覆盖目标平台用户声明的核心功能，明确未覆盖 Pin/窗口等能力；完成相关 D1/Q2 核心质量矩阵和 REL1–REL3。真实 Mac 与 Windows 结果分别记录；普通宿主 CI/截图不能证明全平台原生验收。无发行条件不阻塞后续独立开发。
 
-**当前执行入口：** S2c-R 已归档，CP1a 已通过 Windows 原生回归并合并（[验收合同与结果](85-cp1a-platform-capture-contract.md)）。CP1b-0 宿主、CP1b-1b 生产 debug/ARM64 构建、CP1b-2a 隔离 GPUI 窗口探针构建和 [Mach-O 部署元数据](89-cp1b-macho-deployment-evidence.md) 均已通过；继续隔离 [Windows 宿主资源构建依赖](90-cp1b-windows-resource-build-dependency.md)，实际最低系统版本仍待实测。物理 Mac 操作员交互、生产应用窗口、同进程关闭/重开、实际输入及资源回收保持 BLOCKED（无实际交互 Mac 环境），CP1b 不标记完成。无原生交互 Mac 环境时只推进独立可验证切片，禁止将未验收实现合并为完整能力。正式开始前读取实际主线 SHA 及 AGENTS.md。
+**当前执行入口：** S2c-R 已归档，CP1a 已通过 Windows 原生回归并合并（[验收合同与结果](85-cp1a-platform-capture-contract.md)）。CP1b-0 宿主、CP1b-1b 生产 debug/ARM64 构建、CP1b-2a 隔离 GPUI 窗口探针构建和 [Mach-O 部署元数据](89-cp1b-macho-deployment-evidence.md) 均已通过；[Windows 宿主资源构建依赖](90-cp1b-windows-resource-build-dependency.md) 已通过 Windows 原生 MSVC CI 与 Apple Silicon 生产构建复验；继续收敛 [非 Windows 窗口控制错误契约](91-cp1b-window-visibility-unsupported.md)，实际最低系统版本仍待实测。物理 Mac 操作员交互、生产应用窗口、同进程关闭/重开、实际输入及资源回收保持 BLOCKED（无实际交互 Mac 环境），CP1b 不标记完成。无原生交互 Mac 环境时只推进独立可验证切片，禁止将未验收实现合并为完整能力。正式开始前读取实际主线 SHA 及 AGENTS.md。
 
 ### 阶段 2：双平台截图效率完整版（S3、S4、CP3）
 
