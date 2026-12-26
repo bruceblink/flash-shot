@@ -133,7 +133,7 @@ impl WorkspaceAnnotationToolSpec {
     }
 
     /// Returns the stable native-runner step name for this action.
-    #[cfg(feature = "dev-tools")]
+    #[cfg(all(feature = "dev-tools", any(windows, test)))]
     pub(crate) const fn acceptance_step(self) -> &'static str {
         self.acceptance_step
     }
@@ -154,7 +154,7 @@ impl WorkspaceAnnotationToolSpec {
     }
 
     /// Returns the index of this direct action in the annotation toolbar.
-    #[cfg(any(test, feature = "dev-tools"))]
+    #[cfg(any(test, all(windows, feature = "dev-tools")))]
     pub(crate) const fn index(self) -> usize {
         self.index
     }
@@ -538,7 +538,7 @@ impl WorkspaceMoreAction {
 
 impl WorkspaceResultAction {
     /// Returns the stable position used by the toolbar interaction plan.
-    #[cfg(feature = "dev-tools")]
+    #[cfg(any(test, all(windows, feature = "dev-tools")))]
     pub(crate) const fn index(self) -> usize {
         match self {
             Self::Pin => 0,

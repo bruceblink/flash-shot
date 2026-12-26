@@ -158,6 +158,7 @@ impl PinnedImage {
     }
 
     /// Keeps controls visible while a no-input acceptance runner exercises native Pin actions.
+    #[cfg(windows)]
     pub(super) fn show_controls_for_acceptance(&mut self, cx: &mut Context<Self>) {
         self.show_operation_feedback(self.locale.text(UiText::PinCapture), cx);
     }
@@ -183,6 +184,7 @@ impl PinnedImage {
     }
 
     /// Returns the active Pin language and theme labels for the isolated lifecycle report.
+    #[cfg(windows)]
     pub(super) fn appearance_for_acceptance(&self) -> (&'static str, &'static str) {
         let theme = match self.theme_mode {
             crate::theme::ThemeMode::Dark => "dark",
@@ -196,6 +198,7 @@ impl PinnedImage {
     }
 
     /// Returns the human-readable labels used by the settings input acceptance state bridge.
+    #[cfg(windows)]
     pub(super) fn appearance_labels_for_acceptance(
         &self,
     ) -> (&'static str, &'static str, u32, u32, bool) {
@@ -209,6 +212,7 @@ impl PinnedImage {
     }
 
     /// Exposes only task completion to the no-input Pin lifecycle probe.
+    #[cfg(windows)]
     pub(super) const fn copy_in_flight_for_acceptance(&self) -> bool {
         self.copy_in_flight
     }
@@ -766,7 +770,11 @@ fn pinned_keyboard_command(keystroke: &Keystroke) -> Option<PinnedKeyboardComman
     if pinned_close_key(&keystroke.key) && !modifiers.shift {
         return Some(PinnedKeyboardCommand::Close);
     }
-    if crate::app::native_secondary_modifier(&modifiers) && !modifiers.alt && !modifiers.function {
+    if crate::app::native_secondary_modifier(&modifiers)
+        && !(modifiers.control && modifiers.platform)
+        && !modifiers.alt
+        && !modifiers.function
+    {
         return match keystroke.key.as_str() {
             "c" => Some(PinnedKeyboardCommand::Copy),
             "s" => Some(PinnedKeyboardCommand::Save),
@@ -989,7 +997,8 @@ mod tests {
     #[test]
     fn focused_pin_shortcuts_keep_copy_and_window_controls_local() {
         let control = gpui::Modifiers {
-            control: true,
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
             ..Default::default()
         };
         let key = |key: &str, modifiers| gpui::Keystroke {
@@ -1037,14 +1046,24 @@ mod tests {
             pinned_keyboard_command(&key(
                 "h",
                 gpui::Modifiers {
-                    control: true,
                     shift: true,
-                    ..Default::default()
+                    ..control
                 },
             )),
             Some(PinnedKeyboardCommand::ShowAll)
         );
         assert_eq!(pinned_keyboard_command(&key("c", Default::default())), None);
+        assert_eq!(
+            pinned_keyboard_command(&key(
+                "c",
+                gpui::Modifiers {
+                    control: true,
+                    platform: true,
+                    ..Default::default()
+                },
+            )),
+            None
+        );
     }
 
     #[test]

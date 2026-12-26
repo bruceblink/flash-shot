@@ -34,7 +34,6 @@ use ::gpui::*;
 use app::FlashShotApp;
 use history::ScreenshotHistory;
 use performance::PerformanceRecorder;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use settings::UserSettings;
 #[cfg(feature = "dev-tools")]
 use std::sync::{Condvar, Mutex};
@@ -114,6 +113,7 @@ pub fn run_settings_ui_acceptance(
             interaction_copy_race: None,
             history_resource_commands: None,
             settings_interaction_commands: None,
+            #[cfg(windows)]
             open_acceptance_pins: false,
         },
     )
@@ -142,6 +142,7 @@ pub fn run_settings_interaction_acceptance(
             recording_state: acceptance.recording_state,
             update_check_state: acceptance.update_check_state,
             recording_support_check_state: acceptance.recording_support_check_state,
+            #[cfg(windows)]
             open_acceptance_pins: acceptance.exercise_pin_appearance,
             settings_interaction_commands: Some(acceptance.commands),
             ..SettingsWindowOptions::default()
@@ -185,7 +186,7 @@ pub fn run_overlay_ui_acceptance(
     settings_path: PathBuf,
     acceptance: OverlayUiAcceptanceOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    run_native_application(move |cx| {
+    run_native_application(false, move |cx| {
         if let Err(error) = app::open_overlay_ui_acceptance(
             started_at,
             performance,
@@ -456,6 +457,7 @@ struct OverlayInteractionCopyRaceState {
 
 #[cfg(feature = "dev-tools")]
 impl OverlayInteractionCopyRace {
+    #[cfg(any(windows, test))]
     pub(crate) fn new() -> Self {
         Self {
             state: Arc::new((
@@ -477,6 +479,7 @@ impl OverlayInteractionCopyRace {
     }
 
     /// Reports whether the worker reached the controlled point without waiting on a timeout.
+    #[cfg(any(windows, test))]
     pub(crate) fn checkpoint_reached(&self) -> bool {
         let (lock, _) = &*self.state;
         lock.lock()
@@ -485,6 +488,7 @@ impl OverlayInteractionCopyRace {
     }
 
     /// Releases a worker that reached the checkpoint; repeated calls are harmless.
+    #[cfg(any(windows, test))]
     pub(crate) fn release(&self) {
         let (lock, wake) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|error| error.into_inner());
@@ -768,7 +772,7 @@ pub fn run_overlay_interaction_acceptance(
 }
 
 /// Starts the real-input acceptance app with an optional deterministic Copy race checkpoint.
-#[cfg(feature = "dev-tools")]
+#[cfg(all(feature = "dev-tools", windows))]
 pub(crate) fn run_overlay_interaction_acceptance_with_copy_race(
     started_at: Instant,
     performance: PerformanceRecorder,
@@ -814,7 +818,7 @@ pub fn run_pin_lifecycle_acceptance(
     settings_path: PathBuf,
     acceptance: PinLifecycleAcceptanceOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    run_native_application(move |cx| {
+    run_native_application(false, move |cx| {
         if let Err(error) = app::open_pin_lifecycle_acceptance(
             performance,
             history,
@@ -977,6 +981,7 @@ struct SettingsWindowOptions {
     settings_interaction_commands:
         Option<async_channel::Receiver<SettingsInteractionAcceptanceCommand>>,
     /// Opens disposable production Pins alongside the settings window for live appearance input.
+    #[cfg(windows)]
     open_acceptance_pins: bool,
 }
 
@@ -1003,6 +1008,7 @@ impl Default for SettingsWindowOptions {
             interaction_copy_race: None,
             history_resource_commands: None,
             settings_interaction_commands: None,
+            #[cfg(windows)]
             open_acceptance_pins: false,
         }
     }
@@ -1038,7 +1044,27 @@ fn run_with_settings_window(
         })
         .transpose()?;
 
-    run_native_application(move |cx| {
+    run_native_application(!window_options.show, move |cx| {
+        #[cfg(target_os = "macos")]
+        let mac_status = if window_options.show {
+            None
+        } else {
+            match platform::macos_status::MacStatusItem::start(settings.locale) {
+                Ok(status) => {
+                    cx.set_activation_policy(ActivationPolicy::Accessory);
+                    Some(status)
+                }
+                Err(error) => {
+                    log::error!(target: "flash_shot::tray", "macos_status_start_failed error={error}");
+                    cx.quit();
+                    return;
+                }
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let close_quits = mac_status.is_none();
+        #[cfg(not(target_os = "macos"))]
+        let close_quits = false;
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(
                 display_id,
@@ -1074,6 +1100,7 @@ fn run_with_settings_window(
         let interaction_copy_race = window_options.interaction_copy_race;
         let history_resource_commands = window_options.history_resource_commands;
         let settings_interaction_commands = window_options.settings_interaction_commands;
+        #[cfg(windows)]
         let open_acceptance_pins = window_options.open_acceptance_pins;
         let task = cx.open_window(options, move |window, cx| {
             let performance = performance.clone();
@@ -1117,14 +1144,20 @@ fn run_with_settings_window(
             if interaction_recognition_failure_once {
                 app.update(cx, |app, _| app.inject_recognition_failure_for_acceptance());
             }
-            if let Ok(handle) = window.window_handle()
-                && let RawWindowHandle::Win32(handle) = handle.as_raw()
-            {
-                // Bind the native handle before signaling acceptance readiness. A capture shortcut
-                // may arrive immediately after that signal and must be able to hide this window.
-                app.update(cx, |app, _| {
-                    app.set_settings_window_handle(handle.hwnd.get())
-                });
+            let settings_window = platform::settings_window::SettingsWindow::from_window(window);
+            #[cfg(target_os = "macos")]
+            if settings_window.is_none() {
+                log::error!(target: "flash_shot::lifecycle", "settings_window_binding_failed");
+                cx.defer(app::request_application_quit);
+                return app;
+            }
+            if let Some(handle) = settings_window {
+                // 在服务接收事件前保存窗口控制对象。
+                app.update(cx, |app, _| app.set_settings_window_handle(handle));
+            }
+            #[cfg(target_os = "macos")]
+            if let Some((status, events)) = mac_status {
+                app.update(cx, |app, cx| app.install_mac_status(status, events, cx));
             }
             if let Some(readiness) = interaction_shortcut_readiness {
                 let _ = readiness.send(app.read(cx).capture_shortcut_active_for_acceptance());
@@ -1168,6 +1201,10 @@ fn run_with_settings_window(
             // application's lifetime. Closing it returns Flash Shot to the tray.
             let close_app = app.clone();
             window.on_window_should_close(cx, move |_, cx| {
+                if close_quits {
+                    app::request_application_quit(cx);
+                    return false;
+                }
                 close_app.update(cx, |app, _| app.hide_settings_window());
                 false
             });
@@ -1184,13 +1221,24 @@ fn run_with_settings_window(
 
 /// Configures one disposable GPUI process with the shared menu and shutdown conventions.
 fn run_native_application(
+    accessory_initial: bool,
     startup: impl FnOnce(&mut App) + 'static,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     let _guard = runtime.enter();
-    gpui::application().run(move |cx| {
+    let application = gpui::application();
+    #[cfg(target_os = "macos")]
+    let application = if accessory_initial {
+        // GPUI 的 macOS 平台在启动运行循环前设置 Accessory 策略。
+        application.with_windowing(WindowingRequest::Headless)
+    } else {
+        application
+    };
+    #[cfg(not(target_os = "macos"))]
+    let _ = accessory_initial;
+    application.run(move |cx| {
         cx.set_menus(build_menus());
         cx.on_action(|_: &Quit, cx: &mut App| app::request_application_quit(cx));
         cx.bind_keys([

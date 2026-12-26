@@ -65,11 +65,17 @@ def exercise_cycle(binary, directory, start, confirm, cleanup):
         confirm("Observe the actual GPUI Kit window, action counter 0, then click the "
                 "primary action and verify counter 1; open its popover and verify the content.")
         require(process.poll() is None, "window probe exited before interaction confirmation")
-        confirm("Close the window and verify it disappears; quit the probe application "
-                "with Command-Q or the Dock Quit action if it is still running.")
+        confirm("Click Close probe window and verify the window disappears. The probe "
+                "process must remain running.")
+        require(process.poll() is None, "window probe exited when its window closed")
+        confirm("Use the GPUI Probe menu, Reopen probe. Verify the window returns with "
+                "counter 0, then click the primary action and verify counter 1.")
+        require(process.poll() is None, "window probe exited before reopen confirmation")
+        confirm("Use GPUI Probe > Quit probe and verify the window disappears.")
         require(process.wait(timeout=EXIT_TIMEOUT) == 0, "window probe exited unsuccessfully")
         return {"visible_input_popover_operator_confirmed": True,
-                "close_operator_confirmed": True, "process_exit_code": 0}
+                "close_operator_confirmed": True, "same_process_reopen_operator_confirmed": True,
+                "process_exit_code": 0}
     except BaseException:
         cleanup(process)
         raise
@@ -103,7 +109,9 @@ def main():
                       minimum_os_verified=False)
         if args.allow_desktop_access:
             report["operator_cycles"] = exercise_relaunch(binary, directory, launch, observe, terminate)
-            report["evidence_kind"] = "operator_observed_probe_relaunch"
+            report["same_process_reopen_verified"] = all(
+                cycle["same_process_reopen_operator_confirmed"] for cycle in report["operator_cycles"])
+            report["evidence_kind"] = "operator_observed_probe_reopen"
     require(not command("git", "status", "--porcelain", "--untracked-files=no"),
             "build or probe modified tracked files")
     require(command("git", "rev-parse", "HEAD") == report["commit"],

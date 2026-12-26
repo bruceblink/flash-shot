@@ -2,9 +2,12 @@
 
 use std::io;
 
+#[cfg(any(windows, test))]
 use flash_shot_domain::domain::geometry::PhysicalRect;
 
-use flash_shot_image::{CaptureFrame, PixelFormat};
+use flash_shot_image::CaptureFrame;
+#[cfg(any(windows, test))]
+use flash_shot_image::PixelFormat;
 
 /// Coordinates a cancellable image copy at the point where it can change the clipboard.
 ///
@@ -70,6 +73,7 @@ impl SystemClipboard {
 }
 
 /// Converts decoded RGBA clipboard pixels into the app's immutable BGRA frame representation.
+#[cfg(any(windows, test))]
 fn frame_from_rgba(width: usize, height: usize, rgba: &[u8]) -> io::Result<CaptureFrame> {
     let width_u32 = u32::try_from(width)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "clipboard image is too wide"))?;
@@ -115,6 +119,7 @@ fn frame_from_rgba(width: usize, height: usize, rgba: &[u8]) -> io::Result<Captu
     Ok(frame)
 }
 
+#[cfg(any(windows, test))]
 fn encode_dib(frame: &CaptureFrame) -> io::Result<Vec<u8>> {
     frame.validate()?;
     let header_size = 40_usize;
@@ -138,14 +143,17 @@ fn encode_dib(frame: &CaptureFrame) -> io::Result<Vec<u8>> {
     Ok(dib)
 }
 
+#[cfg(any(windows, test))]
 fn write_u16(target: &mut [u8], offset: usize, value: u16) {
     target[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
 }
 
+#[cfg(any(windows, test))]
 fn write_u32(target: &mut [u8], offset: usize, value: u32) {
     target[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
+#[cfg(any(windows, test))]
 fn write_i32(target: &mut [u8], offset: usize, value: i32) {
     target[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }

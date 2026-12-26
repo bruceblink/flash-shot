@@ -312,7 +312,40 @@ fn color_copy_formats_are_stable_and_cycle_through_all_supported_syntaxes() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn macos_shifted_brackets_use_gpui_normalized_key_events() {
+    // GPUI 将带 Shift 的方括号转换为花括号，并清除 shift 标志。
+    let event = |key: &str, platform: bool| Keystroke {
+        key: key.into(),
+        modifiers: gpui::Modifiers {
+            platform,
+            ..Default::default()
+        },
+        key_char: None,
+    };
+    assert_eq!(
+        keyboard_command(&event("}", true)),
+        Some(KeyboardCommand::BringForward)
+    );
+    assert_eq!(
+        keyboard_command(&event("{", true)),
+        Some(KeyboardCommand::SendBackward)
+    );
+    assert_eq!(keyboard_command(&event("}", false)), None);
+    assert_eq!(keyboard_command(&event("{", false)), None);
+}
+
+#[test]
 fn keyboard_commands_cover_confirm_cancel_and_physical_nudging() {
+    // 标准快捷键在 macOS 使用 Command，其他平台使用 Ctrl。方向键颜色移动仍使用 Ctrl。
+    let secondary = |key: &'static str| {
+        let mut stroke = Keystroke::parse(key).unwrap();
+        if cfg!(target_os = "macos") {
+            stroke.modifiers.control = false;
+            stroke.modifiers.platform = true;
+        }
+        stroke
+    };
     assert_eq!(
         keyboard_command(&Keystroke::parse("enter").unwrap()),
         Some(KeyboardCommand::Copy)
@@ -327,13 +360,10 @@ fn keyboard_commands_cover_confirm_cancel_and_physical_nudging() {
     );
     assert_eq!(keyboard_command(&Keystroke::parse("ctrl-c").unwrap()), None);
     assert_eq!(
-        keyboard_command(&Keystroke::parse("ctrl-s").unwrap()),
+        keyboard_command(&secondary("ctrl-s")),
         Some(KeyboardCommand::Save)
     );
-    assert_eq!(
-        keyboard_command(&Keystroke::parse("ctrl-shift-s").unwrap()),
-        None
-    );
+    assert_eq!(keyboard_command(&secondary("ctrl-shift-s")), None);
     assert_eq!(
         keyboard_command(&Keystroke::parse("escape").unwrap()),
         Some(KeyboardCommand::Cancel)
@@ -363,27 +393,27 @@ fn keyboard_commands_cover_confirm_cancel_and_physical_nudging() {
         None
     );
     assert_eq!(
-        keyboard_command(&Keystroke::parse("ctrl-d").unwrap()),
+        keyboard_command(&secondary("ctrl-d")),
         Some(KeyboardCommand::Duplicate)
     );
     assert_eq!(
-        keyboard_command(&Keystroke::parse("ctrl-shift-]").unwrap()),
+        keyboard_command(&secondary("ctrl-shift-]")),
         Some(KeyboardCommand::BringForward)
     );
     assert_eq!(
-        keyboard_command(&Keystroke::parse("ctrl-shift-[").unwrap()),
+        keyboard_command(&secondary("ctrl-shift-[")),
         Some(KeyboardCommand::SendBackward)
     );
     assert_eq!(
-        keyboard_command(&Keystroke::parse("ctrl-shift-r").unwrap()),
+        keyboard_command(&secondary("ctrl-shift-r")),
         Some(KeyboardCommand::RotateClockwise)
     );
     assert_eq!(
-        keyboard_command(&Keystroke::parse("ctrl-z").unwrap()),
+        keyboard_command(&secondary("ctrl-z")),
         Some(KeyboardCommand::Undo)
     );
     assert_eq!(
-        keyboard_command(&Keystroke::parse("ctrl-shift-z").unwrap()),
+        keyboard_command(&secondary("ctrl-shift-z")),
         Some(KeyboardCommand::Redo)
     );
     assert_eq!(

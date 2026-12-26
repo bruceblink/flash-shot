@@ -407,8 +407,8 @@ impl FlashShotApp {
     }
 
     pub(super) fn show_settings_window(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.settings_window_handle
-            && let Err(error) = window_visibility::restore(handle)
+        if let Some(handle) = self.settings_window_handle.as_ref()
+            && let Err(error) = handle.restore()
         {
             let error_detail = error.to_string();
             self.status = self.settings.locale.format_template(
@@ -417,6 +417,8 @@ impl FlashShotApp {
             );
             log::warn!(target: "flash_shot::settings", "settings_window_restore_failed error={error}");
         }
+        #[cfg(target_os = "macos")]
+        cx.activate(true);
         cx.notify();
     }
 
@@ -449,8 +451,8 @@ impl FlashShotApp {
     }
 
     pub(crate) fn hide_settings_window(&mut self) {
-        if let Some(handle) = self.settings_window_handle
-            && let Err(error) = window_visibility::hide_and_flush_if_changed(handle)
+        if let Some(handle) = self.settings_window_handle.as_ref()
+            && let Err(error) = handle.hide(true)
         {
             log::warn!(target: "flash_shot::settings", "settings_window_hide_failed error={error}");
         }

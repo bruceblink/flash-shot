@@ -1,37 +1,53 @@
 //! Isolated Windows acceptance runner for three real Pin windows without global input injection.
 
+#[cfg(any(windows, test))]
+use std::{ffi::OsString, path::PathBuf, time::Duration};
+#[cfg(windows)]
 use std::{
-    ffi::OsString,
-    fs, io,
-    path::PathBuf,
-    process,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    fs,
+    time::{SystemTime, UNIX_EPOCH},
 };
+use std::{io, process};
 
+#[cfg(windows)]
 use flash_shot::{
     PinLifecycleAcceptanceOptions,
     history::ScreenshotHistory,
-    i18n::Locale,
     performance::PerformanceRecorder,
     platform::display::{DisplayProvider, SystemDisplayProvider},
     settings::UserSettings,
-    theme::ThemeMode,
 };
+#[cfg(any(windows, test))]
+use flash_shot::{i18n::Locale, theme::ThemeMode};
 
+#[cfg(any(windows, test))]
 const DEFAULT_OUTPUT_DIR: &str = "target/pin-lifecycle-acceptance";
+#[cfg(any(windows, test))]
 const DEFAULT_LOCALE: Locale = Locale::English;
+#[cfg(any(windows, test))]
 const DEFAULT_THEME: ThemeMode = ThemeMode::Dark;
+#[cfg(any(windows, test))]
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(any(windows, test))]
 const DEFAULT_SETTLE_DELAY: Duration = Duration::from_millis(350);
+#[cfg(any(windows, test))]
 const DEFAULT_SOAK_DURATION: Duration = Duration::ZERO;
+#[cfg(any(windows, test))]
 const MIN_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(any(windows, test))]
 const MAX_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+#[cfg(any(windows, test))]
 const MIN_SETTLE_DELAY: Duration = Duration::from_millis(100);
+#[cfg(any(windows, test))]
 const MAX_SETTLE_DELAY: Duration = Duration::from_secs(3);
+#[cfg(any(windows, test))]
 const MIN_SOAK_DURATION: Duration = Duration::from_secs(10);
+#[cfg(any(windows, test))]
 const MAX_SOAK_DURATION: Duration = Duration::from_secs(10 * 60);
+#[cfg(any(windows, test))]
 const SOAK_WATCHDOG_OVERHEAD: Duration = Duration::from_secs(10);
 
+#[cfg(any(windows, test))]
 #[derive(Debug, Eq, PartialEq)]
 struct Options {
     output_dir: PathBuf,
@@ -43,7 +59,9 @@ struct Options {
     soak_duration: Duration,
 }
 
+#[cfg(any(windows, test))]
 impl Options {
+    #[cfg(windows)]
     fn parse() -> Result<Self, String> {
         Self::parse_from(std::env::args_os().skip(1))
     }
@@ -143,6 +161,7 @@ impl Options {
 }
 
 /// Parses the stable locale identifiers accepted by the Windows evidence scripts.
+#[cfg(any(windows, test))]
 fn parse_locale(value: Option<OsString>) -> Result<Locale, String> {
     let value = value
         .and_then(|value| value.into_string().ok())
@@ -155,6 +174,7 @@ fn parse_locale(value: Option<OsString>) -> Result<Locale, String> {
 }
 
 /// Parses the stable theme identifiers accepted by the Windows evidence scripts.
+#[cfg(any(windows, test))]
 fn parse_theme(value: Option<OsString>) -> Result<ThemeMode, String> {
     let value = value
         .and_then(|value| value.into_string().ok())
@@ -166,6 +186,7 @@ fn parse_theme(value: Option<OsString>) -> Result<ThemeMode, String> {
     }
 }
 
+#[cfg(any(windows, test))]
 fn parse_duration(
     value: Option<OsString>,
     label: &str,
@@ -188,6 +209,7 @@ fn parse_duration(
     Ok(duration)
 }
 
+#[cfg(any(windows, test))]
 fn usage() -> String {
     "usage: pin-lifecycle-acceptance [--output-dir <path>] [--locale <en|zh-CN>] [--theme <dark|light>] [--switch-appearance] [--timeout-ms <3000-900000>] [--settle-ms <100-3000>] [--soak-ms <10000-600000>]".to_owned()
 }
@@ -200,77 +222,75 @@ pub(super) fn entrypoint() {
 }
 
 /// Creates a unique isolated profile, then delegates every Pin action to the production app code.
+#[cfg(windows)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse().map_err(io::Error::other)?;
-    #[cfg(not(windows))]
-    {
-        let _ = options;
+    let displays = SystemDisplayProvider.displays()?;
+    if displays.len() != 1 {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Pin lifecycle acceptance is currently Windows-only",
+            format!(
+                "single-display Pin acceptance requires exactly one display, found {}",
+                displays.len()
+            ),
         )
         .into());
     }
-    #[cfg(windows)]
-    {
-        let displays = SystemDisplayProvider.displays()?;
-        if displays.len() != 1 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "single-display Pin acceptance requires exactly one display, found {}",
-                    displays.len()
-                ),
-            )
-            .into());
-        }
-        let display = displays
-            .into_iter()
-            .next()
-            .expect("one display was checked");
-        let output_root = std::path::absolute(options.output_dir)?;
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_millis();
-        let session_root = output_root.join(format!("session-{timestamp}-{}", process::id()));
-        fs::create_dir_all(session_root.join("screenshots"))?;
-        let session_root = fs::canonicalize(session_root)?;
+    let display = displays
+        .into_iter()
+        .next()
+        .expect("one display was checked");
+    let output_root = std::path::absolute(options.output_dir)?;
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_millis();
+    let session_root = output_root.join(format!("session-{timestamp}-{}", process::id()));
+    fs::create_dir_all(session_root.join("screenshots"))?;
+    let session_root = fs::canonicalize(session_root)?;
 
-        // This is process-local and happens before history or GPUI starts, so fallback paths remain
-        // inside the disposable evidence session even when the user's real Flash Shot is running.
-        unsafe { std::env::set_var("FLASH_SHOT_PROFILE_DIR", &session_root) };
-        let settings_path = session_root.join("settings.json");
-        let mut settings = UserSettings::default();
-        settings.locale = options.locale;
-        settings.theme_mode = options.theme_mode;
-        settings.capture_shortcut_enabled = false;
-        settings.full_screen_shortcut = None;
-        settings.focused_window_shortcut = None;
-        settings.quick_save_directory = Some(session_root.join("history"));
-        settings.save(&settings_path)?;
-        let history = ScreenshotHistory::open_with_limit(session_root.join("history"), 30)?;
-        let performance = PerformanceRecorder::new(session_root.join("metrics"))?;
-        let report_path = session_root.join("report.json");
-        println!("pin lifecycle report: {}", report_path.display());
+    // This is process-local and happens before history or GPUI starts, so fallback paths remain
+    // inside the disposable evidence session even when the user's real Flash Shot is running.
+    unsafe { std::env::set_var("FLASH_SHOT_PROFILE_DIR", &session_root) };
+    let settings_path = session_root.join("settings.json");
+    let mut settings = UserSettings::default();
+    settings.locale = options.locale;
+    settings.theme_mode = options.theme_mode;
+    settings.capture_shortcut_enabled = false;
+    settings.full_screen_shortcut = None;
+    settings.focused_window_shortcut = None;
+    settings.quick_save_directory = Some(session_root.join("history"));
+    settings.save(&settings_path)?;
+    let history = ScreenshotHistory::open_with_limit(session_root.join("history"), 30)?;
+    let performance = PerformanceRecorder::new(session_root.join("metrics"))?;
+    let report_path = session_root.join("report.json");
+    println!("pin lifecycle report: {}", report_path.display());
 
-        flash_shot::run_pin_lifecycle_acceptance(
-            performance,
-            history,
-            settings,
-            settings_path,
-            PinLifecycleAcceptanceOptions {
-                session_root,
-                display,
-                timeout: options.timeout,
-                settle_delay: options.settle_delay,
-                soak_duration: options.soak_duration,
-                switch_appearance: options.switch_appearance,
-                locale: options.locale,
-                theme_mode: options.theme_mode,
-            },
-        )
-    }
+    flash_shot::run_pin_lifecycle_acceptance(
+        performance,
+        history,
+        settings,
+        settings_path,
+        PinLifecycleAcceptanceOptions {
+            session_root,
+            display,
+            timeout: options.timeout,
+            settle_delay: options.settle_delay,
+            soak_duration: options.soak_duration,
+            switch_appearance: options.switch_appearance,
+            locale: options.locale,
+            theme_mode: options.theme_mode,
+        },
+    )
+}
+
+#[cfg(not(windows))]
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Pin lifecycle acceptance is currently Windows-only",
+    )
+    .into())
 }
 
 #[cfg(test)]

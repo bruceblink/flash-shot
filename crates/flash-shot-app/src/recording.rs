@@ -2128,14 +2128,16 @@ mod tests {
     use super::{
         AudioSource, DEVICE_ARGUMENTS, FFMPEG_PROBE_TIMEOUT, FORMAT_ARGUMENTS, FfmpegCapabilities,
         FfmpegCommand, GRACEFUL_STOP_TIMEOUT, MAX_DIAGNOSTIC_BYTES, ProgressParser,
-        RecordingAudioConfig, RecordingCommands, RecordingEvent, RecordingProcess,
-        RecordingProgress, RecordingRequest, RecordingSession, RecordingState, RecordingTarget,
-        StartupChildCleanup, VERSION_ARGUMENTS, audio_source_from_config, build_recording_command,
-        cleanup_partial_recording_output, diagnostic_suffix, executable_from,
-        first_diagnostic_line, graceful_stop_input, last_diagnostic_line,
-        parse_dshow_audio_devices, parse_input_formats, parse_version, publish_recording_output,
-        read_bounded_diagnostics, recording_worker, staging_recording_output_path,
+        RecordingAudioConfig, RecordingCommands, RecordingEvent, RecordingRequest,
+        RecordingSession, RecordingState, RecordingTarget, VERSION_ARGUMENTS,
+        audio_source_from_config, build_recording_command, cleanup_partial_recording_output,
+        diagnostic_suffix, executable_from, first_diagnostic_line, graceful_stop_input,
+        last_diagnostic_line, parse_dshow_audio_devices, parse_input_formats, parse_version,
+        publish_recording_output, read_bounded_diagnostics, recording_worker,
+        staging_recording_output_path,
     };
+    #[cfg(windows)]
+    use super::{RecordingProcess, RecordingProgress, StartupChildCleanup};
     use crate::domain::geometry::PhysicalRect;
     use std::{ffi::OsString, io::Cursor, path::PathBuf, sync::Arc, time::Duration};
 

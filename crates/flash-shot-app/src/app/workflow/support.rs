@@ -676,7 +676,7 @@ pub(in crate::app) fn keyboard_command(keystroke: &Keystroke) -> Option<Keyboard
     let modifiers = keystroke.modifiers;
     if crate::app::native_secondary_modifier(&modifiers)
         && !modifiers.alt
-        && !modifiers.platform
+        && !(modifiers.control && modifiers.platform)
         && !modifiers.function
         && keystroke.key == "z"
     {
@@ -688,34 +688,35 @@ pub(in crate::app) fn keyboard_command(keystroke: &Keystroke) -> Option<Keyboard
     }
     if crate::app::native_secondary_modifier(&modifiers)
         && !modifiers.alt
-        && !modifiers.platform
+        && !(modifiers.control && modifiers.platform)
         && !modifiers.function
         && keystroke.key == "d"
     {
         return Some(KeyboardCommand::Duplicate);
     }
     if crate::app::native_secondary_modifier(&modifiers)
-        && modifiers.shift
         && !modifiers.alt
-        && !modifiers.platform
+        && !(modifiers.control && modifiers.platform)
         && !modifiers.function
-        && keystroke.key == "]"
+        && ((modifiers.shift && keystroke.key == "]")
+            // macOS 的 GPUI 将 Shift+方括号转换为花括号并清除 shift。
+            || (cfg!(target_os = "macos") && !modifiers.shift && keystroke.key == "}"))
     {
         return Some(KeyboardCommand::BringForward);
     }
     if crate::app::native_secondary_modifier(&modifiers)
-        && modifiers.shift
         && !modifiers.alt
-        && !modifiers.platform
+        && !(modifiers.control && modifiers.platform)
         && !modifiers.function
-        && keystroke.key == "["
+        && ((modifiers.shift && keystroke.key == "[")
+            || (cfg!(target_os = "macos") && !modifiers.shift && keystroke.key == "{"))
     {
         return Some(KeyboardCommand::SendBackward);
     }
     if crate::app::native_secondary_modifier(&modifiers)
         && modifiers.shift
         && !modifiers.alt
-        && !modifiers.platform
+        && !(modifiers.control && modifiers.platform)
         && !modifiers.function
         && keystroke.key == "r"
     {
@@ -723,10 +724,10 @@ pub(in crate::app) fn keyboard_command(keystroke: &Keystroke) -> Option<Keyboard
     }
     // Keep the familiar standard-save shortcut separate from Shift+Enter's
     // quick-save path, which intentionally skips the native destination dialog.
-    if modifiers.control
+    if crate::app::native_secondary_modifier(&modifiers)
+        && !(modifiers.control && modifiers.platform)
         && !modifiers.shift
         && !modifiers.alt
-        && !modifiers.platform
         && !modifiers.function
         && keystroke.key == "s"
     {

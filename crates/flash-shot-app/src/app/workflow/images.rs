@@ -671,8 +671,8 @@ impl FlashShotApp {
                                 &[("path", &path.display().to_string())],
                             ),
                         };
-                        if let Some(handle) = self.settings_window_handle
-                            && let Err(error) = window_visibility::hide(handle)
+                        if let Some(handle) = self.settings_window_handle.as_ref()
+                            && let Err(error) = handle.hide(false)
                         {
                             let message = self.settings.locale.format_template(
                                 crate::i18n::UiText::SettingsHideBeforeEditorFailed,

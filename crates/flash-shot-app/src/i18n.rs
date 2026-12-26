@@ -438,6 +438,7 @@ pub enum UiText {
     CaptureFocusedWindow,
     CaptureFocusedWindowUnavailable,
     CaptureFailed,
+    CaptureScreenPermissionRequired,
     CaptureAnnotationDocumentCreateFailed,
     CaptureRecordingStoppingConflict,
     CaptureRecordingActiveConflict,
@@ -1230,6 +1231,9 @@ impl UiText {
                 "Could not find a focused window outside Flash Shot"
             }
             Self::CaptureFailed => "Capture failed: {error}",
+            Self::CaptureScreenPermissionRequired => {
+                "Allow Flash Shot in System Settings > Privacy & Security > Screen Recording, then retry. macOS may require restarting Flash Shot."
+            }
             Self::CaptureAnnotationDocumentCreateFailed => {
                 "Could not create annotation document: {error}"
             }
@@ -2068,6 +2072,9 @@ impl UiText {
             Self::CaptureFocusedWindow => "焦点窗口：{width} x {height} 个物理像素",
             Self::CaptureFocusedWindowUnavailable => "找不到 Flash Shot 之外的焦点窗口",
             Self::CaptureFailed => "截图失败：{error}",
+            Self::CaptureScreenPermissionRequired => {
+                "请在系统设置的“隐私与安全性”中允许 Flash Shot 进行屏幕录制，然后重试。系统可能要求重新启动 Flash Shot。"
+            }
             Self::CaptureAnnotationDocumentCreateFailed => "无法创建标注文档：{error}",
             Self::CaptureRecordingStoppingConflict => "屏幕录制正在停止...",
             Self::CaptureRecordingActiveConflict => "请先停止当前录屏，再开始截图",

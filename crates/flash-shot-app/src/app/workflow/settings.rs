@@ -4,6 +4,9 @@ use super::super::{HistoryClearScope, history_entry_matches, selected_history_pa
 use super::*;
 use crate::i18n::{Locale, UiText};
 
+/// 在恢复旧快捷键前释放新注册的快捷键服务。
+fn release_shortcut(_service: crate::platform::shortcut::GlobalShortcutService) {}
+
 impl FlashShotApp {
     /// Selects the initial settings page for native acceptance screenshots.
     ///
@@ -824,7 +827,7 @@ impl FlashShotApp {
             cx.notify();
             return;
         }
-        drop(self._shortcut.take());
+        self._shortcut = None;
         let registration = self
             .capture_shortcut
             .parse()
@@ -833,7 +836,7 @@ impl FlashShotApp {
         match registration {
             Ok((service, events)) => {
                 if let Err(error) = self.settings.save(&self.settings_path) {
-                    drop(service);
+                    release_shortcut(service);
                     self.capture_shortcut = previous_label;
                     self.settings = previous_settings;
                     self.status = match self.restore_global_shortcuts(cx) {
@@ -918,7 +921,7 @@ impl FlashShotApp {
                 cx.notify();
                 return;
             }
-            drop(self._shortcut.take());
+            self._shortcut = None;
             self.capture_shortcut_enabled = false;
             self.set_tray_capture_shortcut_enabled(false);
             let locale = self.settings.locale;
@@ -962,7 +965,7 @@ impl FlashShotApp {
             };
         self.settings.capture_shortcut_enabled = true;
         if let Err(error) = self.settings.save(&self.settings_path) {
-            drop(service);
+            release_shortcut(service);
             self.settings.capture_shortcut_enabled = false;
             self.status = self.settings.locale.format_template(
                 UiText::GlobalShortcutPreferenceSaveFailed,

@@ -29,6 +29,7 @@ fn wheel_delta(notches: i32) -> io::Result<i32> {
 }
 
 /// Packs a WM_MOUSEWHEEL message using signed screen coordinates and a signed high-word delta.
+#[cfg(any(windows, test))]
 fn wheel_message_parameters(delta: i32, target: PhysicalPoint) -> io::Result<(usize, isize)> {
     let delta = i16::try_from(delta).map_err(|_| {
         io::Error::new(

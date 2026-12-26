@@ -1,25 +1,26 @@
 //! Real Windows mouse and keyboard acceptance for the settings navigation shell.
 
-use std::{
-    fs, io,
-    path::PathBuf,
-    process,
-    sync::{Arc, mpsc},
-    time::Duration,
-};
+#[cfg(any(windows, test))]
+use std::fs;
+use std::{io, path::PathBuf, process, time::Duration};
 #[cfg(windows)]
-use std::{thread, time::Instant};
+use std::{
+    sync::{Arc, mpsc},
+    thread,
+    time::Instant,
+};
 
+#[cfg(any(windows, test))]
+use flash_shot::settings::UserSettings;
+#[cfg(windows)]
 use flash_shot::{
     SettingsInteractionAcceptanceOptions,
     domain::geometry::PhysicalRect,
     history::{HistorySource, ScreenshotHistory},
-    i18n::Locale,
     performance::PerformanceRecorder,
     platform::capture::{CaptureFrame, PixelFormat},
-    settings::UserSettings,
-    theme::ThemeMode,
 };
+use flash_shot::{i18n::Locale, theme::ThemeMode};
 #[cfg(windows)]
 use serde::Serialize;
 
@@ -33,7 +34,9 @@ mod native;
 const DEFAULT_OUTPUT_DIR: &str = "target/settings-interaction-acceptance";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 const DEFAULT_SETTLE: Duration = Duration::from_millis(700);
+#[cfg(windows)]
 const ACCEPTANCE_RECORDING_DIRECTORY: &str = r"C:\FlashShotAcceptance";
+#[cfg(windows)]
 const ACCEPTANCE_LIBRARY_ROOT: &str = r"C:\FSA";
 #[cfg(windows)]
 const INPUT_SETTLE_DELAY: Duration = Duration::from_millis(120);
@@ -493,7 +496,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(windows))]
     {
         let _ = options;
-        return Err(io::Error::other("settings interaction acceptance requires Windows").into());
+        Err(io::Error::other("settings interaction acceptance requires Windows").into())
     }
     #[cfg(windows)]
     {

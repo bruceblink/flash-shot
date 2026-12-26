@@ -5,8 +5,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
-    WindowOptions, div, px, size,
+    WindowOptions, actions, div, px, size,
 };
+
+actions!(probe, [ReopenProbe, QuitProbe]);
 
 /// Holds only the probe state needed to verify a component callback.
 ///
@@ -48,6 +50,11 @@ impl Render for ProbeView {
                     .trigger(Button::new("popover-trigger").label("Open popover"))
                     .content(|_, _, _| popover_content()),
             )
+            .child(
+                Button::new("close-probe")
+                    .label("Close probe window")
+                    .on_click(|_, window, _| window.remove_window()),
+            )
     }
 }
 
@@ -77,8 +84,7 @@ fn popover_content() -> impl IntoElement {
 /// Opens the smallest real GPUI Kit window used by the compatibility acceptance run.
 ///
 /// The callback, icon, tooltip, focusable button and popover are all rendered by gpui-kit.
-/// Closing this process is the rollback boundary: the production application never imports this
-/// probe's state or window.
+/// The production application never imports this probe's state or window.
 pub fn open_probe_window(cx: &mut gpui_kit::App) {
     let task = cx.open_window(
         WindowOptions {
@@ -99,6 +105,28 @@ pub fn open_probe_window(cx: &mut gpui_kit::App) {
             .expect("failed to open gpui-kit compatibility window");
     })
     .detach();
+}
+
+/// 注册独立菜单。关闭最后一个窗口后，操作员可以在同一进程内重新打开探针。
+pub fn configure_probe(cx: &mut gpui_kit::App) {
+    use gpui_kit::{Menu, MenuItem, QuitMode};
+
+    cx.set_quit_mode(QuitMode::Explicit);
+    cx.set_menus(vec![Menu {
+        name: "GPUI Probe".into(),
+        items: vec![
+            MenuItem::action("Reopen probe", ReopenProbe),
+            MenuItem::action("Quit probe", QuitProbe),
+        ],
+        disabled: false,
+    }]);
+    cx.on_action(|_: &ReopenProbe, cx| {
+        if cx.windows().is_empty() {
+            open_probe_window(cx);
+        }
+    });
+    cx.on_action(|_: &QuitProbe, cx| cx.quit());
+    open_probe_window(cx);
 }
 
 #[cfg(test)]

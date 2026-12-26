@@ -73,7 +73,8 @@ class WindowProbeTests(unittest.TestCase):
         cycles = exercise_relaunch(self.binary, self.directory, self.start, self.confirm, self.cleanup)
         self.assertEqual(len(cycles), 2)
         self.assertEqual(self.start.call_count, 2)
-        self.assertEqual(self.confirm.call_count, 4)
+        self.assertEqual(self.confirm.call_count, 8)
+        self.assertTrue(all(cycle["same_process_reopen_operator_confirmed"] for cycle in cycles))
         self.process.wait.assert_called_once_with(timeout=20)
         second_process.wait.assert_called_once_with(timeout=20)
         self.cleanup.assert_not_called()
@@ -95,6 +96,13 @@ class WindowProbeTests(unittest.TestCase):
         self.process.wait.side_effect = subprocess.TimeoutExpired("probe", 20)
         with self.assertRaises(subprocess.TimeoutExpired):
             self.cycle()
+        self.cleanup.assert_called_once_with(self.process)
+
+    def test_close_that_exits_cannot_verify_reopen(self):
+        self.process.poll.side_effect = [None, None, 0]
+        with self.assertRaisesRegex(RuntimeError, "exited when its window closed"):
+            self.cycle()
+        self.assertEqual(self.confirm.call_count, 2)
         self.cleanup.assert_called_once_with(self.process)
 
     def test_default_mode_never_launches_desktop(self):

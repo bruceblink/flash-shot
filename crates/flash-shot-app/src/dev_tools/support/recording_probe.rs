@@ -147,6 +147,7 @@ pub(crate) fn decode_audio_video(ffmpeg: &Path, input: &Path) -> io::Result<()> 
 }
 
 /// Decodes one bounded video frame into PNG for native recording content verification.
+#[cfg(windows)]
 pub(crate) fn extract_video_frame(
     ffmpeg: &Path,
     input: &Path,
@@ -178,6 +179,7 @@ pub(crate) fn extract_video_frame(
 }
 
 /// Decodes a low-rate PNG timeline so dynamic recording phases can be matched in order.
+#[cfg(windows)]
 pub(crate) fn extract_video_frame_series(
     ffmpeg: &Path,
     input: &Path,
@@ -207,6 +209,7 @@ pub(crate) fn extract_video_frame_series(
 }
 
 /// Builds the bounded timeline command independently for focused argument tests.
+#[cfg(any(windows, test))]
 pub(crate) fn video_frame_series_arguments(
     input: &Path,
     frames_per_second: u16,
@@ -239,6 +242,7 @@ pub(crate) fn video_frame_series_arguments(
 }
 
 /// Builds the one-frame decode contract separately so tests do not need to launch FFmpeg.
+#[cfg(any(windows, test))]
 pub(crate) fn video_frame_arguments(
     input: &Path,
     timestamp_seconds: f64,

@@ -1,31 +1,36 @@
 //! Explicit, isolated Windows input probe for the real capture-overlay workflow.
 
+#[cfg(windows)]
 use std::{
     any::Any,
-    ffi::OsString,
-    fs, io,
-    path::{Path, PathBuf},
-    process, thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    fs,
+    path::Path,
+    thread,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
+use std::{ffi::OsString, io, path::PathBuf, process, time::Duration};
 
+#[cfg(any(windows, test))]
 use flash_shot::{
-    OverlayInteractionAcceptanceCommand, OverlayInteractionAcceptanceOptions,
-    OverlayInteractionAnnotationState, OverlayInteractionCaptureContent,
-    OverlayInteractionCaptureState, OverlayInteractionRecordingState, RecordingQuitPhase,
-    app::overlay_toolbar::{
-        WorkspaceAnnotationToolSpec, WorkspaceInlineAction, WorkspaceMoreAction,
-        WorkspaceResultAction,
-    },
+    OverlayInteractionAcceptanceCommand, OverlayInteractionCaptureState,
+    OverlayInteractionRecordingState,
+    app::overlay_toolbar::{WorkspaceInlineAction, WorkspaceMoreAction, WorkspaceResultAction},
     domain::annotation::AnnotationTool,
     domain::geometry::{PhysicalPoint, PhysicalRect},
     domain::selection::{ResizeHandle, SelectionDrag},
-    history::{HistorySource, ScreenshotHistory},
-    i18n::{Locale, UiText},
+    history::HistorySource,
+    i18n::UiText,
+    theme::ThemeMetrics,
+};
+#[cfg(windows)]
+use flash_shot::{
+    OverlayInteractionAcceptanceOptions, OverlayInteractionAnnotationState,
+    OverlayInteractionCaptureContent,
+    app::overlay_toolbar::WorkspaceAnnotationToolSpec,
+    history::ScreenshotHistory,
     performance::PerformanceRecorder,
     platform::display::{DisplayInfo, DisplayProvider, SystemDisplayProvider},
     settings::UserSettings,
-    theme::{ThemeMetrics, ThemeMode},
 };
 #[cfg(windows)]
 use flash_shot::{
@@ -37,10 +42,13 @@ use flash_shot::{
     },
     recording::discover,
 };
+use flash_shot::{RecordingQuitPhase, i18n::Locale, theme::ThemeMode};
 
+#[cfg(any(windows, test))]
 use super::support::recording_probe;
 #[cfg(windows)]
 use qrcode::{Color as QrColor, QrCode};
+#[cfg(any(windows, test))]
 use recording_probe::MediaMetadata;
 
 #[cfg(windows)]
@@ -139,10 +147,15 @@ use windows_sys::Win32::{
 #[cfg(windows)]
 use windows_sys::core::BOOL;
 
+#[cfg(windows)]
 const CAPTURE_SHORTCUT: &str = "Ctrl+Alt+F24";
+#[cfg(windows)]
 const FULL_SCREEN_ACCEPTANCE_SHORTCUT: &str = "Ctrl+Alt+F23";
+#[cfg(windows)]
 const FOCUSED_WINDOW_ACCEPTANCE_SHORTCUT: &str = "Ctrl+Alt+F22";
+#[cfg(windows)]
 const PIN_LOCK_KEY: u16 = 0x4c;
+#[cfg(windows)]
 const PIN_ZOOM_IN_KEY: u16 = 0xbb;
 const DEFAULT_OUTPUT_DIR: &str = "target/overlay-interaction-acceptance";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -151,65 +164,119 @@ const MIN_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_TIMEOUT: Duration = Duration::from_secs(60);
 const MIN_SETTLE_DELAY: Duration = Duration::from_millis(100);
 const MAX_SETTLE_DELAY: Duration = Duration::from_secs(5);
+#[cfg(windows)]
 const FOCUS_TITLEBAR_FALLBACK_DELAY: Duration = Duration::from_millis(250);
+#[cfg(windows)]
 const FOCUS_FOREGROUND_ASSIST_DELAY: Duration = Duration::from_millis(250);
+#[cfg(windows)]
 const CAPTURE_SHORTCUT_FOCUS_ATTEMPTS: usize = 3;
+#[cfg(windows)]
 const FOREGROUND_CHANGED_INPUT_ERROR: &str =
     "foreground window changed; input injection was aborted";
+#[cfg(windows)]
 const NO_FOREGROUND_INPUT_ERROR: &str = "no foreground window owns the next input action";
+#[cfg(windows)]
 const COPY_TRIGGER_ATTEMPTS: usize = 2;
+#[cfg(windows)]
 const COPY_TRIGGER_ACK_TIMEOUT: Duration = Duration::from_secs(1);
+#[cfg(windows)]
 const COPY_STATUS_PROBE_INTERVAL: Duration = Duration::from_millis(50);
+#[cfg(any(windows, test))]
 const WINDOWS_BASE_DPI: f32 = 96.0;
+#[cfg(any(windows, test))]
 const SELECTION_EDGE_TOLERANCE: i32 = 1;
+#[cfg(windows)]
 const PAUSE_STABILITY_INTERVAL: Duration = Duration::from_millis(300);
 // Give DWM and GPUI one quiet interval after native windows close before the next desktop sample.
+#[cfg(windows)]
 const DESKTOP_QUIESCENCE_SETTLE: Duration = Duration::from_millis(300);
+#[cfg(windows)]
 const MAX_RECORDING_GRID_MAE: f64 = 18.0;
+#[cfg(windows)]
 const WINDOW_TARGET_CHILD_MODE: &str = "--window-target-child";
+#[cfg(windows)]
 const SMART_TARGET_CHILD_MODE: &str = "--smart-target-child";
+#[cfg(windows)]
 const SCROLL_TARGET_CHILD_MODE: &str = "--scroll-target-child";
+#[cfg(windows)]
 const SCROLL_FIXTURE_OFFSET_MESSAGE: u32 = 0x0400 + 0x53;
+#[cfg(windows)]
 const SCROLL_FIXTURE_WHEEL_COUNT_MESSAGE: u32 = 0x0400 + 0x54;
+#[cfg(windows)]
 const SCROLL_FIXTURE_LAST_WHEEL_DELTA_MESSAGE: u32 = 0x0400 + 0x55;
+#[cfg(windows)]
 const CLIPBOARD_CONSUMER_CHILD_MODE: &str = "--clipboard-consumer-child";
+#[cfg(windows)]
 const CLIPBOARD_CONTENTION_HOLDER_CHILD_MODE: &str = "--clipboard-contention-holder-child";
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
 const WINDOW_FIXTURE_CLASS: &str = "FlashShotRecordingWindowFixture";
+#[cfg(windows)]
 const SCROLL_FIXTURE_CLASS: &str = "FlashShotScrollWindowFixture";
+#[cfg(windows)]
 const WINDOW_PHASE_SETTLE_US: u64 = 300_000;
+#[cfg(windows)]
 const WINDOW_PHASE_HOLD_US: u64 = 300_000;
+#[cfg(windows)]
 const WINDOW_TIMELINE_FRAMES_PER_SECOND: u16 = 5;
+#[cfg(windows)]
 const WINDOW_TIMELINE_STABLE_FRAMES: usize = 2;
+#[cfg(windows)]
 const MIN_WINDOW_FIXTURE_WIDTH: i64 = 240;
+#[cfg(windows)]
 const MIN_WINDOW_FIXTURE_HEIGHT: i64 = 120;
+#[cfg(any(windows, test))]
 const NARROW_EDGE_SELECTION_WIDTH: f32 = 160.0;
+#[cfg(any(windows, test))]
 const NARROW_EDGE_SELECTION_HEIGHT: f32 = 96.0;
+#[cfg(any(windows, test))]
 const NARROW_EDGE_RIGHT_INSET: f32 = 18.0;
+#[cfg(any(windows, test))]
 const NARROW_EDGE_BOTTOM_INSET: f32 = 12.0;
+#[cfg(any(windows, test))]
 const ACTION_TOOLBAR_LEADING_WIDTH: f32 = ThemeMetrics::WORKSPACE_TOOLBAR_DRAG_HANDLE_WIDTH;
+#[cfg(any(windows, test))]
 const INLINE_SECONDARY_ACTION_WIDTH: f32 =
     WorkspaceInlineAction::total_width(ThemeMetrics::WORKSPACE_TOOLBAR_GAP);
+#[cfg(any(windows, test))]
 const RESULT_ACTION_PIN_INDEX: usize = WorkspaceResultAction::Pin.index();
+#[cfg(any(windows, test))]
 const RESULT_ACTION_SAVE_INDEX: usize = WorkspaceResultAction::Save.index();
+#[cfg(any(windows, test))]
 const RESULT_ACTION_MORE_INDEX: usize = WorkspaceResultAction::More.index();
+#[cfg(any(windows, test))]
 const RESULT_ACTION_CANCEL_INDEX: usize = WorkspaceResultAction::Cancel.index();
+#[cfg(any(windows, test))]
 const RESULT_ACTION_COPY_INDEX: usize = WorkspaceResultAction::Copy.index();
+#[cfg(any(windows, test))]
 const PIN_COEXIST_COUNT: usize = 3;
+#[cfg(any(windows, test))]
 const PIN_COEXIST_SELECTION_WIDTH: f32 = 360.0;
+#[cfg(any(windows, test))]
 const PIN_COEXIST_SELECTION_HEIGHT: f32 = 240.0;
+#[cfg(any(windows, test))]
 const PIN_COEXIST_SELECTION_GAP: f32 = 80.0;
+#[cfg(any(windows, test))]
 const PIN_COEXIST_SELECTION_TOP: f32 = 160.0;
+#[cfg(any(windows, test))]
 const PIN_COEXIST_LAYOUT_GAP: i32 = 100;
+#[cfg(any(windows, test))]
 const PIN_COEXIST_LAYOUT_MARGIN: i32 = 80;
+#[cfg(any(windows, test))]
 const SELECTION_MOVE_DELTA: PhysicalPoint = PhysicalPoint { x: 120, y: 72 };
+#[cfg(any(windows, test))]
 const SELECTION_RESIZE_DELTA: PhysicalPoint = PhysicalPoint { x: 144, y: -80 };
+#[cfg(any(windows, test))]
 const SELECTION_SHIFT_RESIZE_DELTA: PhysicalPoint = PhysicalPoint { x: 120, y: -24 };
+#[cfg(any(windows, test))]
 const SELECTION_ALT_RESIZE_DELTA: PhysicalPoint = PhysicalPoint { x: 80, y: -56 };
 // Keep the scroll-menu hit-test model aligned with `OVERLAY_MORE_ACTION_WIDTHS` in overlay.rs.
+#[cfg(any(windows, test))]
 const SCROLL_SECONDARY_ACTION_WIDTHS: [f32; 11] = [
     138.0, 128.0, 143.0, 92.0, 91.0, 72.0, 84.0, 92.0, 81.0, 101.0, 126.0,
 ];
+#[cfg(windows)]
 const SCROLL_FIXTURE_SCROLL_STEP: i32 = 96;
 #[cfg(windows)]
 const OCR_FIXTURE_TEXT: &str = "FLASH SHOT";
@@ -277,6 +344,7 @@ enum CaptureScenarioOption {
 }
 
 impl CaptureScenarioOption {
+    #[cfg(any(windows, test))]
     const fn workflow(self) -> &'static str {
         match self {
             Self::Standard => "capture",
@@ -303,6 +371,7 @@ impl CaptureScenarioOption {
         }
     }
 
+    #[cfg(any(windows, test))]
     const fn requires_100_percent_display(self) -> bool {
         matches!(
             self,
@@ -332,6 +401,7 @@ impl CaptureScenarioOption {
 /// Degenerate cases are wider or taller than the click-to-target threshold on purpose, so the
 /// production smart-target behavior cannot turn the probe into a window selection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(any(windows, test))]
 enum SelectionBoundaryCase {
     ZeroHeight,
     ZeroWidth,
@@ -343,7 +413,9 @@ enum SelectionBoundaryCase {
     RightEdge,
 }
 
+#[cfg(any(windows, test))]
 impl SelectionBoundaryCase {
+    #[cfg(windows)]
     const ALL: [Self; 8] = [
         Self::ZeroHeight,
         Self::ZeroWidth,
@@ -355,6 +427,7 @@ impl SelectionBoundaryCase {
         Self::RightEdge,
     ];
 
+    #[cfg(any(windows, test))]
     const fn label(self) -> &'static str {
         match self {
             Self::ZeroHeight => "zero_height",
@@ -368,10 +441,12 @@ impl SelectionBoundaryCase {
         }
     }
 
+    #[cfg(windows)]
     const fn is_degenerate(self) -> bool {
         matches!(self, Self::ZeroHeight | Self::ZeroWidth)
     }
 
+    #[cfg(windows)]
     const fn edge_name(self) -> &'static str {
         match self {
             Self::FullDisplay => "all",
@@ -383,6 +458,7 @@ impl SelectionBoundaryCase {
         }
     }
 
+    #[cfg(windows)]
     const fn expected_edge_coordinate(self, bounds: PhysicalRect) -> Option<i32> {
         match self {
             Self::TopEdge => Some(bounds.top),
@@ -393,6 +469,7 @@ impl SelectionBoundaryCase {
         }
     }
 
+    #[cfg(windows)]
     const fn actual_edge_coordinate(self, selection: PhysicalRect) -> Option<i32> {
         match self {
             Self::TopEdge => Some(selection.top),
@@ -403,6 +480,7 @@ impl SelectionBoundaryCase {
         }
     }
 
+    #[cfg(any(windows, test))]
     fn edge_matches(self, bounds: PhysicalRect, selection: PhysicalRect) -> bool {
         match self {
             Self::OnePixel => selection.width() == 1 && selection.height() == 1,
@@ -416,6 +494,7 @@ impl SelectionBoundaryCase {
     }
 
     /// Returns drag endpoints in the measured display's physical-pixel coordinate space.
+    #[cfg(any(windows, test))]
     fn logical_drag_points(self, width: f32, height: f32) -> ((f32, f32), (f32, f32)) {
         let center_x = (width / 2.0).floor();
         let center_y = (height / 2.0).floor();
@@ -449,6 +528,7 @@ enum CopyTriggerOption {
 
 impl CopyTriggerOption {
     /// Returns the stable report/CLI label for the input gesture used to finish Copy.
+    #[cfg(any(windows, test))]
     const fn label(self) -> &'static str {
         match self {
             Self::Toolbar => "toolbar",
@@ -464,6 +544,7 @@ enum RecordTargetOption {
 }
 
 impl RecordTargetOption {
+    #[cfg(any(windows, test))]
     const fn label(self) -> &'static str {
         match self {
             Self::Area => "selected area",
@@ -471,6 +552,7 @@ impl RecordTargetOption {
         }
     }
 
+    #[cfg(windows)]
     const fn workflow(self) -> &'static str {
         match self {
             Self::Area => "record_area",
@@ -811,6 +893,7 @@ fn ensure_input_authorized(options: &Options) -> io::Result<()> {
 /// Creates the process-local command bridge without a capacity wait that could defeat the runner
 /// deadline. Only the single acceptance worker owns a sender, so the overall timeout also bounds
 /// the maximum number of queued snapshots.
+#[cfg(any(windows, test))]
 fn interaction_command_channel() -> (
     async_channel::Sender<OverlayInteractionAcceptanceCommand>,
     async_channel::Receiver<OverlayInteractionAcceptanceCommand>,
@@ -819,6 +902,7 @@ fn interaction_command_channel() -> (
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(any(windows, test))]
 struct InteractionPlan {
     drag_start: PhysicalPoint,
     drag_end: PhysicalPoint,
@@ -846,12 +930,14 @@ struct ToolGroupInteractionPlan {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(any(windows, test))]
 struct NarrowEdgeInteractionPlan {
     base: InteractionPlan,
     evidence_rest: PhysicalPoint,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(any(windows, test))]
 enum SelectionTransformKind {
     Move,
     CornerResize,
@@ -859,7 +945,9 @@ enum SelectionTransformKind {
     AltResize,
 }
 
+#[cfg(any(windows, test))]
 impl SelectionTransformKind {
+    #[cfg(any(windows, test))]
     const fn label(self) -> &'static str {
         match self {
             Self::Move => "move",
@@ -869,6 +957,7 @@ impl SelectionTransformKind {
         }
     }
 
+    #[cfg(windows)]
     const fn modifiers(self) -> DragModifiers {
         match self {
             Self::Move | Self::CornerResize => DragModifiers::NONE,
@@ -877,6 +966,7 @@ impl SelectionTransformKind {
         }
     }
 
+    #[cfg(any(windows, test))]
     const fn delta(self) -> PhysicalPoint {
         match self {
             Self::Move => SELECTION_MOVE_DELTA,
@@ -888,20 +978,25 @@ impl SelectionTransformKind {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg(windows)]
 struct DragModifiers {
     shift: bool,
     alt: bool,
 }
 
+#[cfg(windows)]
 impl DragModifiers {
+    #[cfg(windows)]
     const NONE: Self = Self {
         shift: false,
         alt: false,
     };
+    #[cfg(windows)]
     const SHIFT: Self = Self {
         shift: true,
         alt: false,
     };
+    #[cfg(windows)]
     const ALT: Self = Self {
         shift: false,
         alt: true,
@@ -909,6 +1004,7 @@ impl DragModifiers {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(any(windows, test))]
 struct SelectionTransformGesture {
     kind: SelectionTransformKind,
     start: PhysicalPoint,
@@ -916,6 +1012,7 @@ struct SelectionTransformGesture {
 }
 
 /// Validates an overlay client and returns its logical dimensions for deterministic input plans.
+#[cfg(any(windows, test))]
 fn overlay_logical_size(bounds: PhysicalRect, scale: f32) -> io::Result<(f32, f32)> {
     if !scale.is_finite() || !(1.0..=4.0).contains(&scale) {
         return Err(io::Error::new(
@@ -935,6 +1032,7 @@ fn overlay_logical_size(bounds: PhysicalRect, scale: f32) -> io::Result<(f32, f3
 }
 
 /// Returns the physical center of the Pin's persistent top-right close control.
+#[cfg(any(windows, test))]
 fn pin_close_button_point(bounds: PhysicalRect, scale: f32) -> io::Result<PhysicalPoint> {
     const INSET: f32 = 8.0;
     const BUTTON_WIDTH: f32 = 32.0;
@@ -962,6 +1060,7 @@ fn pin_close_button_point(bounds: PhysicalRect, scale: f32) -> io::Result<Physic
 }
 
 /// Maps a committed logical selection and its production toolbar into physical screen points.
+#[cfg(any(windows, test))]
 fn interaction_plan_for_logical_selection(
     bounds: PhysicalRect,
     scale: f32,
@@ -1076,6 +1175,7 @@ fn interaction_plan_for_logical_selection(
 }
 
 /// Converts the standard proportional selection into physical screen points for SendInput.
+#[cfg(any(windows, test))]
 fn interaction_plan(bounds: PhysicalRect, scale: f32) -> io::Result<InteractionPlan> {
     let (width, height) = overlay_logical_size(bounds, scale)?;
     interaction_plan_for_logical_selection(
@@ -1106,6 +1206,7 @@ fn watermark_style_row_width() -> f32 {
 
 /// Locate the result group at the trailing edge of the rendered single-row toolbar.
 /// Do not use the pre-drag compact Mark-only plan: a committed region opens the annotation rail.
+#[cfg(any(windows, test))]
 fn single_row_result_action_point(
     toolbar: PhysicalRect,
     dpi: u32,
@@ -1467,6 +1568,7 @@ fn tool_group_interaction_plan_for_capture_selection(
 }
 
 /// Measures the compact production action row from shared icon and spacing tokens.
+#[cfg(any(windows, test))]
 fn scroll_toolbar_dimensions(annotation_controls_visible: bool) -> (f32, f32, f32) {
     let button = ThemeMetrics::WORKSPACE_ICON_BUTTON_HIT_AREA;
     let gap = ThemeMetrics::WORKSPACE_TOOLBAR_GAP;
@@ -1611,6 +1713,7 @@ fn scroll_secondary_menu_row_count(width: f32) -> usize {
 }
 
 /// Returns an item's centered hit point after the menu's right-aligned flex wrapping.
+#[cfg(any(windows, test))]
 fn scroll_menu_item_center(
     menu_left: f32,
     menu_top: f32,
@@ -1627,6 +1730,7 @@ fn scroll_menu_item_center(
 }
 
 /// Mirrors the More panel's stable action widths and right-aligned flex wrapping.
+#[cfg(any(windows, test))]
 fn more_menu_item_center(
     menu_left: f32,
     menu_top: f32,
@@ -1673,6 +1777,7 @@ fn more_menu_item_center(
 }
 
 /// Targets a menu row inside the exact bounds returned by the production overlay layout.
+#[cfg(any(windows, test))]
 fn scroll_menu_item_screen_point(
     menu_bounds: PhysicalRect,
     dpi: u32,
@@ -1835,6 +1940,7 @@ fn acceptance_capture_frame(width: u32, height: u32, pixels: Vec<u8>) -> io::Res
 }
 
 /// Targets a More action using the production catalog widths for the current result/retry state.
+#[cfg(any(windows, test))]
 fn more_menu_action_screen_point(
     menu_bounds: PhysicalRect,
     dpi: u32,
@@ -1903,6 +2009,7 @@ fn more_menu_action_screen_point(
 }
 
 /// Targets the center of the third, Finish button in the production scroll-control row.
+#[cfg(any(windows, test))]
 fn scroll_finish_button_screen_point(bounds: PhysicalRect) -> io::Result<PhysicalPoint> {
     if bounds.width() == 0 || bounds.height() == 0 {
         return Err(io::Error::new(
@@ -1926,6 +2033,7 @@ fn scroll_finish_button_screen_point(bounds: PhysicalRect) -> io::Result<Physica
 }
 
 /// Chooses a tall viewport that stays inside the fixture and above the scrolling controller.
+#[cfg(any(windows, test))]
 fn scroll_roundtrip_interaction_plan(
     bounds: PhysicalRect,
     scale: f32,
@@ -1942,6 +2050,7 @@ fn scroll_roundtrip_interaction_plan(
     interaction_plan_for_logical_selection(bounds, scale, width, height, start, end)
 }
 
+#[cfg(any(windows, test))]
 const fn rect_contains_rect(outer: PhysicalRect, inner: PhysicalRect) -> bool {
     outer.left <= inner.left
         && outer.top <= inner.top
@@ -1949,6 +2058,7 @@ const fn rect_contains_rect(outer: PhysicalRect, inner: PhysicalRect) -> bool {
         && outer.bottom >= inner.bottom
 }
 
+#[cfg(windows)]
 const fn rects_overlap(first: PhysicalRect, second: PhysicalRect) -> bool {
     first.left < second.right
         && first.right > second.left
@@ -1957,6 +2067,7 @@ const fn rects_overlap(first: PhysicalRect, second: PhysicalRect) -> bool {
 }
 
 /// Accepts cleanup only after every manual-scroll worker flag and overlay surface is idle.
+#[cfg(any(windows, test))]
 fn scroll_roundtrip_cleanup_complete(state: &OverlayInteractionCaptureState) -> bool {
     state.overlay_count == 0
         && state.pinned_count == 0
@@ -1980,6 +2091,7 @@ fn scroll_roundtrip_cleanup_complete(state: &OverlayInteractionCaptureState) -> 
 }
 
 /// Confirms that Copy finished without consuming the editable selection it cloned.
+#[cfg(any(windows, test))]
 fn selection_copy_completed_in_editor(
     state: &OverlayInteractionCaptureState,
     selection: PhysicalRect,
@@ -1995,6 +2107,7 @@ fn selection_copy_completed_in_editor(
 }
 
 /// Places a 160x96 selection at the bottom-right edge for More and contextual-style hit testing.
+#[cfg(any(windows, test))]
 fn narrow_edge_interaction_plan(
     bounds: PhysicalRect,
     scale: f32,
@@ -2035,6 +2148,7 @@ fn narrow_edge_interaction_plan(
 
 /// Reserve the original inter-window gaps, margins and 32 physical pixels of native
 /// frame overhead per Pin. Wide displays retain the original 360px selection.
+#[cfg(any(windows, test))]
 fn pin_coexist_selection_width(display_width: f32) -> io::Result<f32> {
     let capacity = (display_width
         - 2.0 * PIN_COEXIST_LAYOUT_MARGIN as f32
@@ -2052,6 +2166,7 @@ fn pin_coexist_selection_width(display_width: f32) -> io::Result<f32> {
 }
 
 /// Places three compact source selections across the upper desktop so their Pins fit side by side.
+#[cfg(any(windows, test))]
 fn pin_coexist_interaction_plan(
     bounds: PhysicalRect,
     scale: f32,
@@ -2155,6 +2270,7 @@ fn pin_coexist_fixture_bounds(display: PhysicalRect) -> io::Result<PhysicalRect>
 }
 
 /// Builds one physical-pixel gesture with enough room to avoid desktop-edge clamping.
+#[cfg(any(windows, test))]
 fn selection_transform_gesture(
     selection: PhysicalRect,
     capture_bounds: PhysicalRect,
@@ -2195,6 +2311,7 @@ fn selection_transform_gesture(
 }
 
 /// Applies the production selection model to the actual cursor endpoints observed after SendInput.
+#[cfg(any(windows, test))]
 fn expected_selection_transform(
     selection: PhysicalRect,
     start: PhysicalPoint,
@@ -2230,6 +2347,7 @@ fn expected_selection_transform(
 }
 
 /// Checks the production Shift-resize ratio with a one-pixel allowance for integer rounding.
+#[cfg(any(windows, test))]
 fn selection_aspect_ratio_preserved(before: PhysicalRect, after: PhysicalRect) -> bool {
     if before.width() == 0 || before.height() == 0 || after.width() == 0 || after.height() == 0 {
         return false;
@@ -2240,6 +2358,7 @@ fn selection_aspect_ratio_preserved(before: PhysicalRect, after: PhysicalRect) -
 }
 
 /// Checks the production Alt-resize center with the model's integer rounding tolerance.
+#[cfg(any(windows, test))]
 fn selection_center_preserved(before: PhysicalRect, after: PhysicalRect) -> bool {
     let before_center = (
         i64::from(before.left) + i64::from(before.width() / 2),
@@ -2253,6 +2372,7 @@ fn selection_center_preserved(before: PhysicalRect, after: PhysicalRect) -> bool
 }
 
 /// Verifies that the application's committed selection follows the actual injected pointer path.
+#[cfg(any(windows, test))]
 fn validate_selection_geometry(
     requested: PhysicalRect,
     committed: PhysicalRect,
@@ -2277,6 +2397,7 @@ fn validate_selection_geometry(
 }
 
 /// Translates the actual screen pointer path into the full-display pixels shown by the overlay.
+#[cfg(any(windows, test))]
 fn map_screen_selection_to_capture(
     screen_selection: PhysicalRect,
     client_bounds: PhysicalRect,
@@ -2305,6 +2426,7 @@ fn map_screen_selection_to_capture(
 }
 
 /// Maps one actual cursor position without normalizing away its drag direction.
+#[cfg(any(windows, test))]
 fn map_screen_point_to_capture(
     point: PhysicalPoint,
     client_bounds: PhysicalRect,
@@ -2348,6 +2470,7 @@ fn map_screen_point_to_capture(
 }
 
 /// Converts a capture pixel back to the screen coordinate consumed by SendInput.
+#[cfg(any(windows, test))]
 fn map_capture_point_to_screen(
     point: PhysicalPoint,
     client_bounds: PhysicalRect,
@@ -2391,6 +2514,7 @@ fn map_capture_point_to_screen(
 }
 
 /// Rejects SendInput coordinates that drift beyond the measured physical-pixel tolerance.
+#[cfg(windows)]
 fn validate_point_geometry(
     requested: PhysicalPoint,
     actual: PhysicalPoint,
@@ -2413,6 +2537,7 @@ fn validate_point_geometry(
 }
 
 /// Requires the production recorder to expose the independently resolved source rectangle.
+#[cfg(any(windows, test))]
 fn validate_recording_target_bounds(
     target: RecordTargetOption,
     expected: PhysicalRect,
@@ -2431,6 +2556,7 @@ fn validate_recording_target_bounds(
     }
 }
 
+#[cfg(any(windows, test))]
 fn validate_paused_progress(
     before: &OverlayInteractionRecordingState,
     after: &OverlayInteractionRecordingState,
@@ -2460,6 +2586,7 @@ fn validate_paused_progress(
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct AcceptanceReport {
     schema_version: u32,
     test: &'static str,
@@ -2501,6 +2628,7 @@ struct AcceptanceReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct RecognitionReport {
     ocr_fixture: String,
     qr_fixture: String,
@@ -2518,6 +2646,7 @@ struct RecognitionReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct DisplayReport {
     id: String,
     bounds: PhysicalRect,
@@ -2527,6 +2656,7 @@ struct DisplayReport {
 }
 
 #[derive(Clone, Copy, serde::Serialize)]
+#[cfg(windows)]
 struct WindowReport {
     handle: usize,
     bounds: PhysicalRect,
@@ -2534,6 +2664,7 @@ struct WindowReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct StepReport {
     action: &'static str,
     foreground_window: usize,
@@ -2542,6 +2673,7 @@ struct StepReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct RecordingStateReport {
     stage: &'static str,
     active: bool,
@@ -2558,7 +2690,9 @@ struct RecordingStateReport {
     status: String,
 }
 
+#[cfg(windows)]
 impl RecordingStateReport {
+    #[cfg(windows)]
     fn from_state(stage: &'static str, state: OverlayInteractionRecordingState) -> Self {
         Self {
             stage,
@@ -2579,6 +2713,7 @@ impl RecordingStateReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct RecordingReport {
     target: &'static str,
     requested_selection: PhysicalRect,
@@ -2600,6 +2735,7 @@ struct RecordingReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct RecordingFailureRetryReport {
     failure_status: String,
     failure_state_cleared: bool,
@@ -2609,6 +2745,7 @@ struct RecordingFailureRetryReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct RecordingContentReport {
     reference: String,
     decoded_frame: String,
@@ -2624,6 +2761,7 @@ struct RecordingContentReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct RecordingWindowDynamicsReport {
     fixture_process_id: u32,
     target_title: String,
@@ -2638,6 +2776,7 @@ struct RecordingWindowDynamicsReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct RecordingWindowPhaseReport {
     stage: &'static str,
     progress_timestamp_seconds: f64,
@@ -2651,6 +2790,7 @@ struct RecordingWindowPhaseReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct CaptureActionReport {
     initial_requested_selection: Option<PhysicalRect>,
     recapture_requested_selection: Option<PhysicalRect>,
@@ -2663,6 +2803,7 @@ struct CaptureActionReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct CaptureLifecycleReport {
     initial_operation_generation: u64,
     recapture_operation_generation: u64,
@@ -2675,6 +2816,7 @@ struct CaptureLifecycleReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct NarrowEdgeReport {
     controller_client_bounds: PhysicalRect,
     controller_logical_width: u32,
@@ -2690,6 +2832,7 @@ struct NarrowEdgeReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct NarrowEdgeContentReport {
     bounds: PhysicalRect,
     width: u32,
@@ -2705,6 +2848,7 @@ struct NarrowEdgeContentReport {
 /// production Copy report and post-Escape cleanup snapshot so a pixel mismatch or leaked window
 /// cannot be hidden by a later case.
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct SelectionBoundaryMatrixReport {
     display_bounds: PhysicalRect,
     idle_status: String,
@@ -2714,6 +2858,7 @@ struct SelectionBoundaryMatrixReport {
 
 #[derive(serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg(windows)]
 enum SelectionBoundaryCaseReport {
     Degenerate {
         name: &'static str,
@@ -2757,6 +2902,7 @@ enum SelectionBoundaryCaseReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct SelectionBoundaryCleanupReport {
     capture: CleanupReport,
     status_reset: bool,
@@ -2764,7 +2910,9 @@ struct SelectionBoundaryCleanupReport {
     input_released: bool,
 }
 
+#[cfg(windows)]
 impl SelectionBoundaryCleanupReport {
+    #[cfg(windows)]
     fn is_clean(&self) -> bool {
         self.capture.session_state == "idle"
             && self.capture.overlay_count == 0
@@ -2779,6 +2927,7 @@ impl SelectionBoundaryCleanupReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct PinsCoexistReport {
     source_fixture_process_id: u32,
     source_fixture_window: WindowReport,
@@ -2802,6 +2951,7 @@ struct PinsCoexistReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct PinLockReport {
     lock_shortcut: &'static str,
     lock_state_observed: bool,
@@ -2821,6 +2971,7 @@ struct PinLockReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct PinSystemClipboardCopyReport {
     source_bounds: PhysicalRect,
     copied_bounds: PhysicalRect,
@@ -2847,6 +2998,7 @@ struct PinSystemClipboardCopyReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct SelectionTransformReport {
     initial_requested_selection: PhysicalRect,
     initial_selection: PhysicalRect,
@@ -2855,6 +3007,7 @@ struct SelectionTransformReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct AnnotationRegressionReport {
     requested_selection: PhysicalRect,
     committed_selection: PhysicalRect,
@@ -2873,6 +3026,7 @@ struct AnnotationRegressionReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct ToolGroupReport {
     requested_selection: PhysicalRect,
     committed_selection: PhysicalRect,
@@ -2887,6 +3041,7 @@ struct ToolGroupReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct AnnotationInputReport {
     kind: &'static str,
     content: String,
@@ -2897,6 +3052,7 @@ struct AnnotationInputReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct AnnotationGestureReport {
     kind: &'static str,
     annotation_id: u64,
@@ -2907,6 +3063,7 @@ struct AnnotationGestureReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct SaveFailureRetryReport {
     requested_selection: PhysicalRect,
     selection: PhysicalRect,
@@ -2926,6 +3083,7 @@ struct SaveFailureRetryReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct SavePermissionRetryReport {
     requested_selection: PhysicalRect,
     selection: PhysicalRect,
@@ -2947,6 +3105,7 @@ struct SavePermissionRetryReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct SaveDialogPermissionRetryReport {
     requested_selection: PhysicalRect,
     selection: PhysicalRect,
@@ -2974,6 +3133,7 @@ struct SaveDialogPermissionRetryReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct SelectionTransformGestureReport {
     gesture: &'static str,
     shift: bool,
@@ -2991,6 +3151,7 @@ struct SelectionTransformGestureReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct ScrollRoundtripReport {
     fixture_process_id: u32,
     fixture_window: WindowReport,
@@ -3024,6 +3185,7 @@ struct ScrollRoundtripReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct ManualScrollCleanupReport {
     state: String,
     frame_count: usize,
@@ -3038,6 +3200,7 @@ struct ManualScrollCleanupReport {
 
 #[derive(serde::Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
+#[cfg(windows)]
 enum ScrollExportReport {
     Cancel,
     Copy {
@@ -3072,6 +3235,7 @@ enum ScrollExportReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct ScrollFrameReport {
     bounds: PhysicalRect,
     width: u32,
@@ -3081,6 +3245,7 @@ struct ScrollFrameReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct WindowDragReport {
     handle: usize,
     before: PhysicalRect,
@@ -3094,6 +3259,7 @@ struct WindowDragReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct NudgeReport {
     before: PhysicalRect,
     after: PhysicalRect,
@@ -3102,6 +3268,7 @@ struct NudgeReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct SaveReport {
     requested_selection: PhysicalRect,
     selection: PhysicalRect,
@@ -3115,6 +3282,7 @@ struct SaveReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct PinReport {
     requested_selection: PhysicalRect,
     selection: PhysicalRect,
@@ -3124,6 +3292,7 @@ struct PinReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct CopyReport {
     trigger: &'static str,
     action: &'static str,
@@ -3161,6 +3330,7 @@ struct CopyReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct CopyCancellationRaceReport {
     trigger: &'static str,
     action: &'static str,
@@ -3183,6 +3353,7 @@ struct CopyCancellationRaceReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct ClipboardContentionRetryReport {
     trigger: &'static str,
     action: &'static str,
@@ -3221,6 +3392,7 @@ struct ClipboardContentionRetryReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct CaptureStateEvidence {
     session_state: String,
     selection: Option<PhysicalRect>,
@@ -3234,8 +3406,10 @@ struct CaptureStateEvidence {
     status: String,
 }
 
+#[cfg(windows)]
 impl CaptureStateEvidence {
     /// Copies only the state-channel fields needed to explain the cancellation result.
+    #[cfg(windows)]
     fn from_state(state: &OverlayInteractionCaptureState) -> Self {
         Self {
             session_state: state.session_state.clone(),
@@ -3253,6 +3427,7 @@ impl CaptureStateEvidence {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct ExactPixelMatchReport {
     source_fingerprint: String,
     result_fingerprint: String,
@@ -3262,6 +3437,7 @@ struct ExactPixelMatchReport {
 }
 
 #[derive(serde::Serialize)]
+#[cfg(windows)]
 struct CleanupReport {
     session_state: String,
     overlay_count: usize,
@@ -10979,6 +11155,7 @@ fn execute_copy_from_selected_overlay(
     })
 }
 
+#[cfg(any(windows, test))]
 fn translated_rect(rect: PhysicalRect, delta_x: i32, delta_y: i32) -> io::Result<PhysicalRect> {
     Ok(PhysicalRect {
         left: rect
@@ -11072,6 +11249,7 @@ fn wait_for_single_png(
     }
 }
 
+#[cfg(windows)]
 fn validate_frame_dimensions(
     frame: &CaptureFrame,
     selection: PhysicalRect,
@@ -11516,6 +11694,7 @@ fn match_stable_recording_frame(
 }
 
 /// Selects the lowest-error sample in the first consecutive passing run.
+#[cfg(any(windows, test))]
 fn first_stable_recording_match(
     errors: &[f64],
     start_index: usize,
@@ -11570,6 +11749,7 @@ fn recording_content_report(
 /// Moving or resizing a window can change its desktop geometry while its rendered content stays
 /// the same. Geometry and visibility transitions are validated separately by the fixture state;
 /// repeated content fingerprints are therefore valid evidence for a window recording.
+#[cfg(any(windows, test))]
 fn validate_recording_phase_fingerprints(fingerprints: &[&str]) -> io::Result<()> {
     if fingerprints.is_empty()
         || fingerprints
@@ -11626,6 +11806,7 @@ fn frame_rgb_grid(frame: &CaptureFrame, width: u32, height: u32) -> io::Result<V
     Ok(grid)
 }
 
+#[cfg(windows)]
 fn ensure_path_within(path: &Path, root: &Path) -> io::Result<()> {
     let path = fs::canonicalize(path)?;
     let root = fs::canonicalize(root)?;
@@ -11755,6 +11936,7 @@ fn wait_for_capture_state(
 }
 
 /// Confirms a completed selection export from the localized catalog message and its path.
+#[cfg(any(windows, test))]
 fn capture_state_reports_selection_saved(status: &str, locale: Locale) -> bool {
     let prefix = locale.format_template(
         UiText::SaveCompleted,
@@ -11769,11 +11951,13 @@ fn capture_state_reports_selection_saved(status: &str, locale: Locale) -> bool {
 }
 
 /// Matches the user-visible Copy completion from the active locale's message catalog.
+#[cfg(any(windows, test))]
 fn capture_state_reports_selection_copied(status: &str, locale: Locale) -> bool {
     status == locale.text(UiText::SelectionCopiedToClipboard)
 }
 
 /// Confirms a recoverable Save error using the selected locale's stable error template prefix.
+#[cfg(any(windows, test))]
 fn capture_state_reports_save_failure(status: &str, locale: Locale) -> bool {
     let prefix = locale
         .text(UiText::SaveFailedKeepSelection)
@@ -11784,6 +11968,7 @@ fn capture_state_reports_save_failure(status: &str, locale: Locale) -> bool {
 }
 
 /// Matches a selected annotation tool without depending on English status text.
+#[cfg(any(windows, test))]
 fn capture_state_reports_tool_selected(status: &str, locale: Locale, tool: AnnotationTool) -> bool {
     let label = locale.text(match tool {
         AnnotationTool::Text => UiText::OverlayText,
@@ -11802,6 +11987,7 @@ fn capture_state_reports_tool_selected(status: &str, locale: Locale, tool: Annot
 }
 
 /// Matches the localized prompt shown before Text or Watermark content is committed.
+#[cfg(any(windows, test))]
 fn capture_state_reports_annotation_text_prompt(
     status: &str,
     locale: Locale,
@@ -11890,6 +12076,7 @@ fn wait_for_recording_failure(
     }
 }
 
+#[cfg(any(windows, test))]
 fn recording_failed(state: &OverlayInteractionRecordingState) -> bool {
     let messages = [
         UiText::RecordingStartFailureMissingFfmpeg,
@@ -11910,6 +12097,7 @@ fn recording_failed(state: &OverlayInteractionRecordingState) -> bool {
         })
 }
 
+#[cfg(any(windows, test))]
 fn recording_saved(state: &OverlayInteractionRecordingState) -> bool {
     !state.active
         && !state.starting
@@ -11923,6 +12111,7 @@ fn recording_saved(state: &OverlayInteractionRecordingState) -> bool {
             })
 }
 
+#[cfg(windows)]
 fn record_recording_state(
     report: &mut AcceptanceReport,
     report_path: &Path,
@@ -11935,6 +12124,7 @@ fn record_recording_state(
     write_report(report_path, report)
 }
 
+#[cfg(windows)]
 fn single_recording_output(directory: &Path) -> io::Result<PathBuf> {
     let mut outputs = fs::read_dir(directory)?
         .filter_map(Result::ok)
@@ -11958,6 +12148,7 @@ fn single_recording_output(directory: &Path) -> io::Result<PathBuf> {
     }
 }
 
+#[cfg(any(windows, test))]
 fn validate_recorded_media(source_bounds: PhysicalRect, media: &MediaMetadata) -> io::Result<()> {
     if media.codec_name != "h264" {
         return Err(io::Error::new(
@@ -12286,6 +12477,7 @@ fn record_desktop_step(
     write_report(report_path, report)
 }
 
+#[cfg(windows)]
 fn write_report(path: &Path, report: &AcceptanceReport) -> io::Result<()> {
     let encoded = serde_json::to_vec_pretty(report).map_err(io::Error::other)?;
     fs::write(path, encoded)
@@ -12798,6 +12990,7 @@ fn wait_for_window_drag(
 }
 
 /// Allows only small native rounding around the requested pointer translation.
+#[cfg(windows)]
 fn window_drag_matches(
     before: PhysicalRect,
     after: PhysicalRect,
@@ -13923,6 +14116,7 @@ fn focus_owned_window(window: NativeWindow, timeout: Duration) -> io::Result<()>
 }
 
 /// Raises the capture surface above the fixture without changing foreground focus.
+#[cfg(windows)]
 fn raise_owned_window_above_topmost(window: NativeWindow) -> io::Result<()> {
     owned_window(window.handle)?;
     if unsafe {
@@ -14475,6 +14669,7 @@ fn wait_for_copy_trigger_ack(
     }
 }
 
+#[cfg(any(windows, test))]
 fn copy_trigger_acknowledged(
     state: &OverlayInteractionCaptureState,
     selection: PhysicalRect,
@@ -14934,6 +15129,7 @@ fn absolute_mouse_input(point: PhysicalPoint, flags: u32, desktop: PhysicalRect)
     }
 }
 
+#[cfg(any(windows, test))]
 fn normalize_axis(value: i32, origin: i32, extent: i32) -> i32 {
     if extent <= 1 {
         return 0;
@@ -15104,7 +15300,7 @@ mod tests {
         selection_center_preserved, selection_copy_completed_in_editor,
         selection_transform_gesture, single_row_result_action_point, translated_rect,
         validate_paused_progress, validate_recorded_media, validate_recording_phase_fingerprints,
-        validate_recording_target_bounds, validate_selection_geometry, window_drag_matches,
+        validate_recording_target_bounds, validate_selection_geometry,
     };
     #[cfg(windows)]
     use super::{
@@ -15115,7 +15311,7 @@ mod tests {
         recording_fixture_dynamic_bounds, request_recording_state, titlebar_fallback_ready,
         toolbar_result_action_point_100_percent, validate_fixture_phase_state,
         validate_recording_frame_content, validate_same_pixel_content,
-        validate_scroll_fixture_frame, watermark_style_row_width,
+        validate_scroll_fixture_frame, watermark_style_row_width, window_drag_matches,
     };
     use super::{
         MediaMetadata, OverlayInteractionCaptureState, OverlayInteractionRecordingState,

@@ -1,0 +1,135 @@
+//! ScreenCaptureKit 的单屏截图桥接。调用方在后台线程等待结果。
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <dispatch/dispatch.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef struct {
+    uint32_t display_id;
+    uint32_t width;
+    uint32_t height;
+    double points_width;
+    double points_height;
+} FSDisplay;
+
+enum { FS_OK = 0, FS_PERMISSION = 1, FS_UNSUPPORTED = 2, FS_RETRY = 3, FS_INVALID = 4 };
+
+// 超时后回调仍可能到达。结果由 Objective-C 对象持有，不引用调用方的缓冲区。
+@interface FSCaptureResult : NSObject
+@property(nonatomic, strong) NSData *pixels;
+@property(nonatomic) int status;
+@end
+@implementation FSCaptureResult
+@end
+
+// 当前只支持单个活动显示器。坐标原点必须与主屏一致。
+int fs_macos_display(FSDisplay *out) {
+    if (!out) return FS_INVALID;
+    uint32_t count = 0;
+    CGDirectDisplayID display = 0;
+    if (CGGetActiveDisplayList(0, NULL, &count) != kCGErrorSuccess) return FS_RETRY;
+    if (count != 1) return FS_UNSUPPORTED;
+    if (CGGetActiveDisplayList(1, &display, &count) != kCGErrorSuccess) return FS_RETRY;
+    if (count != 1 || display != CGMainDisplayID() || CGDisplayRotation(display) != 0)
+        return FS_UNSUPPORTED;
+    CGRect bounds = CGDisplayBounds(display);
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+    if (!mode) return FS_RETRY;
+    size_t width = CGDisplayModeGetPixelWidth(mode), height = CGDisplayModeGetPixelHeight(mode);
+    CGDisplayModeRelease(mode);
+    if (bounds.origin.x != 0 || bounds.origin.y != 0 || bounds.size.width <= 0 ||
+        bounds.size.height <= 0 || width == 0 || height == 0 || width > INT32_MAX || height > INT32_MAX)
+        return FS_UNSUPPORTED;
+    *out = (FSDisplay){ display, (uint32_t)width, (uint32_t)height,
+                        bounds.size.width, bounds.size.height };
+    return FS_OK;
+}
+
+// 将系统图像写成从左上角开始的紧密 BGRA8 行，使用 sRGB 色彩空间。
+static int fs_rasterize(CGImageRef image, uint32_t width, uint32_t height, void *pixels) {
+    if (!image || !pixels || CGImageGetWidth(image) != width || CGImageGetHeight(image) != height)
+        return FS_INVALID;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!space) return FS_RETRY;
+    CGContextRef context = CGBitmapContextCreate(pixels, width, height, 8, (size_t)width * 4,
+        space, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+    CGColorSpaceRelease(space);
+    if (!context) return FS_RETRY;
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+    CGContextRelease(context);
+    return FS_OK;
+}
+
+// 使用已知的两行像素检查系统图像转换，不访问屏幕。
+int fs_macos_test_raster(void *pixels) {
+    const uint8_t source[] = { 3, 2, 1, 255, 6, 5, 4, 255, 99, 99, 99, 99,
+                               9, 8, 7, 255, 12, 11, 10, 255, 99, 99, 99, 99 };
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!space) return FS_RETRY;
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, source, sizeof(source), NULL);
+    CGImageRef image = CGImageCreate(2, 2, 8, 32, 12, space,
+        kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst, provider, NULL, false,
+        kCGRenderingIntentDefault);
+    int result = fs_rasterize(image, 2, 2, pixels);
+    if (image) CGImageRelease(image);
+    if (provider) CGDataProviderRelease(provider);
+    CGColorSpaceRelease(space);
+    return result;
+}
+
+// 仅在用户发起截图时请求系统权限。授权后仍可能需要重新启动应用。
+int fs_macos_capture(uint32_t display_id, uint32_t width, uint32_t height,
+                     bool cursor, void *pixels) {
+    if (@available(macOS 14.0, *)) {
+        if (!CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess()) return FS_PERMISSION;
+        if (!CGPreflightScreenCaptureAccess()) return FS_PERMISSION;
+        if (!pixels || !width || !height || (uint64_t)width * height > 67108864) return FS_INVALID;
+        @autoreleasepool {
+            FSCaptureResult *result = [FSCaptureResult new];
+            result.status = FS_RETRY;
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
+                completionHandler:^(SCShareableContent *content, NSError *error) {
+                if (error || !content) {
+                    if (!CGPreflightScreenCaptureAccess()) result.status = FS_PERMISSION;
+                    dispatch_semaphore_signal(done); return;
+                }
+                SCDisplay *selected = nil;
+                for (SCDisplay *display in content.displays) {
+                    if (display.displayID == display_id) { selected = display; break; }
+                }
+                if (!selected) { dispatch_semaphore_signal(done); return; }
+                SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:selected excludingWindows:@[]];
+                // 使用过滤器的点到像素比例核对显示模式，避免产生缩放后的帧。
+                if (llround(filter.contentRect.size.width * filter.pointPixelScale) != width ||
+                    llround(filter.contentRect.size.height * filter.pointPixelScale) != height) {
+                    result.status = FS_UNSUPPORTED;
+                    dispatch_semaphore_signal(done); return;
+                }
+                SCStreamConfiguration *config = [SCStreamConfiguration new];
+                config.width = width;
+                config.height = height;
+                config.showsCursor = cursor;
+                [SCScreenshotManager captureImageWithFilter:filter configuration:config
+                    completionHandler:^(CGImageRef image, NSError *capture_error) {
+                    if (capture_error && !CGPreflightScreenCaptureAccess()) result.status = FS_PERMISSION;
+                    if (!capture_error && image) {
+                        NSMutableData *data = [NSMutableData dataWithLength:(size_t)width * height * 4];
+                        result.status = fs_rasterize(image, width, height, data.mutableBytes);
+                        if (result.status == FS_OK) result.pixels = data;
+                    }
+                    dispatch_semaphore_signal(done);
+                }];
+            }];
+            if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0)
+                return FS_RETRY;
+            if (result.status == FS_OK && result.pixels.length == (size_t)width * height * 4)
+                memcpy(pixels, result.pixels.bytes, result.pixels.length);
+            else if (result.status == FS_OK) return FS_INVALID;
+            return result.status;
+        }
+    }
+    return FS_UNSUPPORTED;
+}

@@ -2,7 +2,9 @@
 
 use std::{io, path::Path};
 
+#[cfg(windows)]
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+#[cfg(windows)]
 const VALUE_NAME: &str = "Flash Shot";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,10 +42,12 @@ pub fn command_for(executable: &Path) -> io::Result<String> {
     Ok(format!("\"{}\"", executable.display()))
 }
 
+#[cfg(any(windows, test))]
 fn is_our_command(value: &str, executable: &Path) -> io::Result<bool> {
     Ok(value.eq_ignore_ascii_case(&command_for(executable)?))
 }
 
+#[cfg(any(windows, test))]
 fn state_for_value(value: Option<&str>, executable: &Path) -> io::Result<AutoStartState> {
     match value {
         Some(value) if is_our_command(value, executable)? => Ok(AutoStartState::Enabled),

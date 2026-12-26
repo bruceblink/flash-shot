@@ -323,9 +323,11 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use super::SystemCaptureBackend;
     use super::{
         CaptureBackend, CaptureFrame, CaptureOptions, PixelColor, PixelFormat,
-        SystemCaptureBackend, capture_displays_with, compose_virtual_desktop,
+        capture_displays_with, compose_virtual_desktop,
     };
     use crate::display::{DisplayInfo, DisplayProvider, DisplayRotation};
     #[cfg(windows)]

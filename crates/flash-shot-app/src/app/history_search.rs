@@ -338,7 +338,8 @@ mod tests {
     #[test]
     fn history_batch_shortcuts_require_unambiguous_keys() {
         let control = gpui::Modifiers {
-            control: true,
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
             ..Default::default()
         };
         assert_eq!(
@@ -361,9 +362,8 @@ mod tests {
             history_keyboard_command(&key(
                 "a",
                 gpui::Modifiers {
-                    control: true,
                     shift: true,
-                    ..Default::default()
+                    ..control
                 }
             )),
             None

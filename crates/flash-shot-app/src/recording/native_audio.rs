@@ -6,7 +6,9 @@ use flash_shot_infra_windows::{
 };
 use std::task::Poll;
 
+#[cfg(windows)]
 const START_WAIT: Duration = Duration::from_secs(10);
+#[cfg(windows)]
 const DRAIN_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(10);
 

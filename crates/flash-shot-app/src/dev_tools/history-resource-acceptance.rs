@@ -1,20 +1,27 @@
 //! No-input Release resource evidence for the Library thumbnail queue.
 
+#[cfg(any(windows, test))]
 use std::{
-    fs, io,
+    fs,
     path::{Path, PathBuf},
-    process,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use std::{io, process};
+#[cfg(windows)]
+use std::{
     sync::{Arc, mpsc},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 #[cfg(windows)]
 use std::sync::mpsc::RecvTimeoutError;
 
+#[cfg(any(windows, test))]
+use flash_shot::HistoryResourceAcceptanceState;
+#[cfg(windows)]
 use flash_shot::{
     HistoryResourceAcceptanceCommand, HistoryResourceAcceptanceOptions,
-    HistoryResourceAcceptanceState,
     domain::geometry::PhysicalRect,
     history::{HistorySource, ScreenshotHistory},
     performance::PerformanceRecorder,
@@ -28,16 +35,26 @@ use flash_shot::performance::build_profile;
 #[cfg(windows)]
 use flash_shot::platform::capture::{CaptureBackend, SystemCaptureBackend};
 
+#[cfg(any(windows, test))]
 const DEFAULT_OUTPUT_DIR: &str = "target/history-resource-acceptance";
+#[cfg(any(windows, test))]
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(any(windows, test))]
 const DEFAULT_SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
+#[cfg(any(windows, test))]
 const FIXTURE_COUNT: usize = 300;
+#[cfg(windows)]
 const DEFAULT_VISIBLE_COUNT: usize = 5;
+#[cfg(windows)]
 const FIXTURE_WIDTH: u32 = 320;
+#[cfg(windows)]
 const FIXTURE_HEIGHT: u32 = 200;
+#[cfg(windows)]
 const DELETION_FIXTURE_COUNT: usize = 6;
+#[cfg(windows)]
 const CLOSE_FIXTURE_COUNT: usize = 60;
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Debug)]
 struct Options {
     output_dir: PathBuf,
@@ -48,6 +65,7 @@ struct Options {
     exercise_window_close: bool,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, serde::Serialize)]
 struct FailureScenarioEvidence {
     failures_2: HistoryResourceAcceptanceState,
@@ -57,6 +75,7 @@ struct FailureScenarioEvidence {
     screenshots: FailureScenarioScreenshots,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, serde::Serialize)]
 struct FailureScenarioScreenshots {
     failures_2: &'static str,
@@ -64,6 +83,7 @@ struct FailureScenarioScreenshots {
     directory_switch_3: &'static str,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, serde::Serialize)]
 struct DeletionScenarioEvidence {
     initial: HistoryResourceAcceptanceState,
@@ -75,12 +95,14 @@ struct DeletionScenarioEvidence {
     screenshots: DeletionScenarioScreenshots,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, serde::Serialize)]
 struct DeletionScenarioScreenshots {
     single_removed: &'static str,
     batch_cleared: &'static str,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, serde::Serialize)]
 struct WindowCloseScenarioEvidence {
     initial: HistoryResourceAcceptanceState,
@@ -93,6 +115,7 @@ struct WindowCloseScenarioEvidence {
     screenshot: &'static str,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Debug, serde::Serialize)]
 struct ResourceSample {
     phase: &'static str,
@@ -102,12 +125,14 @@ struct ResourceSample {
     private_commit_bytes: u64,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
 struct ResourceSnapshot {
     working_set_bytes: u64,
     private_commit_bytes: u64,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug)]
 struct NativeWindow {
     bounds: PhysicalRect,
@@ -139,8 +164,17 @@ pub(super) fn entrypoint() {
     }
 }
 
+#[cfg(not(windows))]
+fn run() -> io::Result<serde_json::Value> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "history resource acceptance is currently Windows-only",
+    ))
+}
+
 /// Builds an isolated history fixture, drives the Library queue, and writes the final report
 /// before GPUI shuts down so Windows process termination cannot discard cleanup evidence.
+#[cfg(windows)]
 fn run() -> io::Result<serde_json::Value> {
     let options = parse_args(std::env::args().skip(1))?;
     let output_dir = fs::canonicalize(&options.output_dir).or_else(|_| {
@@ -153,7 +187,7 @@ fn run() -> io::Result<serde_json::Value> {
     fs::create_dir_all(session_root.join("screenshots"))?;
     let report_path = session_root.join("report.json");
     let fixture_paths = create_history_fixtures(&history_root)?;
-    let mut additional_history_roots = Vec::new();
+    let mut additional_history_roots: Vec<PathBuf> = Vec::new();
     let mut history = ScreenshotHistory::open_with_limit(&history_root, FIXTURE_COUNT)?;
     for path in &fixture_paths {
         history.record_with_source(path.clone(), HistorySource::Selection)?;
@@ -181,15 +215,6 @@ fn run() -> io::Result<serde_json::Value> {
     });
 
     let result = (|| -> io::Result<serde_json::Value> {
-        #[cfg(not(windows))]
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "history resource acceptance is currently Windows-only",
-            ));
-        }
-
-        #[cfg(windows)]
         {
             let started = Instant::now();
             let window = wait_for_visible_process_window(options.timeout)?;
@@ -427,6 +452,7 @@ fn run() -> io::Result<serde_json::Value> {
 }
 
 /// Creates one fresh evidence directory so retries and concurrent probes cannot overwrite output.
+#[cfg(any(windows, test))]
 fn create_session_root(output_dir: &Path) -> io::Result<PathBuf> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -453,6 +479,7 @@ fn create_session_root(output_dir: &Path) -> io::Result<PathBuf> {
 }
 
 /// Removes the isolated fixture tree, retrying transient Windows file locks.
+#[cfg(windows)]
 fn remove_history_root(root: &Path) -> io::Result<()> {
     let mut last_error = None;
     for attempt in 0..=10 {
@@ -468,6 +495,7 @@ fn remove_history_root(root: &Path) -> io::Result<()> {
     Err(last_error.expect("cleanup retry loop always records an error"))
 }
 
+#[cfg(windows)]
 fn request_quit(
     commands: &async_channel::Sender<HistoryResourceAcceptanceCommand>,
     timeout: Duration,
@@ -481,6 +509,7 @@ fn request_quit(
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "resource app did not quit"))
 }
 
+#[cfg(any(windows, test))]
 fn parse_args(args: impl IntoIterator<Item = String>) -> io::Result<Options> {
     let mut options = Options {
         output_dir: PathBuf::from(DEFAULT_OUTPUT_DIR),
@@ -536,6 +565,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> io::Result<Options> {
     Ok(options)
 }
 
+#[cfg(any(windows, test))]
 fn parse_u64(value: String, argument: &str) -> io::Result<u64> {
     value.parse().map_err(|_| {
         io::Error::new(
@@ -546,6 +576,7 @@ fn parse_u64(value: String, argument: &str) -> io::Result<u64> {
 }
 
 /// Computes a phase-local resource peak while retaining the post-baseline floor.
+#[cfg(any(windows, test))]
 fn peak_for_phase(
     baseline: ResourceSnapshot,
     samples: &[ResourceSample],
@@ -560,10 +591,12 @@ fn peak_for_phase(
         })
 }
 
+#[cfg(windows)]
 fn create_history_fixtures(root: &Path) -> io::Result<Vec<PathBuf>> {
     create_history_fixtures_with_count(root, FIXTURE_COUNT)
 }
 
+#[cfg(windows)]
 fn create_history_fixtures_with_count(root: &Path, count: usize) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::with_capacity(count);
     for index in 0..count {
@@ -574,6 +607,7 @@ fn create_history_fixtures_with_count(root: &Path, count: usize) -> io::Result<V
     Ok(paths)
 }
 
+#[cfg(windows)]
 fn fixture_frame(index: usize) -> CaptureFrame {
     let mut pixels = vec![0_u8; FIXTURE_WIDTH as usize * FIXTURE_HEIGHT as usize * 4];
     for y in 0..FIXTURE_HEIGHT as usize {
@@ -1426,6 +1460,7 @@ mod tests {
             PathBuf::from("target/history-resource-acceptance")
         );
         assert_eq!(options.timeout.as_secs(), 60);
+        assert_eq!(options.sample_interval.as_millis(), 50);
         assert!(!options.exercise_failures);
         assert!(!options.exercise_deletions);
         assert!(!options.exercise_window_close);

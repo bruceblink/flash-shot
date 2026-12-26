@@ -700,6 +700,14 @@ fn screenshot_metadata_path(output: &Path) -> PathBuf {
     output.with_extension("json")
 }
 
+#[cfg(not(windows))]
+fn visible_process_window() -> io::Result<VisibleProcessWindow> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "settings UI screenshots are currently Windows-only",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -901,12 +909,4 @@ mod tests {
             Path::new("target/ui-acceptance/settings.json")
         );
     }
-}
-
-#[cfg(not(windows))]
-fn visible_process_window() -> io::Result<VisibleProcessWindow> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "settings UI screenshots are currently Windows-only",
-    ))
 }

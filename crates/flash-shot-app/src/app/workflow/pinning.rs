@@ -533,6 +533,7 @@ impl FlashShotApp {
     }
 
     /// Defensively drops stale handles; normal closes are removed exactly by the app observer.
+    #[cfg(windows)]
     pub(in crate::app) fn prune_closed_pinned_windows(&mut self, cx: &mut Context<Self>) {
         self.pinned_windows.retain(|pinned| match pinned.update(cx, |_, _, _| {}) {
             Ok(()) => true,

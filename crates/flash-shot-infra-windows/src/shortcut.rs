@@ -153,6 +153,7 @@ pub enum ShortcutAction {
     FocusedWindow,
 }
 
+#[cfg(windows)]
 impl ShortcutAction {
     const fn event(self) -> ShortcutEvent {
         match self {

@@ -1925,12 +1925,16 @@ dependencies = [
  "directories",
  "flash-shot-domain",
  "flash-shot-image",
+ "flash-shot-infra-macos",
  "flash-shot-infra-windows",
  "flash-shot-platform",
  "gpui-kit",
  "image",
  "libc",
  "log",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "png",
  "qrcode",
  "raw-window-handle",
@@ -1971,6 +1975,17 @@ dependencies = [
  "rqrr",
  "windows-sys 0.61.2",
  "zed-font-kit 0.14.1-zed (git+https://github.com/zed-industries/font-kit?rev=94b0f28166665e8fd2f53ff6d268a14955c82269)",
+]
+
+[[package]]
+name = "flash-shot-infra-macos"
+version = "0.2.1"
+dependencies = [
+ "cc",
+ "flash-shot-domain",
+ "flash-shot-platform",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

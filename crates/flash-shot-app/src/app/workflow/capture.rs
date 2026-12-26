@@ -1,8 +1,49 @@
 //! Screenshot capture lifecycle and overlay-selection workflows.
 
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::i18n::{Locale, UiText};
 
 const CAPTURE_TEARDOWN_RETRY_INTERVAL: Duration = Duration::from_millis(1);
+
+/// 将 Mac 权限错误转换为可操作的提示，其他错误保留原始诊断信息。
+#[cfg(target_os = "macos")]
+fn macos_capture_failure_status(locale: Locale, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        locale
+            .text(UiText::CaptureScreenPermissionRequired)
+            .to_owned()
+    } else {
+        localized_error_status(locale, UiText::CaptureFailed, error)
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod failure_feedback_tests {
+    use super::macos_capture_failure_status;
+    use crate::i18n::Locale;
+    use std::io;
+
+    #[test]
+    fn permission_denial_explains_how_to_retry_in_each_language() {
+        let error = io::Error::new(io::ErrorKind::PermissionDenied, "screen capture denied");
+        let english = macos_capture_failure_status(Locale::English, &error);
+        let chinese = macos_capture_failure_status(Locale::SimplifiedChinese, &error);
+        assert!(english.contains("Privacy & Security"));
+        assert!(english.contains("Screen Recording"));
+        assert!(chinese.contains("隐私与安全性"));
+        assert!(chinese.contains("屏幕录制"));
+    }
+
+    #[test]
+    fn other_capture_failures_keep_the_original_error() {
+        let error = io::Error::other("display disconnected");
+        assert_eq!(
+            macos_capture_failure_status(Locale::SimplifiedChinese, &error),
+            "截图失败：display disconnected"
+        );
+    }
+}
 
 impl FlashShotApp {
     pub(in crate::app) fn start_capture(&mut self, cx: &mut Context<Self>) {
@@ -737,7 +778,11 @@ impl FlashShotApp {
                 cx.defer(move |cx| open_capture_overlays(app, capture.displays, pipeline, cx));
             }
             Err(error) => {
+                #[cfg(target_os = "macos")]
+                let message = macos_capture_failure_status(self.settings.locale, &error);
+                #[cfg(not(target_os = "macos"))]
                 let error_detail = error.to_string();
+                #[cfg(not(target_os = "macos"))]
                 let message = self.settings.locale.format_template(
                     crate::i18n::UiText::CaptureFailed,
                     &[("error", &error_detail)],
@@ -745,6 +790,10 @@ impl FlashShotApp {
                 let _ = self.session.fail(message.clone());
                 self.status = message;
                 log::warn!(target: "flash_shot::capture", "capture_failed error={error}");
+                // Mac 的设置窗口是权限和失败信息的可见入口。
+                #[cfg(target_os = "macos")]
+                self.show_settings_window(cx);
+                #[cfg(not(target_os = "macos"))]
                 self.return_to_background();
             }
         }

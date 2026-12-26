@@ -342,6 +342,7 @@ mod platform {
 
 /// Converts a doubled center and resized outer extent into an origin without losing negative
 /// half-pixel coordinates to truncation toward zero.
+#[cfg(any(windows, test))]
 fn centered_outer_origin(
     center: NativeWindowCenter,
     width: i32,

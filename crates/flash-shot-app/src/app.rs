@@ -235,7 +235,7 @@ pub struct FlashShotApp {
     capture_teardown_windows: HashSet<gpui::WindowId>,
     pinned_windows: Vec<WindowHandle<pinned::PinnedImage>>,
     scroll_window: Option<WindowHandle<scroll_control::ManualScrollControl>>,
-    settings_window_handle: Option<isize>,
+    settings_window_handle: Option<crate::platform::settings_window::SettingsWindow>,
     focus_handle: FocusHandle,
     settings_navigation_focus: [FocusHandle; 4],
     capture_shortcut: String,
@@ -270,11 +270,14 @@ pub struct FlashShotApp {
     // Invalidates best-effort thumbnail reads when a file mutation starts or completes.
     history_thumbnail_revision: u64,
     image_clipboard: Arc<dyn ClipboardService + Send + Sync>,
+    #[cfg(windows)]
     system_services: SystemServices,
     _shutdown: Subscription,
     _window_closed: Subscription,
     _shortcut: Option<GlobalShortcutService>,
     _tray: Option<TrayService>,
+    #[cfg(target_os = "macos")]
+    _mac_status: Option<crate::platform::macos_status::MacStatusItem>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -593,8 +596,22 @@ impl FlashShotApp {
         self.recognition_failure_once = true;
     }
 
-    pub(crate) fn set_settings_window_handle(&mut self, handle: isize) {
+    pub(crate) fn set_settings_window_handle(
+        &mut self,
+        handle: crate::platform::settings_window::SettingsWindow,
+    ) {
         self.settings_window_handle = Some(handle);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn install_mac_status(
+        &mut self,
+        status: crate::platform::macos_status::MacStatusItem,
+        events: async_channel::Receiver<TrayEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        self._mac_status = Some(status);
+        Self::listen_for_tray(events, cx);
     }
 
     pub(super) fn notify_user(&self, title: &str, body: &str) {
@@ -618,6 +635,10 @@ impl FlashShotApp {
 
     /// Mirrors the active UI language into the native tray before its next menu opens.
     pub(super) fn set_tray_locale(&self, locale: crate::i18n::Locale) {
+        #[cfg(target_os = "macos")]
+        if let Some(status) = self._mac_status.as_ref() {
+            status.set_locale(locale);
+        }
         if let Some(tray) = self._tray.as_ref() {
             tray.set_locale(match locale {
                 crate::i18n::Locale::English => TrayLocale::English,
@@ -674,6 +695,7 @@ impl FlashShotApp {
     }
 
     /// Verifies that an acceptance app owns no process-wide shortcut or tray integration.
+    #[cfg(windows)]
     pub(crate) fn system_services_disabled_for_acceptance(&self) -> bool {
         self.system_services == SystemServices::DisabledForAcceptance
             && self._shortcut.is_none()
@@ -991,11 +1013,14 @@ impl FlashShotApp {
             history_thumbnail_failed: HashSet::new(),
             history_thumbnail_revision: 0,
             image_clipboard,
+            #[cfg(windows)]
             system_services,
             _shutdown: shutdown,
             _window_closed: window_closed,
             _shortcut: shortcut,
             _tray: tray,
+            #[cfg(target_os = "macos")]
+            _mac_status: None,
         }
     }
 

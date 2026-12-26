@@ -319,7 +319,7 @@ impl Render for ManualScrollControl {
 /// Maps focused-controller keys to one scrolling action while leaving modified system keys alone.
 fn manual_scroll_shortcut(keystroke: &Keystroke) -> Option<ManualScrollShortcut> {
     let plain = !keystroke.modifiers.modified();
-    let without_system_modifiers = !crate::app::native_secondary_modifier(&keystroke.modifiers)
+    let without_system_modifiers = !keystroke.modifiers.control
         && !keystroke.modifiers.platform
         && !keystroke.modifiers.alt
         && !keystroke.modifiers.function;

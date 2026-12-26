@@ -37,6 +37,7 @@ pub enum TrayLocale {
     SimplifiedChinese,
 }
 
+#[cfg(windows)]
 impl TrayLocale {
     const fn as_u8(self) -> u8 {
         match self {
@@ -93,6 +94,7 @@ pub enum TrayAutoStartState {
     ManagedByAnotherExecutable,
 }
 
+#[cfg(windows)]
 impl TrayAutoStartState {
     const fn as_u8(self) -> u8 {
         match self {
@@ -111,6 +113,7 @@ impl TrayAutoStartState {
     }
 }
 
+#[cfg(windows)]
 impl TrayRecordingState {
     /// Converts the lifecycle state to the compact value shared with the Windows tray thread.
     const fn as_u8(self) -> u8 {
@@ -139,6 +142,7 @@ impl TrayRecordingState {
     }
 }
 
+#[cfg(windows)]
 impl TrayRecordingTarget {
     /// Converts the target to the compact value shared with the Windows tray thread.
     const fn as_u8(self) -> u8 {
