@@ -17,6 +17,12 @@
 - 本轮由用户在本机点击自建网格和隔离产品的 `Focused window`，确认截图选区覆盖彩色网格。此结果验证该次产品选区的目标；未保存或复制该选区，尚未核对输出文件的像素。Computer Use 观察到设置页全局快捷键注册成功，快捷键触发截图的结果见 [96 验收记录](96-macos-global-shortcut-acceptance.md)。
 - `cargo test --locked -p flash-shot-app --lib missing_focused_window_ends_session_and_allows_retry` 通过。测试核对无匹配窗口时的失败原因、会话状态和重试。`cargo clippy --locked -p flash-shot-app --lib -- -D warnings` 与 `git diff --check` 通过。
 
+## 提交与回归结果
+
+代码提交 `9691c86b1dcb818322ff415d9f08a8824d18eaba` 已推送至 `main`。本机使用 Rust 1.100.1（ARM64）运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` 和 `cargo test --workspace --all-features --locked`。格式和严格 Clippy 通过；测试 913 项通过、0 项失败、1 项忽略。忽略项需要真实且已授权的可见窗口。
+
+[Windows GitHub CI](https://github.com/bruceblink/flash-shot/actions/runs/51894683381) 针对该提交运行成功。作业 `rust`（`160443969877`）通过原生 MSVC、导出回归和脚本检查。条件性实验步骤跳过。
+
 ## 待验收事项
 
 产品前台窗口截图仍需核对保存内容和失败后的提示。用户已确认本轮选区覆盖自建网格。辅助功能与录屏权限应分别验证。

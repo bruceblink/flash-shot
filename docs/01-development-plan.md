@@ -98,9 +98,9 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 - [ ] CP3b：截图常用动作和设置对齐。现有全屏、延时、快速保存、光标、目录菜单、语言主题、快捷键配置与重启持久化按平台复用；增加延时取消、路径不可写、权限、文件名、设置损坏/升级、输入文字焦点回归。起点：`src/app/workflow/{settings,capture,exporting}.rs`、`src/settings.rs`、bin startup。验收：Windows/macOS 原生流程无路径串用，旧配置不静默覆盖。
 - [ ] CP3c：前置发布资格。执行 M1 所涉 FS-CAP-01/02/03、FS-DESK-01、FS-PIN-01，至少覆盖目标平台用户声明的核心功能，明确未覆盖 Pin/窗口等能力；完成相关 D1/Q2 核心质量矩阵和 REL1–REL3。真实 Mac 与 Windows 结果分别记录；普通宿主 CI/截图不能证明全平台原生验收。无发行条件不阻塞后续独立开发。
 
-**当前执行入口：** CP1a 已通过 Windows 原生回归。CP1b 的宿主、ARM64 构建和 Mach-O 元数据已有记录。隔离 GPUI 探针已在本机观察到按钮计数变化及关闭后进程存活。用户亲自确认单色菜单栏候选的图标显示、Dock 无图标、设置打开和关闭后重开、退出正常。当前候选基于 `419699c`，包含菜单栏、窗口和截图适配改动。Apple Silicon 全特性工作区测试共 900 项通过，应用库 696 项，macOS 适配库 4 项。全特性严格 Clippy 退出码为 0，Cargo 提示 `qrcode` 未使用。格式和 43 项 Python 测试已通过。隔离应用授权后通过单屏 Retina 网格采样，16/16 点通过。隔离产品入口的区域选择、保存和图片复制已通过样本核验。正式菜单栏截图入口、智能窗口、文本复制、剪贴板读取、权限撤销后的重试和多屏仍待验收。Mac 快捷键诊断包已验证物理按键事件、重复注册冲突和注销后重新注册，见 [96 验收记录](96-macos-global-shortcut-acceptance.md)。正式产品的快捷键触发截图仍待验证。代码提交 `b817bc9ab4c37cba07bad4f6395993ed854e8ec2` 的 Windows 原生 MSVC、导出回归及安装/脚本检查通过。两个音频实验条件跳过，详见 [95 验收记录](95-cp2a-macos-single-display-capture.md)。实际最低系统版本及生产窗口资源回收仍待验证。详见 [Mac 菜单栏与窗口验收记录](94-cp1b-macos-status-acceptance.md) 和 [单屏截图验收记录](95-cp2a-macos-single-display-capture.md)。CP1b、CP1c、CP2a 保持未完成。
+**当前执行入口：** CP1a 已通过 Windows 原生回归。CP1b 的宿主、ARM64 构建和 Mach-O 元数据已有记录。隔离 GPUI 探针已在本机观察到按钮计数变化及关闭后进程存活。用户亲自确认单色菜单栏候选的图标显示、Dock 无图标、设置打开和关闭后重开、退出正常。代码提交 `9691c86b1dcb818322ff415d9f08a8824d18eaba` 包含 Mac 快捷键、窗口识别和显示坐标适配。本机格式和严格 Clippy 通过，工作区测试 913 项通过、1 项忽略。[Windows CI](https://github.com/bruceblink/flash-shot/actions/runs/51894683381) 的原生 MSVC、导出回归和脚本检查通过，条件性实验步骤跳过。详见 [97 验收记录](97-macos-window-capture-acceptance.md)。
 
-本轮补充：用户确认隔离产品的前台窗口截图选区覆盖自建彩色网格。Computer Use 观察到产品设置页成功注册 `Ctrl+Shift+S`，模拟按键未触发选区。产品快捷键触发、窗口截图输出和多屏实机仍待验收。见 [窗口截图记录](97-macos-window-capture-acceptance.md) 和 [全局快捷键记录](96-macos-global-shortcut-acceptance.md)。
+隔离应用授权后通过单屏 Retina 网格采样，16/16 点通过。隔离产品入口的区域选择、保存和图片复制已通过样本核验。用户确认前台窗口选区覆盖网格，产品快捷键注册成功。窗口截图输出像素、实体快捷键触发产品截图、正式菜单栏截图入口、智能窗口、文本复制、剪贴板读取、权限撤销后的重试和双屏实机仍待验收。Mac 快捷键诊断包已验证物理按键事件、重复注册冲突和注销后重新注册，见 [96 验收记录](96-macos-global-shortcut-acceptance.md)。实际最低系统版本及生产窗口资源回收仍待验证。详见 [Mac 菜单栏与窗口验收记录](94-cp1b-macos-status-acceptance.md) 和 [单屏截图验收记录](95-cp2a-macos-single-display-capture.md)。CP1b、CP1c、CP2a 保持未完成。
 
 ### 阶段 2：双平台截图效率完整版（S3、S4、CP3）
 
