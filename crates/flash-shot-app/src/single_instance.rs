@@ -88,6 +88,7 @@ mod platform {
         }
         let lock_file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(path)?;
@@ -140,9 +141,111 @@ mod tests {
     use super::platform::acquire_at;
     use std::{
         fs,
+        io::{Read, Write},
         path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
+        process::{Child, Command, Stdio},
+        thread,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
+
+    const CHILD_ROOT: &str = "FLASH_SHOT_TEST_LOCK_ROOT";
+    const CHILD_ROLE: &str = "FLASH_SHOT_TEST_LOCK_ROLE";
+    const TIMEOUT: Duration = Duration::from_secs(15);
+
+    /// 测试进程退出时回收仍在运行的子进程，避免失败后留下锁持有者。
+    struct LockChild(Child);
+
+    impl Drop for LockChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    impl LockChild {
+        fn start(root: &std::path::Path, role: &str) -> Self {
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "single_instance::tests::unix_lock_child",
+                    "--nocapture",
+                ])
+                .env(CHILD_ROOT, root)
+                .env(CHILD_ROLE, role)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("start lock test process");
+            Self(child)
+        }
+
+        /// 等待子进程写入领取结果，超时或提前退出时立即报告失败。
+        fn result(&mut self, root: &std::path::Path, role: &str) -> String {
+            let deadline = Instant::now() + TIMEOUT;
+            loop {
+                if let Ok(result) = fs::read_to_string(root.join(role))
+                    && !result.is_empty()
+                {
+                    return result;
+                }
+                assert!(
+                    self.0.try_wait().unwrap().is_none(),
+                    "child exited before reporting"
+                );
+                assert!(Instant::now() < deadline, "child result timed out");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn wait_success(&mut self) {
+            let deadline = Instant::now() + TIMEOUT;
+            loop {
+                if let Some(status) = self.0.try_wait().unwrap() {
+                    assert!(status.success(), "lock test process failed: {status}");
+                    return;
+                }
+                assert!(Instant::now() < deadline, "child exit timed out");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    /// 仅由进程竞争测试启动，使用隔离目录调用真实锁实现。
+    #[test]
+    fn unix_lock_child() {
+        let Some(root) = std::env::var_os(CHILD_ROOT).map(PathBuf::from) else {
+            return;
+        };
+        let role = std::env::var(CHILD_ROLE).unwrap();
+        let owner = acquire_at(&root.join("lock")).expect("child opens lock");
+        fs::write(
+            root.join(&role),
+            if owner.is_some() { "acquired" } else { "busy" },
+        )
+        .unwrap();
+        if role == "holder" && owner.is_some() {
+            // 父进程发送一个字节后退出。父进程消失时管道关闭也会结束等待。
+            let _ = std::io::stdin().read_exact(&mut [0]);
+        }
+        drop(owner);
+    }
+
+    #[test]
+    fn unix_lock_excludes_other_processes_and_releases_on_exit() {
+        let (root, _) = test_lock_path("processes");
+        fs::create_dir(&root).unwrap();
+        let mut holder = LockChild::start(&root, "holder");
+        assert_eq!(holder.result(&root, "holder"), "acquired");
+        let mut contender = LockChild::start(&root, "contender");
+        assert_eq!(contender.result(&root, "contender"), "busy");
+        contender.wait_success();
+        holder.0.stdin.take().unwrap().write_all(&[1]).unwrap();
+        holder.wait_success();
+        let mut next = LockChild::start(&root, "next");
+        assert_eq!(next.result(&root, "next"), "acquired");
+        next.wait_success();
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn test_lock_path(name: &str) -> (PathBuf, PathBuf) {
         let suffix = SystemTime::now()
