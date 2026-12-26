@@ -6,10 +6,26 @@ use crate::i18n::{Locale, UiText};
 
 const CAPTURE_TEARDOWN_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 
+/// 结束未找到前台窗口的截图会话，并生成可供界面显示的原因。
+fn fail_unavailable_focused_window(
+    session: &mut crate::domain::session::CaptureSession,
+    locale: crate::i18n::Locale,
+) -> String {
+    let message = locale
+        .text(crate::i18n::UiText::CaptureFocusedWindowUnavailable)
+        .to_owned();
+    let _ = session.fail(message.clone());
+    message
+}
+
 /// 将 Mac 权限错误转换为可操作的提示，其他错误保留原始诊断信息。
 #[cfg(target_os = "macos")]
 fn macos_capture_failure_status(locale: Locale, error: &std::io::Error) -> String {
-    if error.kind() == std::io::ErrorKind::PermissionDenied {
+    if crate::platform::window_inspector::is_accessibility_permission_error(error) {
+        locale
+            .text(UiText::CaptureAccessibilityPermissionRequired)
+            .to_owned()
+    } else if error.kind() == std::io::ErrorKind::PermissionDenied {
         locale
             .text(UiText::CaptureScreenPermissionRequired)
             .to_owned()
@@ -33,6 +49,17 @@ mod failure_feedback_tests {
         assert!(english.contains("Screen Recording"));
         assert!(chinese.contains("隐私与安全性"));
         assert!(chinese.contains("屏幕录制"));
+    }
+
+    #[test]
+    fn accessibility_denial_explains_the_correct_permission() {
+        let error = crate::platform::window_inspector::accessibility_permission_error_for_test();
+        let english = macos_capture_failure_status(Locale::English, &error);
+        let chinese = macos_capture_failure_status(Locale::SimplifiedChinese, &error);
+        assert!(english.contains("Accessibility"));
+        assert!(!english.contains("Screen Recording"));
+        assert!(chinese.contains("辅助功能"));
+        assert!(!chinese.contains("屏幕录制"));
     }
 
     #[test]
@@ -747,13 +774,14 @@ impl FlashShotApp {
                 } else if preselect_focused_window {
                     let Some(selection) = focused_window_selection(focused_window, frame_bounds)
                     else {
-                        let message = self
-                            .settings
-                            .locale
-                            .text(crate::i18n::UiText::CaptureFocusedWindowUnavailable)
-                            .to_owned();
-                        let _ = self.session.fail(message.clone());
-                        self.status = message;
+                        self.status = fail_unavailable_focused_window(
+                            &mut self.session,
+                            self.settings.locale,
+                        );
+                        // Mac 菜单栏模式下显示设置窗口，确保用户能看到失败原因。
+                        #[cfg(target_os = "macos")]
+                        self.show_settings_window(cx);
+                        #[cfg(not(target_os = "macos"))]
                         self.return_to_background();
                         cx.notify();
                         return;
@@ -1260,7 +1288,31 @@ pub(super) fn focused_window_selection(
 
 #[cfg(test)]
 mod tests {
-    use super::{CaptureTeardownRetryDecision, capture_teardown_retry_decision};
+    use super::{
+        CaptureTeardownRetryDecision, capture_teardown_retry_decision,
+        fail_unavailable_focused_window,
+    };
+    use crate::{
+        domain::session::{CaptureSession, CaptureSessionState},
+        i18n::{Locale, UiText},
+    };
+
+    #[test]
+    fn missing_focused_window_ends_session_and_allows_retry() {
+        let mut session = CaptureSession::default();
+        session.begin().unwrap();
+        session.frames_ready().unwrap();
+        let message = fail_unavailable_focused_window(&mut session, Locale::SimplifiedChinese);
+        assert_eq!(
+            message,
+            Locale::SimplifiedChinese.text(UiText::CaptureFocusedWindowUnavailable)
+        );
+        assert_eq!(session.failure(), Some(message.as_str()));
+        assert_eq!(session.state(), CaptureSessionState::Failed);
+        session.reset().unwrap();
+        session.begin().unwrap();
+        assert_eq!(session.state(), CaptureSessionState::Capturing);
+    }
 
     #[test]
     fn teardown_retry_waits_for_quiescence_and_rejects_stale_requests() {

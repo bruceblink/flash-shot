@@ -1,4 +1,4 @@
-//! ScreenCaptureKit 的单屏截图桥接。调用方在后台线程等待结果。
+//! ScreenCaptureKit 显示器截图桥接。调用方在后台线程等待结果。
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -10,6 +10,9 @@ typedef struct {
     uint32_t display_id;
     uint32_t width;
     uint32_t height;
+    uint32_t primary;
+    double points_x;
+    double points_y;
     double points_width;
     double points_height;
 } FSDisplay;
@@ -24,27 +27,50 @@ enum { FS_OK = 0, FS_PERMISSION = 1, FS_UNSUPPORTED = 2, FS_RETRY = 3, FS_INVALI
 @implementation FSCaptureResult
 @end
 
-// 当前只支持单个活动显示器。坐标原点必须与主屏一致。
-int fs_macos_display(FSDisplay *out) {
-    if (!out) return FS_INVALID;
+// 返回活动显示器的全局点坐标和原生像素尺寸。布局变化时要求调用方重试。
+int fs_macos_displays(FSDisplay *out, uint32_t capacity, uint32_t *written) {
+    if (!out || !written || !capacity || capacity > 64) return FS_INVALID;
     uint32_t count = 0;
-    CGDirectDisplayID display = 0;
+    CGDirectDisplayID displays[64];
     if (CGGetActiveDisplayList(0, NULL, &count) != kCGErrorSuccess) return FS_RETRY;
-    if (count != 1) return FS_UNSUPPORTED;
-    if (CGGetActiveDisplayList(1, &display, &count) != kCGErrorSuccess) return FS_RETRY;
-    if (count != 1 || display != CGMainDisplayID() || CGDisplayRotation(display) != 0)
-        return FS_UNSUPPORTED;
-    CGRect bounds = CGDisplayBounds(display);
-    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
-    if (!mode) return FS_RETRY;
-    size_t width = CGDisplayModeGetPixelWidth(mode), height = CGDisplayModeGetPixelHeight(mode);
-    CGDisplayModeRelease(mode);
-    if (bounds.origin.x != 0 || bounds.origin.y != 0 || bounds.size.width <= 0 ||
-        bounds.size.height <= 0 || width == 0 || height == 0 || width > INT32_MAX || height > INT32_MAX)
-        return FS_UNSUPPORTED;
-    *out = (FSDisplay){ display, (uint32_t)width, (uint32_t)height,
-                        bounds.size.width, bounds.size.height };
+    if (!count || count > capacity) return FS_UNSUPPORTED;
+    if (CGGetActiveDisplayList(capacity, displays, &count) != kCGErrorSuccess ||
+        !count || count > capacity) return FS_RETRY;
+    for (uint32_t i = 0; i < count; i++) {
+        CGDirectDisplayID display = displays[i];
+        if (CGDisplayRotation(display) != 0 || CGDisplayIsInMirrorSet(display)) return FS_UNSUPPORTED;
+        CGRect bounds = CGDisplayBounds(display);
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+        if (!mode) return FS_RETRY;
+        size_t width = CGDisplayModeGetPixelWidth(mode), height = CGDisplayModeGetPixelHeight(mode);
+        CGDisplayModeRelease(mode);
+        if (bounds.size.width <= 0 || bounds.size.height <= 0 || width == 0 || height == 0 ||
+            width > INT32_MAX || height > INT32_MAX) return FS_UNSUPPORTED;
+        out[i] = (FSDisplay){ display, (uint32_t)width, (uint32_t)height,
+            display == CGMainDisplayID(), bounds.origin.x, bounds.origin.y,
+            bounds.size.width, bounds.size.height };
+    }
+    uint32_t current_count = 0;
+    if (CGGetActiveDisplayList(0, NULL, &current_count) != kCGErrorSuccess || current_count != count)
+        return FS_RETRY;
+    *written = count;
     return FS_OK;
+}
+
+// 光标使用 Core Graphics 全局点坐标，与显示器布局使用相同的左上原点。
+int fs_macos_cursor_position(double *x, double *y) {
+    if (!x || !y) return FS_INVALID;
+    CGEventRef event = CGEventCreate(NULL);
+    if (!event) return FS_RETRY;
+    CGPoint location = CGEventGetLocation(event);
+    CFRelease(event);
+    *x = location.x;
+    *y = location.y;
+    return FS_OK;
+}
+
+int fs_macos_move_cursor(double x, double y) {
+    return CGWarpMouseCursorPosition(CGPointMake(x, y)) == kCGErrorSuccess ? FS_OK : FS_RETRY;
 }
 
 // 将系统图像写成从左上角开始的紧密 BGRA8 行，使用 sRGB 色彩空间。

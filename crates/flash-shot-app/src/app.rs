@@ -788,6 +788,10 @@ impl FlashShotApp {
             }
         });
         let production_services = system_services == SystemServices::Production;
+        let secondary_shortcuts = [
+            settings.full_screen_shortcut.as_deref(),
+            settings.focused_window_shortcut.as_deref(),
+        ];
         let capture_shortcut = if production_services {
             match settings
                 .capture_shortcut
@@ -796,22 +800,29 @@ impl FlashShotApp {
                 .transpose()
             {
                 Ok(Some(shortcut)) => shortcut,
-                Ok(None) => match CaptureShortcut::from_environment() {
+                Ok(None) => match crate::platform::shortcut::capture_shortcut_from_environment(
+                    secondary_shortcuts,
+                ) {
                     Ok(shortcut) => shortcut,
                     Err(error) => {
                         log::warn!(target: "flash_shot::shortcut", "capture_hotkey_config_invalid error={error}");
-                        CaptureShortcut::default()
+                        crate::platform::shortcut::default_capture_shortcut_avoiding(
+                            secondary_shortcuts,
+                        )
                     }
                 },
                 Err(error) => {
                     log::warn!(target: "flash_shot::shortcut", "saved_capture_hotkey_invalid error={error}");
-                    CaptureShortcut::default()
+                    crate::platform::shortcut::default_capture_shortcut_avoiding(
+                        secondary_shortcuts,
+                    )
                 }
             }
         } else {
-            CaptureShortcut::default()
+            crate::platform::shortcut::default_capture_shortcut()
         };
         let capture_shortcut_label = capture_shortcut.to_string();
+        let mut shortcut_error = None;
         let shortcut = if production_services && settings.capture_shortcut_enabled {
             match register_global_shortcuts(capture_shortcut, &settings) {
                 Ok((service, events)) => {
@@ -820,6 +831,7 @@ impl FlashShotApp {
                 }
                 Err(error) => {
                     log::warn!(target: "flash_shot::shortcut", "capture_hotkey_unavailable error={error}");
+                    shortcut_error = Some(error.to_string());
                     None
                 }
             }
@@ -834,10 +846,8 @@ impl FlashShotApp {
                 .to_owned()
         } else if capture_shortcut_enabled {
             locale.ready_with_shortcut(&capture_shortcut_label)
-        } else if settings.capture_shortcut_enabled {
-            locale
-                .text(UiText::ReadyGlobalShortcutUnavailable)
-                .to_owned()
+        } else if let Some(error) = shortcut_error.as_deref() {
+            locale.format_template(UiText::GlobalShortcutsRegisterFailed, &[("error", error)])
         } else {
             locale.text(UiText::ReadyGlobalShortcutDisabled).to_owned()
         };

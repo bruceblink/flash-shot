@@ -45,18 +45,17 @@ pub(super) fn selection_point_from_view_or_screen(
     let view = view_point(position);
     if allow_cross_display_drag {
         let display_bounds = transform.image_bounds();
-        let local_point = transform
-            .view_to_physical(clamp_to_view(transform, position))
-            .map(|point| map_display_point_to_frame(point, display_bounds, selection_bounds));
-        let screen_point = screen_pointer
-            .map(|point| map_display_point_to_frame(point, display_bounds, selection_bounds));
+        // Display transforms already produce global physical coordinates. The selection
+        // bounds describe the union of displays in the same grid, not a scaled image.
+        let local_point = transform.view_to_physical(clamp_to_view(transform, position));
+        let screen_point = screen_pointer;
         match (screen_pointer, screen_point, local_point) {
             (Some(raw_screen), Some(screen), Some(local)) => Some(PhysicalPoint {
                 // Prefer the local GPUI edge sample when the native pointer is just inside a
                 // borderless client inset; keep the global point for interior/cross-display drag.
                 x: if raw_screen.x >= display_bounds.left
                     && raw_screen.x < display_bounds.right
-                    && (local.x == selection_bounds.right
+                    && (local.x == display_bounds.right
                         || raw_screen.x >= display_bounds.right.saturating_sub(8))
                 {
                     local.x
@@ -65,7 +64,7 @@ pub(super) fn selection_point_from_view_or_screen(
                 },
                 y: if raw_screen.y >= display_bounds.top
                     && raw_screen.y < display_bounds.bottom
-                    && (local.y == selection_bounds.bottom
+                    && (local.y == display_bounds.bottom
                         || raw_screen.y >= display_bounds.bottom.saturating_sub(8))
                 {
                     local.y
@@ -84,51 +83,6 @@ pub(super) fn selection_point_from_view_or_screen(
         transform.view_to_physical(view)
     } else {
         transform.view_to_physical(clamp_to_view(transform, position))
-    }
-}
-
-/// Maps a display-space pointer into the captured frame when capture and display dimensions differ.
-pub(super) fn map_display_point_to_frame(
-    point: PhysicalPoint,
-    display_bounds: PhysicalRect,
-    frame_bounds: PhysicalRect,
-) -> PhysicalPoint {
-    let map_axis = |value: i32,
-                    display_start: i32,
-                    display_extent: u32,
-                    frame_start: i32,
-                    frame_extent: u32| {
-        if value < display_start {
-            return frame_start.saturating_add(value.saturating_sub(display_start));
-        }
-        let display_end = display_start.saturating_add(display_extent as i32);
-        if value >= display_end {
-            return frame_start
-                .saturating_add(frame_extent as i32)
-                .saturating_add(value.saturating_sub(display_end));
-        }
-        let offset = value
-            .saturating_sub(display_start)
-            .clamp(0, display_extent.saturating_sub(1) as i32);
-        frame_start.saturating_add(
-            (i64::from(offset) * i64::from(frame_extent) / i64::from(display_extent.max(1))) as i32,
-        )
-    };
-    PhysicalPoint {
-        x: map_axis(
-            point.x,
-            display_bounds.left,
-            display_bounds.width(),
-            frame_bounds.left,
-            frame_bounds.width(),
-        ),
-        y: map_axis(
-            point.y,
-            display_bounds.top,
-            display_bounds.height(),
-            frame_bounds.top,
-            frame_bounds.height(),
-        ),
     }
 }
 
@@ -175,4 +129,111 @@ pub(super) fn visible_selection(
 /// Limits the fast completion gesture to the platform's second left-button click.
 pub(super) fn capture_double_click(click_count: usize) -> bool {
     click_count == 2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cross_display_selection_keeps_global_pixels_in_both_directions() {
+        let desktop = PhysicalRect {
+            left: -2000,
+            top: -1200,
+            right: 2000,
+            bottom: 1200,
+        };
+        for (display, screen, local, expected) in [
+            (
+                PhysicalRect {
+                    left: 0,
+                    top: 0,
+                    right: 2000,
+                    bottom: 1200,
+                },
+                PhysicalPoint { x: 100, y: 100 },
+                point(px(50.0), px(50.0)),
+                PhysicalPoint { x: 100, y: 100 },
+            ),
+            (
+                PhysicalRect {
+                    left: -2000,
+                    top: -1200,
+                    right: 0,
+                    bottom: 0,
+                },
+                PhysicalPoint { x: -1800, y: -1000 },
+                point(px(100.0), px(100.0)),
+                PhysicalPoint { x: -1800, y: -1000 },
+            ),
+            (
+                PhysicalRect {
+                    left: 0,
+                    top: 0,
+                    right: 2000,
+                    bottom: 1200,
+                },
+                PhysicalPoint { x: -1500, y: -800 },
+                point(px(-10.0), px(-10.0)),
+                PhysicalPoint { x: -1500, y: -800 },
+            ),
+        ] {
+            let transform = PreviewTransform::contain(
+                display,
+                ViewRect {
+                    left: 0.0,
+                    top: 0.0,
+                    width: 1000.0,
+                    height: 600.0,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                selection_point_from_view_or_screen(transform, local, true, Some(screen), desktop),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn local_fallback_and_windowed_editor_use_the_preview_transform() {
+        let image = PhysicalRect {
+            left: -400,
+            top: 100,
+            right: 1600,
+            bottom: 1100,
+        };
+        let desktop = PhysicalRect {
+            left: -2400,
+            top: 100,
+            right: 1600,
+            bottom: 1100,
+        };
+        let transform = PreviewTransform::contain(
+            image,
+            ViewRect {
+                left: 0.0,
+                top: 0.0,
+                width: 1000.0,
+                height: 500.0,
+            },
+        )
+        .unwrap();
+        let position = point(px(50.0), px(50.0));
+        let expected = Some(PhysicalPoint { x: -300, y: 200 });
+        assert_eq!(
+            selection_point_from_view_or_screen(transform, position, true, None, desktop),
+            expected
+        );
+        assert_eq!(
+            selection_point_from_view_or_screen(
+                transform,
+                position,
+                false,
+                Some(PhysicalPoint { x: -2000, y: 0 }),
+                desktop
+            ),
+            expected
+        );
+    }
 }

@@ -606,11 +606,17 @@ pub(super) fn display_window_bounds(
     display: &crate::platform::display::DisplayInfo,
 ) -> Bounds<Pixels> {
     let scale = display.scale_factor.max(1.0);
+    // GPUI 的 macOS 后端在指定 display_id 时将窗口原点解释为该屏局部坐标。
+    // Windows 使用全局坐标，保留其原有定位方式。
+    #[cfg(target_os = "macos")]
+    let origin = point(px(0.0), px(0.0));
+    #[cfg(not(target_os = "macos"))]
+    let origin = point(
+        px(display.physical_bounds.left as f32 / scale),
+        px(display.physical_bounds.top as f32 / scale),
+    );
     Bounds::new(
-        point(
-            px(display.physical_bounds.left as f32 / scale),
-            px(display.physical_bounds.top as f32 / scale),
-        ),
+        origin,
         size(
             px(display.physical_bounds.width() as f32 / scale),
             px(display.physical_bounds.height() as f32 / scale),

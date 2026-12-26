@@ -14,7 +14,6 @@ use super::{
 use crate::{
     domain::session::CaptureSessionState,
     i18n::{Locale, UiText},
-    platform::shortcut::CaptureShortcut,
     theme::ThemeMetrics,
 };
 
@@ -768,18 +767,23 @@ fn capture_settings(
         .child(
             layout.row(locale.text(UiText::Shortcut), colors).child(
                 div().flex().flex_wrap().gap_2().children(
-                    CaptureShortcut::PRESETS.into_iter().map(|preset| {
-                        let app = app.clone();
-                        settings_segment_button(
-                            format!("settings-shortcut-{preset}"),
-                            preset,
-                            app_state.capture_shortcut == preset,
-                            colors,
-                            move |_, _, cx| {
-                                app.update(cx, |this, cx| this.select_capture_shortcut(preset, cx))
-                            },
-                        )
-                    }),
+                    crate::platform::shortcut::CAPTURE_SHORTCUT_PRESETS
+                        .iter()
+                        .copied()
+                        .map(|preset| {
+                            let app = app.clone();
+                            settings_segment_button(
+                                format!("settings-shortcut-{preset}"),
+                                preset,
+                                app_state.capture_shortcut == preset,
+                                colors,
+                                move |_, _, cx| {
+                                    app.update(cx, |this, cx| {
+                                        this.select_capture_shortcut(preset, cx)
+                                    })
+                                },
+                            )
+                        }),
                 ),
             ),
         )

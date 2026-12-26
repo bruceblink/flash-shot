@@ -2629,10 +2629,40 @@ fn display_window_bounds_convert_physical_pixels_with_monitor_scale() {
 
     let bounds = super::display_window_bounds(&display);
 
-    assert_eq!(f32::from(bounds.origin.x), -2560.0 / 1.5);
-    assert_eq!(f32::from(bounds.origin.y), -200.0 / 1.5);
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(f32::from(bounds.origin.x), 0.0);
+        assert_eq!(f32::from(bounds.origin.y), 0.0);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert_eq!(f32::from(bounds.origin.x), -2560.0 / 1.5);
+        assert_eq!(f32::from(bounds.origin.y), -200.0 / 1.5);
+    }
     assert_eq!(f32::from(bounds.size.width), 2560.0 / 1.5);
     assert_eq!(f32::from(bounds.size.height), 1440.0 / 1.5);
+
+    let right_display = crate::platform::display::DisplayInfo {
+        physical_bounds: PhysicalRect {
+            left: 2560,
+            top: 200,
+            right: 5120,
+            bottom: 1640,
+        },
+        ..display
+    };
+    let right_bounds = super::display_window_bounds(&right_display);
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(f32::from(right_bounds.origin.x), 0.0);
+        assert_eq!(f32::from(right_bounds.origin.y), 0.0);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert_eq!(f32::from(right_bounds.origin.x), 2560.0 / 1.5);
+        assert_eq!(f32::from(right_bounds.origin.y), 200.0 / 1.5);
+    }
+    assert_eq!(right_bounds.size, bounds.size);
 }
 
 #[test]

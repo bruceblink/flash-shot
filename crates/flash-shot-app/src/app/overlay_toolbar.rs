@@ -538,7 +538,7 @@ impl WorkspaceMoreAction {
 
 impl WorkspaceResultAction {
     /// Returns the stable position used by the toolbar interaction plan.
-    #[cfg(any(test, all(windows, feature = "dev-tools")))]
+    #[cfg(all(feature = "dev-tools", any(windows, test)))]
     pub(crate) const fn index(self) -> usize {
         match self {
             Self::Pin => 0,

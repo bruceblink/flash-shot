@@ -1,24 +1,29 @@
 //! 将系统显示器和截图结果转换为共享的物理像素格式。
 
-use flash_shot_domain::domain::geometry::PhysicalRect;
+use flash_shot_domain::domain::geometry::{PhysicalPoint, PhysicalRect};
 use flash_shot_platform::{
     capture::{CaptureFrame, CaptureOptions, PixelFormat},
-    display::{DisplayInfo, DisplayRotation},
+    display::{DisplayInfo, DisplayRotation, virtual_desktop_bounds},
 };
 use std::{io, sync::Arc, time::Instant};
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct NativeDisplay {
     display_id: u32,
     width: u32,
     height: u32,
+    primary: u32,
+    points_x: f64,
+    points_y: f64,
     points_width: f64,
     points_height: f64,
 }
 
 unsafe extern "C" {
-    fn fs_macos_display(display: *mut NativeDisplay) -> i32;
+    fn fs_macos_displays(displays: *mut NativeDisplay, capacity: u32, written: *mut u32) -> i32;
+    fn fs_macos_cursor_position(x: *mut f64, y: *mut f64) -> i32;
+    fn fs_macos_move_cursor(x: f64, y: f64) -> i32;
     fn fs_macos_capture(
         display_id: u32,
         width: u32,
@@ -40,7 +45,7 @@ fn status(code: i32) -> io::Result<()> {
         ),
         2 => (
             io::ErrorKind::Unsupported,
-            "single unrotated display with matching pixel scale required",
+            "unrotated, non-mirrored displays with matching pixel scale required",
         ),
         4 => (
             io::ErrorKind::InvalidData,
@@ -55,7 +60,7 @@ fn status(code: i32) -> io::Result<()> {
 }
 
 impl NativeDisplay {
-    fn info(&self) -> io::Result<DisplayInfo> {
+    fn scale(&self) -> io::Result<f64> {
         let scale_x = f64::from(self.width) / self.points_width;
         let scale_y = f64::from(self.height) / self.points_height;
         if self.width == 0
@@ -64,53 +69,228 @@ impl NativeDisplay {
             || scale_x <= 0.0
             || (scale_x - scale_y).abs() > 0.001
             || !scale_y.is_finite()
+            || self.points_width <= 0.0
+            || self.points_height <= 0.0
         {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "display pixel scale is unsupported",
             ));
         }
-        let bounds = PhysicalRect {
-            left: 0,
-            top: 0,
-            right: i32::try_from(self.width).map_err(io::Error::other)?,
-            bottom: i32::try_from(self.height).map_err(io::Error::other)?,
-        };
+        Ok(scale_x)
+    }
+
+    fn info(&self, scale: f64) -> io::Result<DisplayInfo> {
+        let bounds = map_points(
+            self.points_x,
+            self.points_y,
+            self.points_width,
+            self.points_height,
+            scale,
+        )?;
+        if bounds.width() != self.width || bounds.height() != self.height {
+            return Err(unsupported_layout());
+        }
         Ok(DisplayInfo {
             id: format!("macos-{}", self.display_id),
             platform_id: u64::from(self.display_id),
             physical_bounds: bounds,
             work_area: bounds,
-            dpi_x: (96.0 * scale_x).round() as u32,
-            dpi_y: (96.0 * scale_y).round() as u32,
-            scale_factor: scale_x as f32,
+            dpi_x: (96.0 * scale).round() as u32,
+            dpi_y: (96.0 * scale).round() as u32,
+            scale_factor: scale as f32,
             rotation: DisplayRotation::Landscape,
             bits_per_pixel: 32,
-            primary: true,
+            primary: self.primary != 0,
         })
     }
 }
 
-fn display() -> io::Result<NativeDisplay> {
-    let mut display = NativeDisplay::default();
-    // SAFETY: 传入结构体具有 C 布局，函数仅在调用期间写入。
-    status(unsafe { fs_macos_display(&mut display) })?;
-    Ok(display)
+fn unsupported_layout() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "display layout cannot be mapped to a supported physical grid",
+    )
+}
+
+/// 将全局左上原点的点坐标转换到所有显示器共用的像素网格。
+pub(super) fn map_points(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    scale: f64,
+) -> io::Result<PhysicalRect> {
+    let edges = [
+        x * scale,
+        y * scale,
+        (x + width) * scale,
+        (y + height) * scale,
+    ];
+    if !scale.is_finite()
+        || scale <= 0.0
+        || width <= 0.0
+        || height <= 0.0
+        || edges.iter().any(|v| {
+            !v.is_finite() || v.round() < f64::from(i32::MIN) || v.round() > f64::from(i32::MAX)
+        })
+    {
+        return Err(unsupported_layout());
+    }
+    let [left, top, right, bottom] = edges.map(|v| v.round() as i32);
+    if right <= left
+        || bottom <= top
+        || right.checked_sub(left).is_none()
+        || bottom.checked_sub(top).is_none()
+    {
+        return Err(unsupported_layout());
+    }
+    Ok(PhysicalRect {
+        left,
+        top,
+        right,
+        bottom,
+    })
+}
+
+/// 读取并校验完整布局。混合缩放无法用单一物理坐标网格准确表示。
+fn layout() -> io::Result<Vec<NativeDisplay>> {
+    let mut displays = [NativeDisplay::default(); 64];
+    let mut count = 0;
+    // SAFETY: 数组可容纳传入的 64 项，桥接只在调用期间写入。
+    status(unsafe { fs_macos_displays(displays.as_mut_ptr(), 64, &mut count) })?;
+    let displays = displays
+        .get(..count as usize)
+        .ok_or_else(unsupported_layout)?;
+    validate_layout(displays)
+}
+
+fn validate_layout(displays: &[NativeDisplay]) -> io::Result<Vec<NativeDisplay>> {
+    if displays.is_empty() {
+        return Err(unsupported_layout());
+    }
+    let scale = displays
+        .iter()
+        .find(|display| display.primary != 0)
+        .ok_or_else(unsupported_layout)?
+        .scale()?;
+    let mut infos: Vec<DisplayInfo> = Vec::with_capacity(displays.len());
+    for display in displays {
+        if (display.scale()? - scale).abs() > 0.001 {
+            return Err(unsupported_layout());
+        }
+        let info = display.info(scale)?;
+        if infos.iter().any(|other| {
+            other.platform_id == info.platform_id
+                || overlaps(other.physical_bounds, info.physical_bounds)
+        }) {
+            return Err(unsupported_layout());
+        }
+        infos.push(info);
+    }
+    if infos.iter().filter(|display| display.primary).count() != 1 {
+        return Err(unsupported_layout());
+    }
+    // 拼接缓冲区也包含屏幕间的空白区域，限制整个桌面的像素数量。
+    let bounds = virtual_desktop_bounds(&infos).map_err(|_| unsupported_layout())?;
+    if u64::from(bounds.width()) * u64::from(bounds.height()) > 67_108_864 {
+        return Err(unsupported_layout());
+    }
+    let mut result = displays.to_vec();
+    result.sort_by_key(|display| (display.primary == 0, display.display_id));
+    Ok(result)
+}
+
+fn overlaps(a: PhysicalRect, b: PhysicalRect) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 
 pub(super) fn displays() -> io::Result<Vec<DisplayInfo>> {
-    Ok(vec![display()?.info()?])
+    let layout = layout()?;
+    let scale = layout[0].scale()?;
+    layout.iter().map(|display| display.info(scale)).collect()
+}
+
+pub(super) fn global_point_scale() -> io::Result<f64> {
+    layout()?[0].scale()
+}
+
+/// 返回与截图帧一致的全局物理像素位置。布局不支持时不猜测坐标。
+pub(super) fn cursor_position() -> io::Result<PhysicalPoint> {
+    let layout = layout()?;
+    let scale = layout[0].scale()?;
+    let (mut x, mut y) = (0.0, 0.0);
+    // SAFETY: 两个输出指针仅在调用期间有效。
+    status(unsafe { fs_macos_cursor_position(&mut x, &mut y) })?;
+    let point = map_point(x, y, scale)?;
+    if !layout.iter().any(|display| {
+        display
+            .info(scale)
+            .is_ok_and(|info| info.physical_bounds.contains(point))
+    }) {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "cursor is outside active displays",
+        ));
+    }
+    Ok(point)
+}
+
+/// 将物理像素位置转换为系统点坐标后移动光标。
+pub(super) fn move_cursor(point: PhysicalPoint) -> io::Result<()> {
+    let layout = layout()?;
+    let scale = layout[0].scale()?;
+    if !layout.iter().any(|display| {
+        display
+            .info(scale)
+            .is_ok_and(|info| info.physical_bounds.contains(point))
+    }) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cursor target is outside active displays",
+        ));
+    }
+    // SAFETY: 坐标已验证位于活动显示器内，Core Graphics 不保留参数。
+    status(unsafe { fs_macos_move_cursor(f64::from(point.x) / scale, f64::from(point.y) / scale) })
+}
+
+fn map_point(x: f64, y: f64, scale: f64) -> io::Result<PhysicalPoint> {
+    let x = (x * scale).round();
+    let y = (y * scale).round();
+    if !scale.is_finite()
+        || scale <= 0.0
+        || !x.is_finite()
+        || !y.is_finite()
+        || x < f64::from(i32::MIN)
+        || x > f64::from(i32::MAX)
+        || y < f64::from(i32::MIN)
+        || y > f64::from(i32::MAX)
+    {
+        return Err(unsupported_layout());
+    }
+    Ok(PhysicalPoint {
+        x: x as i32,
+        y: y as i32,
+    })
 }
 
 pub(super) fn capture(bounds: PhysicalRect, options: CaptureOptions) -> io::Result<CaptureFrame> {
     let started = Instant::now();
-    let initial = display()?;
-    if bounds != initial.info()?.physical_bounds {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "only full display capture is supported",
-        ));
-    }
+    let initial_layout = layout()?;
+    let scale = initial_layout[0].scale()?;
+    let initial = initial_layout
+        .iter()
+        .find(|display| {
+            display
+                .info(scale)
+                .is_ok_and(|info| info.physical_bounds == bounds)
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "only full display capture is supported",
+            )
+        })?;
     let length = (initial.width as usize)
         .checked_mul(initial.height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
@@ -135,14 +315,16 @@ pub(super) fn capture(bounds: PhysicalRect, options: CaptureOptions) -> io::Resu
         )
     })?;
     // 截图期间布局变化时丢弃旧帧，调用方可重新获取显示器信息后重试。
-    let current = display().map_err(|error| {
+    let current = layout().map_err(|error| {
         if error.kind() == io::ErrorKind::Unsupported {
             display_changed()
         } else {
             error
         }
     })?;
-    confirm_display_unchanged(initial, current)?;
+    if initial_layout != current {
+        return Err(display_changed());
+    }
     let frame = CaptureFrame {
         bounds,
         width: initial.width,
@@ -164,18 +346,12 @@ fn display_changed() -> io::Error {
     )
 }
 
-/// 核对显示器身份和点、像素尺寸，拒绝使用已过期的坐标映射。
-fn confirm_display_unchanged(initial: NativeDisplay, current: NativeDisplay) -> io::Result<()> {
-    if initial == current {
-        Ok(())
-    } else {
-        Err(display_changed())
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{NativeDisplay, confirm_display_unchanged, fs_macos_test_raster, status};
+    use super::{
+        NativeDisplay, fs_macos_test_raster, map_point, map_points, status, validate_layout,
+    };
+    use flash_shot_domain::domain::geometry::{PhysicalPoint, PhysicalRect};
     use std::io::ErrorKind;
 
     #[test]
@@ -186,15 +362,17 @@ mod tests {
             height: 1964,
             points_width: 1512.0,
             points_height: 982.0,
+            primary: 1,
+            ..Default::default()
         };
-        let info = display.info().unwrap();
+        let info = display.info(2.0).unwrap();
         assert_eq!(info.physical_bounds.width(), 3024);
         assert_eq!(info.scale_factor, 2.0);
         let invalid = NativeDisplay {
             points_height: 900.0,
             ..display
         };
-        assert_eq!(invalid.info().unwrap_err().kind(), ErrorKind::Unsupported);
+        assert_eq!(invalid.scale().unwrap_err().kind(), ErrorKind::Unsupported);
     }
 
     #[test]
@@ -206,44 +384,91 @@ mod tests {
     }
 
     #[test]
-    fn capture_rejects_changed_display_identity_or_geometry() {
-        let initial = NativeDisplay {
+    fn maps_staggered_displays_and_rejects_ambiguous_layouts() {
+        let primary = NativeDisplay {
             display_id: 7,
-            width: 3024,
-            height: 1964,
-            points_width: 1512.0,
-            points_height: 982.0,
+            width: 2000,
+            height: 1200,
+            primary: 1,
+            points_width: 1000.0,
+            points_height: 600.0,
+            ..Default::default()
         };
-        assert!(confirm_display_unchanged(initial, initial).is_ok());
-        for current in [
+        let left = NativeDisplay {
+            display_id: 8,
+            primary: 0,
+            points_x: -1000.0,
+            points_y: -100.0,
+            ..primary
+        };
+        let layout = validate_layout(&[left, primary]).unwrap();
+        assert_eq!(layout[0].display_id, primary.display_id);
+        assert_eq!(
+            left.info(2.0).unwrap().physical_bounds,
+            PhysicalRect {
+                left: -2000,
+                top: -200,
+                right: 0,
+                bottom: 1000,
+            }
+        );
+        for invalid in [
             NativeDisplay {
-                display_id: 8,
-                ..initial
+                points_x: -999.0,
+                ..left
             },
             NativeDisplay {
-                width: 2880,
-                ..initial
+                width: 1000,
+                height: 600,
+                ..left
             },
             NativeDisplay {
-                height: 1800,
-                ..initial
+                display_id: 7,
+                ..left
             },
+            NativeDisplay { primary: 1, ..left },
             NativeDisplay {
-                points_width: 1440.0,
-                ..initial
-            },
-            NativeDisplay {
-                points_height: 900.0,
-                ..initial
+                points_x: -100_000.0,
+                ..left
             },
         ] {
             assert_eq!(
-                confirm_display_unchanged(initial, current)
-                    .unwrap_err()
-                    .kind(),
-                ErrorKind::WouldBlock
+                validate_layout(&[primary, invalid]).unwrap_err().kind(),
+                ErrorKind::Unsupported
             );
         }
+        assert!(validate_layout(&[]).is_err());
+    }
+
+    #[test]
+    fn global_points_map_edges_and_reject_invalid_coordinates() {
+        assert_eq!(
+            map_points(-50.0, -30.0, 100.0, 80.0, 2.0).unwrap(),
+            PhysicalRect {
+                left: -100,
+                top: -60,
+                right: 100,
+                bottom: 100
+            }
+        );
+        for args in [
+            (0.0, 0.0, 0.0, 1.0, 2.0),
+            (f64::NAN, 0.0, 1.0, 1.0, 2.0),
+            (0.0, 0.0, 1.0, 1.0, f64::INFINITY),
+            (f64::MAX, 0.0, 1.0, 1.0, 2.0),
+        ] {
+            assert!(map_points(args.0, args.1, args.2, args.3, args.4).is_err());
+        }
+    }
+
+    #[test]
+    fn cursor_points_use_the_same_grid_as_display_edges() {
+        assert_eq!(
+            map_point(-10.5, 20.0, 2.0).unwrap(),
+            PhysicalPoint { x: -21, y: 40 }
+        );
+        assert!(map_point(f64::NAN, 0.0, 2.0).is_err());
+        assert!(map_point(0.0, 0.0, 0.0).is_err());
     }
 
     #[test]

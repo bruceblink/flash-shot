@@ -12,7 +12,7 @@ pub struct CaptureShortcut {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ShortcutKey {
+pub enum ShortcutKey {
     PrintScreen,
     Letter(char),
     Function(u8),
@@ -36,6 +36,16 @@ impl CaptureShortcut {
         "Ctrl+Shift+S",
         "Shift+F12",
     ];
+
+    /// Returns the parsed modifiers for native shortcut adapters.
+    pub const fn modifiers(self) -> (bool, bool, bool) {
+        (self.control, self.alt, self.shift)
+    }
+
+    /// Returns the parsed key without changing its saved representation.
+    pub const fn key(self) -> ShortcutKey {
+        self.key
+    }
 
     pub fn from_environment() -> Result<Self, ShortcutParseError> {
         match std::env::var("FLASH_SHOT_CAPTURE_HOTKEY") {
