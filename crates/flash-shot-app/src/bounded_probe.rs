@@ -11,6 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "macos")]
+#[path = "bounded_probe/macos_cleanup.rs"]
+mod macos_cleanup;
+
 pub(crate) const CHUNK_BYTES: usize = 16 * 1024;
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(2);
 pub(crate) const REAP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -405,7 +409,12 @@ fn stop_with_timeout(child: &mut Child, group: &ProcessGroup, timeout: Duration)
             #[cfg(windows)]
             return group.wait_for_empty(deadline.saturating_duration_since(Instant::now()));
             #[cfg(unix)]
-            return group_result;
+            {
+                #[cfg(target_os = "macos")]
+                return macos_cleanup::confirm_after_reap(child.id(), group_result);
+                #[cfg(not(target_os = "macos"))]
+                return group_result;
+            }
         }
         if Instant::now() >= deadline {
             return Err(kill_result
