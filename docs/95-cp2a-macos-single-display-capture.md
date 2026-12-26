@@ -33,9 +33,17 @@ Computer Use 通过系统设置添加隔离应用。按系统提示完成重启�
 
 ## 未完成的验收
 
-CP2a 保持未完成。已验证授权后的单屏 Retina 网格捕获，以及隔离入口中的区域选择、保存和图片复制。仍需验证撤销权限后的拒绝和重新授权重试、正式菜单栏截图入口及智能窗口截图。Windows 回归等待 CI 结果。
+CP2a 保持未完成。已验证授权后的单屏 Retina 网格捕获，以及隔离入口中的区域选择、保存和图片复制。仍需验证撤销权限后的拒绝和重新授权重试、正式菜单栏截图入口及智能窗口截图。
+
+对临时复制验收包执行 `tccutil reset ScreenCapture <bundle-id>` 返回 OSStatus -10814，系统未识别该 bundle ID。尝试通过 LaunchServices 注册后仍失败。临时应用的录屏权限撤销未确认。未重置其他应用权限。
 
 文本复制和剪贴板读取仍未验收。多屏与混合缩放、工作区域映射和最低 macOS 版本仍未完成验收。
+
+## Windows 回归证据
+
+[Windows CI 作业](https://github.com/bruceblink/flash-shot/actions/runs/51884138951/job/160410257431) 在代码提交 `b817bc9ab4c37cba07bad4f6395993ed854e8ec2` 上成功。原生 MSVC、导出回归、安装及脚本检查通过。工件为 [native-windows-validation](https://github.com/bruceblink/flash-shot/actions/runs/51884138951/artifacts/17887398227)，ID 为 17887398227。
+
+FFmpeg 立即停止与自然 EOF 对比、原生 PCM 停止与 EOF 对比及各自的工件上传步骤均因条件跳过。上述实验不计为通过。CI 结果对应所列代码提交和实际执行的步骤。
 
 ## 回滚范围
 

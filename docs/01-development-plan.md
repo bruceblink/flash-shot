@@ -87,7 +87,7 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 #### CP2：macOS 核心截图（P0）
 
 - [ ] CP2a：显示映射及原生帧。起点：CP1a 的显示/捕获契约与 `flash-shot-image`、`flash-shot-domain`；在 macOS 目标 adapter 上试验候选 ScreenCaptureKit。先单一目标屏幕全屏捕获，验证行 stride、BGRA/颜色、物理尺寸、坐标方向、Retina、捕获失败和权限撤销；使用已知颜色/网格夹具与独立 PNG 解码，记录显示设备和像素摘要。复杂跨屏留 D1，不能静默错拼。依赖 CP1a/CP1b。
-  已实现单屏适配和隔离验收程序，4 项无桌面测试通过。用户授权后，隔离应用取得 3456×2234 像素、2× 缩放的截图，浮动网格 16 个采样点全部通过。隔离产品入口的区域选择、保存和图片复制已通过 950×720 像素样本核验。权限撤销和重试、正式菜单栏截图入口、智能窗口、文本复制及剪贴板读取仍待验证。Windows 回归等待 CI。见 [95 验收记录](95-cp2a-macos-single-display-capture.md)。
+  已实现单屏适配和隔离验收程序，4 项无桌面测试通过。用户授权后，隔离应用取得 3456×2234 像素、2× 缩放的截图，浮动网格 16 个采样点全部通过。隔离产品入口的区域选择、保存和图片复制已通过 950×720 像素样本核验。权限撤销和重试、正式菜单栏截图入口、智能窗口、文本复制及剪贴板读取仍待验证。代码提交 `b817bc9ab4c37cba07bad4f6395993ed854e8ec2` 的 Windows 原生 MSVC、导出回归及安装/脚本检查通过。两个音频实验条件跳过，见 [95 验收记录](95-cp2a-macos-single-display-capture.md)。
 - [ ] CP2b：区域选择和覆盖层。起点：`crates/flash-shot-app/src/app/{overlay,overlay_selection,overlay_input,overlay_layout}.rs`、`src/app/workflow/capture.rs`。统一设计的选择/微调，底图先捕获再显示覆盖层，窗口/键盘焦点及用户取消后重试；物理坐标和原生鼠标键盘进入同一领域逻辑。覆盖实际 Retina 单屏、边缘、已关闭/不可见窗口、权限拒绝以及重复触发。CP1c/CP2a 通过后执行。
 - [ ] CP2c：Copy/Save/标注。起点：`src/platform/clipboard.rs`、`src/app/capture_core.rs`、`src/app/workflow/{annotation,exporting,file_io}.rs` 与现有图像合成器。候选 NSPasteboard；复用已有 clipboard gate、可逆导出和覆盖保护，独立消费者实际粘贴、PNG 像素/尺寸、文字/箭头/模糊等核心标注、撤销重做、失败保留、Cancel 不提交、保存重试。FS-CAP-01/02/03；Windows 同路径回归。依赖 CP2b。
 - [ ] CP2d：桌面入口、全局快捷键、窗口捕获。起点：`src/platform/{shortcut,tray,window_inspector,cursor}.rs`、`src/lib.rs`、现有 settings。建立菜单栏/快捷键注册和冲突恢复，窗口选择与原生权限分开；验证区域/全屏/窗口（系统支持时）、单实例、退出注销、重新启动。控件识别候选 Accessibility；按需授权且不支持时手动区域回退。若底层目标暂不可用，明确范围及原因，未验收入口不宣称可用。FS-DESK-01/FS-CAP-03。依赖 CP2b/CP2c。
@@ -98,7 +98,7 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 - [ ] CP3b：截图常用动作和设置对齐。现有全屏、延时、快速保存、光标、目录菜单、语言主题、快捷键配置与重启持久化按平台复用；增加延时取消、路径不可写、权限、文件名、设置损坏/升级、输入文字焦点回归。起点：`src/app/workflow/{settings,capture,exporting}.rs`、`src/settings.rs`、bin startup。验收：Windows/macOS 原生流程无路径串用，旧配置不静默覆盖。
 - [ ] CP3c：前置发布资格。执行 M1 所涉 FS-CAP-01/02/03、FS-DESK-01、FS-PIN-01，至少覆盖目标平台用户声明的核心功能，明确未覆盖 Pin/窗口等能力；完成相关 D1/Q2 核心质量矩阵和 REL1–REL3。真实 Mac 与 Windows 结果分别记录；普通宿主 CI/截图不能证明全平台原生验收。无发行条件不阻塞后续独立开发。
 
-**当前执行入口：** CP1a 已通过 Windows 原生回归。CP1b 的宿主、ARM64 构建和 Mach-O 元数据已有记录。隔离 GPUI 探针已在本机观察到按钮计数变化及关闭后进程存活。用户亲自确认单色菜单栏候选的图标显示、Dock 无图标、设置打开和关闭后重开、退出正常。当前候选基于 `419699c`，包含菜单栏、窗口和截图适配改动。Apple Silicon 全特性工作区测试共 900 项通过，应用库 696 项，macOS 适配库 4 项。全特性严格 Clippy 退出码为 0，Cargo 提示 `qrcode` 未使用。格式和 43 项 Python 测试已通过。隔离应用授权后通过单屏 Retina 网格采样，16/16 点通过。隔离产品入口的区域选择、保存和图片复制已通过样本核验。正式菜单栏截图入口、智能窗口、文本复制、剪贴板读取、权限撤销后的重试和多屏仍待验收。Windows 回归等待 CI。实际最低系统版本及生产窗口资源回收仍待验证。详见 [Mac 菜单栏与窗口验收记录](94-cp1b-macos-status-acceptance.md) 和 [单屏截图验收记录](95-cp2a-macos-single-display-capture.md)。CP1b、CP1c、CP2a 保持未完成。
+**当前执行入口：** CP1a 已通过 Windows 原生回归。CP1b 的宿主、ARM64 构建和 Mach-O 元数据已有记录。隔离 GPUI 探针已在本机观察到按钮计数变化及关闭后进程存活。用户亲自确认单色菜单栏候选的图标显示、Dock 无图标、设置打开和关闭后重开、退出正常。当前候选基于 `419699c`，包含菜单栏、窗口和截图适配改动。Apple Silicon 全特性工作区测试共 900 项通过，应用库 696 项，macOS 适配库 4 项。全特性严格 Clippy 退出码为 0，Cargo 提示 `qrcode` 未使用。格式和 43 项 Python 测试已通过。隔离应用授权后通过单屏 Retina 网格采样，16/16 点通过。隔离产品入口的区域选择、保存和图片复制已通过样本核验。正式菜单栏截图入口、智能窗口、文本复制、剪贴板读取、权限撤销后的重试和多屏仍待验收。代码提交 `b817bc9ab4c37cba07bad4f6395993ed854e8ec2` 的 Windows 原生 MSVC、导出回归及安装/脚本检查通过。两个音频实验条件跳过，详见 [95 验收记录](95-cp2a-macos-single-display-capture.md)。实际最低系统版本及生产窗口资源回收仍待验证。详见 [Mac 菜单栏与窗口验收记录](94-cp1b-macos-status-acceptance.md) 和 [单屏截图验收记录](95-cp2a-macos-single-display-capture.md)。CP1b、CP1c、CP2a 保持未完成。
 
 ### 阶段 2：双平台截图效率完整版（S3、S4、CP3）
 
