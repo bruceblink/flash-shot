@@ -19,7 +19,9 @@ Flash Shot 的目标是 Windows、macOS 和后续 Linux 的原生桌面截图软
 当前 `gpui` 使用发布版 `gpui-kit 1.0.0`（默认后端为官方 GPUI / Platform 0.3.0），由 Kit 统一提供平台启动入口，不独立依赖旧 GPUI Pre Platform。版本配置见根目录 `Cargo.toml`；原生验收要求见 [GPUI Kit 1.0 升级合同](docs/57-gpui-kit-1-upgrade-contract.md)。
 
 当前源码版本为 `0.2.1`；正式版本以 GitHub Releases 上的已发布记录为准。自 `v0.2.1` 以来的主线变更记入 [CHANGELOG](CHANGELOG.md) 的 Unreleased 段，不视为已发布内容。
-Windows 与 macOS 是一级产品目标，Linux 是后续桌面目标。当前只有 Windows 具有已验收的原生核心流程。B1～B11、Q1a/Q1b、GPUI Kit 1.0.0 和 S2a 已在记录的范围内验收，包含 B6b2 探测任务退出回收及 B7 终止状态恢复。S2b/S2c 部分验收，真实音频、默认音频录制路径和剩余失败矩阵尚未完成。见 [主线开发计划](docs/01-development-plan.md)。
+Windows 与 macOS 是一级产品目标，Linux 是后续桌面目标。Windows 原生核心流程已在记录的范围内验收。macOS Apple Silicon 截图已有本地开发候选，验收范围见 [macOS 截图记录](docs/98-macos-window-workflow-acceptance.md)。B1～B11、Q1a/Q1b、GPUI Kit 1.0.0 和 S2a 已在记录的范围内验收，包含 B6b2 探测任务退出回收及 B7 终止状态恢复。S2b/S2c 部分验收，真实音频、默认音频录制路径和剩余失败矩阵尚未完成。见 [主线开发计划](docs/01-development-plan.md)。
+
+macOS 候选支持菜单栏截图、标注、贴图、历史目录和本地文字识别。选择“焦点窗口”会直接采集目标窗口，在有尺寸限制的普通窗口中编辑。目标不可用时不会转为全屏截图。区域截图和全屏截图分别采集桌面中的区域或显示器。外部焦点窗口需要辅助功能和屏幕录制权限。当前尚未完成外部窗口交互、实体快捷键、多屏和 macOS 录屏验收。
 
 当前已包含：
 
@@ -48,6 +50,24 @@ Windows 可能显示 SmartScreen 或“未知发布者”警告；请只从上�
 
 ## 运行
 
+### macOS 本地构建
+
+使用 Apple Silicon Mac、Python 3.11 或更高版本、完整 Xcode 和仓库固定的 Rust 1.100.1。用 `xcode-select -p` 确认当前开发目录，用 `xcodebuild -checkFirstLaunchStatus` 检查首次启动组件。单独验证或离线编译 Metal 着色器时，可用 `xcodebuild -downloadComponent MetalToolchain` 安装对应工具链。
+
+在仓库根目录运行
+
+```sh
+python3 scripts/build-local-macos.py
+```
+
+脚本为构建进程显式选择 `xcrun --sdk macosx` 的 SDK，并设置 `SDKROOT`。它将应用、ZIP、校验值和构建记录写入 `dist`。未提交改动和重复构建会使用独立目录。应用采用本机临时签名，尚未公证。此候选仅供本地开发验收，当前正式分发仍仅支持 Windows。构建目标为 macOS 14.0，焦点窗口接口需要 14.2，自身窗口验收接口需要 14.4。实际最低版本仍待验证。
+
+macOS 菜单栏的“贴出剪贴板图片”可固定当前图片。贴图和编辑器中的常用操作显示 Command 快捷键。启用鼠标穿透后，可在“设置 → 截图 → 恢复 Pin 输入”恢复输入。全局截图热键在截图设置中单独配置，可使用 Ctrl、Alt 或 Shift 组合。设置和图库窗口按需创建，已有目录可通过 Finder 打开。
+
+本地 OCR 优先使用显式配置或找到的 Tesseract。未找到 Tesseract 时，macOS 使用 Apple Vision。可用 `FLASH_SHOT_TESSERACT` 指定程序，或用 `FLASH_SHOT_OCR_LANGUAGE` 选择语言。显式配置无效时会报告错误。
+
+### Windows 本地运行
+
 环境要求（Windows 本地构建从仓库根目录执行，先在同一 PowerShell 进程运行 . .\scripts\windows-build-environment.ps1，再运行 Initialize-FlashShotWindowsBuild）：
 
 - 由 rust-toolchain.toml 固定的 Rust 1.100.1；
@@ -68,8 +88,7 @@ workspace 根目录将 `crates/flash-shot-bin` 中的 `flash-shot` 包设为唯�
 应用用例、GPUI 和基础设施装配，`crates/flash-shot-bin` 是唯一启动入口。
 除该入口外，其余 crate 都是库，不会被 `cargo run` 当作额外程序启动。
 
-首次启动时，界面语言会读取 Windows 的首选 UI 语言；目前支持的简体中文区域会自动使用简体中文，
-其他语言回退为英文。之后在设置中手动切换的语言会保存为用户偏好，不会再被系统语言覆盖。
+Windows 和 macOS 首次启动时会读取系统的首选 UI 语言。支持的简体中文区域会自动使用简体中文，其他语言使用英文。Linux 默认使用英文。之后在设置中手动切换的语言会保存为用户偏好，不会再被系统语言覆盖。
 
 如果已有 `settings.json` 无法读取、内容损坏或来自更新版本，应用会先停止启动，并显示“重试/取消”提示。
 此时不打开历史目录，也不覆盖原设置。请使用兼容版本、恢复有效设置或修复读取权限后重试；取消会退出。

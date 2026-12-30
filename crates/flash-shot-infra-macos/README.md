@@ -10,20 +10,22 @@ Core Graphics 的全局点坐标以主屏左上角为原点。适配器将坐标
 
 用户发起截图时，适配器检查屏幕录制权限。未授权时系统可能显示授权提示。系统可能要求重新启动应用。普通显示器枚举不请求权限。
 
+焦点窗口截图先通过辅助功能获取窗口身份，再由 ScreenCaptureKit 采集该窗口。采集前后核对窗口身份和尺寸。目标消失或变化时返回错误，不自动采集整个桌面。焦点窗口接口需要 macOS 14.2。外部窗口的辅助功能和屏幕录制授权仍需按系统提示完成。
+
 截图回调等待最多 15 秒。超时返回可重试错误，已提交的系统请求仍可能在后台完成。回调持有自己的结果对象，不访问调用方的缓冲区。单份像素缓冲区和虚拟桌面范围各限制为 256 MiB。虚拟桌面范围包括屏幕之间的空白区域。系统图像和转换过程会使用额外内存。
 
 当前工作区域使用整个屏幕范围，菜单栏和 Dock 的可用区域映射仍待实现。旧版系统的框架加载兼容性尚未验收。同缩放多屏和跨屏拖选仍需真实设备验证。几何测试不能证明系统多屏捕获已经通过。
 
 ## 隔离验收
 
-构建验收程序后，将其放入独立应用包，使用独立的应用标识。只在明确授权后设置 `FLASH_SHOT_ALLOW_SCREEN_CAPTURE=1`，并将 `FLASH_SHOT_CAPTURE_ACCEPTANCE_DIR` 指向隔离目录下尚不存在的绝对路径。启动前显示已知颜色网格，并确认桌面内容适合采集。
+单窗口验收程序创建一个不激活的本进程窗口，只读取该窗口的颜色网格。它不会采集整个桌面，也不会请求其他应用的窗口。此验收接口需要 macOS 14.4。
+
+在仓库根目录运行以下命令前，确认允许创建并采集这个测试窗口。输出路径必须是尚不存在的绝对 PNG 路径，其父目录必须已经存在。
 
 ```sh
-cargo build --locked -p flash-shot-infra-macos --example macos_capture_acceptance
-cargo test --locked -p flash-shot-infra-macos
-cargo run --locked -p flash-shot-infra-macos --example macos_display_probe
+FLASH_SHOT_ALLOW_TEST_WINDOW_CAPTURE=1 cargo run --locked -p flash-shot-infra-macos --example macos_window_acceptance -- "$PWD/target/macos-window-test.png"
 ```
 
-`macos_display_probe` 只读取显示器布局和当前光标坐标，不请求录屏权限。
+程序核对目标尺寸并写入 PNG，同时核对 PNG 解码后的像素。未设置授权变量、目标尺寸不匹配或输出文件已存在时，程序拒绝执行或返回错误。普通测试使用内存中的已知像素，不访问屏幕。
 
-验收程序成功时写入 `capture.png` 和 `metadata.json`。元数据包含尺寸、缩放、像素与 PNG 摘要，并核对 PNG 解码后的像素。程序失败时清理本次新建的输出目录。进程异常终止时可能留下部分文件，需检查隔离目录。普通测试使用内存中的已知像素，不访问屏幕。
+本地验证范围和未验证事项见 [macOS 截图验收记录](../../docs/98-macos-window-workflow-acceptance.md)。历史单屏验收使用过独立的全屏采集程序，记录保留在 [单屏验收记录](../../docs/95-cp2a-macos-single-display-capture.md)。本次单窗口验收不授权全屏采集。

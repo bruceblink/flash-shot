@@ -1,6 +1,6 @@
 # 主线开发计划
 
-更新日期：2026-12-18。源码版本：`0.2.1`（根目录 Cargo.toml）。
+更新日期：2026-12-31。源码版本：`0.2.1`（根目录 Cargo.toml）。
 本文件是 Flash Shot 唯一维护的开发目标、任务顺序、阻塞和验收条件。产品需求、[软件产品设计](product-design.md)、架构、验收报告和发布规范各自保留其职责。
 本次调整前的完整历史计划保存在 [固定基线 fd1f90a9341dd66658ed28f2e958695214077a34](https://github.com/bruceblink/flash-shot/blob/fd1f90a9341dd66658ed28f2e958695214077a34/docs/01-development-plan.md)；
 历史验收报告及原验收工件引用全部保留，不迁移或覆盖证据。
@@ -51,7 +51,8 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
   [不可用端点](78-s2c-unavailable-endpoint-startup-retry-acceptance-2026-12-17.md)、[Start 失败](80-s2c-native-audio-start-failure-retry-acceptance-2026-12-17.md)、
   [已有目标保护](81-s2c-native-audio-start-failure-existing-destination-acceptance-2026-12-17.md)、[FFmpeg 创建失败](82-s2c-ffmpeg-spawn-failure-acceptance-2026-12-17.md)。
   [PR #59](https://github.com/bruceblink/flash-shot/pull/59) 已通过 [Windows CI](https://github.com/bruceblink/flash-shot/actions/runs/50192616010) 并 Rebase 合并为 `3bb9406b5c85eff236fa3d11684ccd58b70750aa`；合并树与候选树一致。见 [提前退出合同](83-s2c-ffmpeg-early-exit-contract.md)。实际 FFmpeg 四种提前退出、合成输入重试、已有目标保护及并发启动诊断属于本次验收范围。原生证据工件已上传，本次仅独立核对其元数据。真实音频设备仍未验收，不得据此关闭 S2c。
-- macOS/Linux：纯领域和图像能力可复用，但尚未具备经过原生验收的产品级捕获后端。非 Windows 桩或 UI 编译结果不等于平台支持。
+- macOS 已实现 Apple Silicon 截图后端、菜单栏、贴图、剪贴板及本地 OCR 的部分能力。候选 `43bc048a9eb3868d46dd3c1b7c4dfb8d6b7f07ec` 已完成本机单窗口和离屏检查。真实外部窗口、权限和交互仍需单独验收。见 [macOS 窗口工作流验收记录](98-macos-window-workflow-acceptance.md)。
+- Linux 可复用纯领域和图像能力，原生捕获后端仍待开发和验收。
 
 ## 3. 可直接执行的开发计划
 
@@ -82,6 +83,7 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 
 - [x] CP1a：审计并提取截图/显示接口的最小公共边界。起点：`crates/flash-shot-app/src/platform/{mod,capture,display}.rs`、`crates/flash-shot-infra-windows/src/{capture,display}.rs`、两 crate Cargo.toml。复用已有 `CaptureBackend`/`DisplayProvider`，保留兼容导出及 Windows 原实现，针对调用方建立产品内部访问路径，新增 mock 验证帧校验、边界、排序、错误与取消；无真实桌面的测试不得读取屏幕。交付：依赖图、依赖/类型清单、实现最小 patch、纯测试和 Windows 原生回归。禁止同时改录屏或改设置格式。门槛：现有 Windows 捕获、Copy/Save/Cancel 与负坐标测试通过；macOS 构建所需未移除的 Windows 依赖记录为后续项。
 - [ ] CP1b：macOS 宿主构建与启动。核查 `crates/flash-shot-app/Cargo.toml` 的无条件 Windows 依赖及开发依赖、`crates/flash-shot-bin/src/main.rs` 和 app `src/lib.rs` 组合根、资源和 Win32 句柄调用；按目标平台装配，保留一套二进制入口。使用实际 Apple Silicon Mac（aarch64-apple-darwin）记录芯片、OS/SDK、系统依赖和 Rust 工具链，设置最低系统版本候选；不建立 Intel Mac 构建或验收矩阵。新增/扩展受控宿主 CI 及最小 GPUI 窗口探针，编译、启动、实际可见/获得输入、关闭、重新打开和资源回收；无采集授权不访问桌面。不能用交叉编译或创建了窗口句柄代替可见验收。无 Mac 环境标 BLOCKED，可先完成独立纯逻辑测试，不宣称 CP1b 已完成。
+  本机完整 Xcode 和 Metal 工具链已配置。ARM64 优化构建、后台启动、单实例和重启已有本机证据。设置窗口按首次请求创建，隐藏窗口复用和退出已核验。实际前台输入、设置操作及最低系统版本仍需验收。见 [98 验收记录](98-macos-window-workflow-acceptance.md)。
 - [ ] CP1c：能力/权限与窗口基础。起点：`crates/flash-shot-app/src/platform/{shortcut,tray,window_visibility,window_inspector,directory}.rs`、`src/app/workflow/windowing.rs`、`src/lib.rs`。候选仅按需增加内部能力状态/adapter；显式区分 unsupported、权限、暂时失败，普通启动不索取录屏、OCR 或辅助输入权限；验证拒绝、取消、重新检查、窗口实际可见、焦点和关闭。视具体实现选择最小 macOS 应用身份/临时 .app 测试夹具；不提前冻结签名/发行策略。FS-DESK-01。
 
 #### CP2：macOS 核心截图（P0）
@@ -91,16 +93,27 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 - [ ] CP2b：区域选择和覆盖层。起点：`crates/flash-shot-app/src/app/{overlay,overlay_selection,overlay_input,overlay_layout}.rs`、`src/app/workflow/capture.rs`。统一设计的选择/微调，底图先捕获再显示覆盖层，窗口/键盘焦点及用户取消后重试；物理坐标和原生鼠标键盘进入同一领域逻辑。覆盖实际 Retina 单屏、边缘、已关闭/不可见窗口、权限拒绝以及重复触发。CP1c/CP2a 通过后执行。
 - [ ] CP2c：Copy/Save/标注。起点：`src/platform/clipboard.rs`、`src/app/capture_core.rs`、`src/app/workflow/{annotation,exporting,file_io}.rs` 与现有图像合成器。候选 NSPasteboard；复用已有 clipboard gate、可逆导出和覆盖保护，独立消费者实际粘贴、PNG 像素/尺寸、文字/箭头/模糊等核心标注、撤销重做、失败保留、Cancel 不提交、保存重试。FS-CAP-01/02/03；Windows 同路径回归。依赖 CP2b。
 - [ ] CP2d：桌面入口、全局快捷键、窗口捕获。起点：`src/platform/{shortcut,tray,window_inspector,cursor}.rs`、`src/lib.rs`、现有 settings。建立菜单栏/快捷键注册和冲突恢复，窗口选择与原生权限分开；验证区域/全屏/窗口（系统支持时）、单实例、退出注销、重新启动。控件识别候选 Accessibility；按需授权且不支持时手动区域回退。若底层目标暂不可用，明确范围及原因，未验收入口不宣称可用。FS-DESK-01/FS-CAP-03。依赖 CP2b/CP2c。
+  macOS 焦点窗口使用独立窗口捕获。目标身份或尺寸不匹配时返回错误，不回退桌面截图。自建本进程窗口的 480×320 像素样本通过 16 点核验。菜单栏 10 项操作及中英文标题已离屏核验。外部焦点窗口、权限撤销与重试、实体快捷键触发和多屏仍待验收。见 [98 验收记录](98-macos-window-workflow-acceptance.md)。
 
 #### CP3：共同截图核心及功能对齐（P0/P1）
 
 - [ ] CP3a：Pin 核心闭环。起点：`src/app/pinned.rs`、`src/app/workflow/pinning.rs`、`src/platform/window_visibility.rs`。在 macOS 实现贴图窗口，实际窗口层级、焦点、移动/缩放、合成图 Copy/Save、三个 Pin、退出回收。Windows 现有 pin-lifecycle 证据回归。FS-PIN-01；依赖 CP2c。
+  macOS 贴图已支持置顶、缩放、透明度、鼠标穿透和恢复输入。隐藏 NSWindow 属性及最小尺寸检查通过。实际拖动、多贴图焦点、前台复制保存和退出回收仍需验收。
 - [ ] CP3b：截图常用动作和设置对齐。现有全屏、延时、快速保存、光标、目录菜单、语言主题、快捷键配置与重启持久化按平台复用；增加延时取消、路径不可写、权限、文件名、设置损坏/升级、输入文字焦点回归。起点：`src/app/workflow/{settings,capture,exporting}.rs`、`src/settings.rs`、bin startup。验收：Windows/macOS 原生流程无路径串用，旧配置不静默覆盖。
+  macOS 已接入 Finder 目录请求、系统首选语言和按需创建设置窗口。目录路径、隐藏窗口生命周期及隔离配置重启已通过本地检查。真实 Finder 和前台设置操作仍未复验。
 - [ ] CP3c：前置发布资格。执行 M1 所涉 FS-CAP-01/02/03、FS-DESK-01、FS-PIN-01，至少覆盖目标平台用户声明的核心功能，明确未覆盖 Pin/窗口等能力；完成相关 D1/Q2 核心质量矩阵和 REL1–REL3。真实 Mac 与 Windows 结果分别记录；普通宿主 CI/截图不能证明全平台原生验收。无发行条件不阻塞后续独立开发。
 
-**当前执行入口：** CP1a 已通过 Windows 原生回归。CP1b 的宿主、ARM64 构建和 Mach-O 元数据已有记录。隔离 GPUI 探针已在本机观察到按钮计数变化及关闭后进程存活。用户亲自确认单色菜单栏候选的图标显示、Dock 无图标、设置打开和关闭后重开、退出正常。代码提交 `9691c86b1dcb818322ff415d9f08a8824d18eaba` 包含 Mac 快捷键、窗口识别和显示坐标适配。本机格式和严格 Clippy 通过，工作区测试 913 项通过、1 项忽略。[Windows CI](https://github.com/bruceblink/flash-shot/actions/runs/51894683381) 的原生 MSVC、导出回归和脚本检查通过，条件性实验步骤跳过。详见 [97 验收记录](97-macos-window-capture-acceptance.md)。
+#### 历史执行记录
+
+CP1a 已通过 Windows 原生回归。CP1b 的宿主、ARM64 构建和 Mach-O 元数据已有记录。隔离 GPUI 探针已在本机观察到按钮计数变化及关闭后进程存活。用户亲自确认单色菜单栏候选的图标显示、Dock 无图标、设置打开和关闭后重开、退出正常。代码提交 `9691c86b1dcb818322ff415d9f08a8824d18eaba` 包含 Mac 快捷键、窗口识别和显示坐标适配。本机格式和严格 Clippy 通过，工作区测试 913 项通过、1 项忽略。[Windows CI](https://github.com/bruceblink/flash-shot/actions/runs/51894683381) 的原生 MSVC、导出回归和脚本检查通过，条件性实验步骤跳过。详见 [97 验收记录](97-macos-window-capture-acceptance.md)。
 
 隔离应用授权后通过单屏 Retina 网格采样，16/16 点通过。隔离产品入口的区域选择、保存和图片复制已通过样本核验。用户确认前台窗口选区覆盖网格，产品快捷键注册成功。窗口截图输出像素、实体快捷键触发产品截图、正式菜单栏截图入口、智能窗口、文本复制、剪贴板读取、权限撤销后的重试和双屏实机仍待验收。Mac 快捷键诊断包已验证物理按键事件、重复注册冲突和注销后重新注册，见 [96 验收记录](96-macos-global-shortcut-acceptance.md)。实际最低系统版本及生产窗口资源回收仍待验证。详见 [Mac 菜单栏与窗口验收记录](94-cp1b-macos-status-acceptance.md) 和 [单屏截图验收记录](95-cp2a-macos-single-display-capture.md)。CP1b、CP1c、CP2a 保持未完成。
+
+### 本轮 macOS 进展
+
+候选 `43bc048a9eb3868d46dd3c1b7c4dfb8d6b7f07ec` 在 macOS 27.2.1 的 Apple Silicon 主机通过本地严格检查。全功能全目标测试 973 项通过、0 项失败、1 项忽略。独立窗口样本通过 16 点核验。裁剪、标注、PNG 回读和图库重开通过离屏检查。独立命名剪贴板的中文文本和 PNG 读写、TIFF 读取通过检查。系统通用剪贴板未测试。交付包空闲常驻内存 10 次采样最高 74.875 MiB。完整条件见 [98 验收记录](98-macos-window-workflow-acceptance.md)。
+
+- CP1b、CP1c、CP2 和 CP3 大项保持未完成。macOS 录屏、完整性能与发布验收仍待处理。Windows 新回归和远端 CI 未在本轮确认。
 
 ### 阶段 2：双平台截图效率完整版（S3、S4、CP3）
 
@@ -108,6 +121,7 @@ Snow Apps 仅作为用户场景和边界案例参考，固定提交为 `850d27c1
 - [ ] S4-L2：可编辑会话恢复与本地图片。沿用 B3/B8/B10 数据保护与现有版本化项目格式，验证源帧及标注数据、打开/再编辑/另存、旧格式读取、损坏或覆盖拒绝，保持用户文件原样且不重复历史操作。FS-LIB-01；不预先引入数据库或在线同步。
 - [ ] S4-P1：Pin 原图/合成图 Copy、Save As 与识别结果可见操作。起点：`src/app/pinned.rs`、`src/app/workflow/{pinning,recognition,exporting}.rs`。验证独立帧与合成帧、重复保存、焦点和持久化范围。FS-PIN-01。
 - [ ] S4-O1：二维码逐码交互和本地 OCR。起点：`src/ocr.rs`、`src/translation.rs`、`src/app/workflow/recognition.rs` 及 `flash-shot-image`。在 Mac 与 Win 证明本地依赖、语言、缺失模型、取消和重试；单独选择链接并确认后打开，不能自动访问；可选翻译验证明确选择和脱敏。FS-OCR-01。
+  macOS 未显式配置且未发现 Tesseract 时使用 Apple Vision。英文、简体中文、两种混合语言顺序和空白图的离屏检查通过。无效图片、语言和显式 Tesseract 路径已测试。真实选区识别、链接确认、翻译与前台重试仍待验收。
 - [ ] S3-M1：macOS 手动/辅助长截图。复用 B4/B11 匹配与拼接；起点：`src/scroll.rs`、`src/app/{scroll_control,workflow/scrolling}.rs` 和平台 scroll/capture。已知彩色/稀疏像素样本、真实滚动后的完整像素、取消/暂停，未授权输入保留手动。Windows 已有手动/辅助和单次滚轮后自动采集不重复开发。
 - [ ] S3-A1：连续自动滚动。明确平台输入权限、目标生命周期、滚动节奏、停止/暂停/用户干预。保持相同匹配、帧/内存及计算预算，失败时保留已提交完整内容，回退手动模式；使用原生窗口测试。FS-SCR-01；依赖相应平台 S3-M1 或已有证据。
 - [ ] S3-A2：实时拼接缩略图和裁剪预览。后台有界计算、代次失效、UI 可交互、结果与完整导出一致；覆盖噪声、歧义、超预算、取消。水平滚动、分组等仍是候选，评估收益后单独排期。

@@ -19,7 +19,9 @@ Flash Shot targets native desktop capture on Windows, macOS, and later Linux. Th
 The current `gpui` dependency uses the published `gpui-kit 1.0.0` package (official GPUI / Platform 0.3.0 default backend). Kit owns the platform entry point; there is no separate legacy GPUI Pre Platform dependency. See the root `Cargo.toml` and the [GPUI Kit 1.0 upgrade acceptance contract](docs/57-gpui-kit-1-upgrade-contract.md).
 
 The source version remains `0.2.1`. Published versions are identified by published GitHub Releases. Post-`v0.2.1` mainline changes appear under Unreleased in [CHANGELOG](CHANGELOG.md), not as a new release.
-Windows and macOS are first-tier product targets; Linux is a follow-up desktop target. Windows is currently the only platform with native core-workflow acceptance. B1–B11, Q1a/Q1b, GPUI Kit 1.0.0 and S2a have passed their documented acceptance scopes, including B6b2 probe shutdown and B7 terminal recovery. S2b/S2c are partially accepted; physical audio, default audio recording and the remaining failure matrix are not complete. See the [mainline development plan](docs/01-development-plan.md).
+Windows and macOS are first-tier product targets, with Linux as a follow-up desktop target. Windows has native core-workflow acceptance within the documented scope. The macOS Apple Silicon screenshot candidate has local acceptance evidence in the [macOS screenshot record](docs/98-macos-window-workflow-acceptance.md). B1–B11, Q1a/Q1b, GPUI Kit 1.0.0 and S2a have passed their documented acceptance scopes, including B6b2 probe shutdown and B7 terminal recovery. S2b/S2c are partially accepted. Physical audio, default audio recording and the remaining failure matrix are incomplete. See the [mainline development plan](docs/01-development-plan.md).
+
+The macOS candidate includes menu bar capture, annotation, pinning, history folders and local text recognition. Focused window captures the target window directly and opens a size-limited editing window. An unavailable target does not trigger a full-screen capture. Region and full-screen capture have separate actions that capture a desktop region or display. An external focused window requires Accessibility and Screen Recording permissions. External window interaction, physical shortcuts, multiple displays and macOS recording still need acceptance.
 
 The repository currently includes:
 
@@ -50,6 +52,24 @@ The [release policy](docs/release-policy.md) requires successful mainline CI for
 
 ## Run
 
+### Local macOS build
+
+Use an Apple Silicon Mac, Python 3.11 or later, full Xcode and the Rust 1.100.1 toolchain pinned by the repository. Check the selected developer directory with `xcode-select -p` and first-launch components with `xcodebuild -checkFirstLaunchStatus`. For separate verification or offline compilation of Metal shaders, install the Metal toolchain with `xcodebuild -downloadComponent MetalToolchain`.
+
+From the repository root, run
+
+```sh
+python3 scripts/build-local-macos.py
+```
+
+The script selects the SDK with `xcrun --sdk macosx` and sets `SDKROOT` for the build process. It writes the app, ZIP, checksums and build record to `dist`. Dirty and repeated builds use separate directories. The app is ad hoc signed and has not been notarized. This local development candidate is outside the current Windows-only distribution. The build target is macOS 14.0. Focused window capture requires 14.2 and the self-window acceptance tool requires 14.4. The actual minimum supported OS still needs verification.
+
+Use Pin Clipboard Image in the macOS menu bar to pin the current image. Common Pin and editor actions show Command shortcuts. To recover from mouse-through, select Restore pin input in Settings, Capture. Global capture hotkeys use Ctrl, Alt or Shift combinations and are configured separately in Capture settings. Settings and history windows open on demand. Existing directories can be opened in Finder.
+
+Local OCR uses an explicitly configured or discovered Tesseract first. macOS uses Apple Vision when Tesseract is unavailable. Set `FLASH_SHOT_TESSERACT` to specify the executable or `FLASH_SHOT_OCR_LANGUAGE` to select a language. An invalid explicit configuration reports an error.
+
+### Local Windows build
+
 Requirements (Windows: from the repository root, dot-source .\scripts\windows-build-environment.ps1 and call Initialize-FlashShotWindowsBuild in the same PowerShell process):
 
 - Rust 1.100.1 pinned by rust-toolchain.toml;
@@ -73,10 +93,7 @@ application workflows, GPUI, and infrastructure composition, and `crates/flash-s
 only startup entry point. Every other crate is a library and is never started as an additional program by
 `cargo run`.
 
-On first launch, the interface follows Windows' preferred UI language: supported Simplified
-Chinese regional tags use the Simplified Chinese catalog and all other languages fall back to
-English. A language selected later in Settings is persisted as the user's preference and is not
-replaced by a subsequent system-language change.
+On first launch, Windows and macOS read the system's preferred UI language. Supported Simplified Chinese regional tags use the Simplified Chinese catalog. Other languages use English. Linux defaults to English. A language selected later in Settings is saved as the user's preference. Subsequent system-language changes leave that preference unchanged.
 
 If an existing `settings.json` cannot be read, is invalid, or requires a newer app version,
 startup stops at a Retry/Cancel dialog before opening screenshot history or saving preferences.
@@ -147,7 +164,7 @@ Capture settings can configure separate global shortcuts for region capture, ful
 and focused-window capture. They are registered as one native set; duplicate combinations are
 rejected, and setting a secondary action to `Off` releases that key.
 
-Use `Capture > Focused window` to hide Flash Shot, resolve the current external foreground window,
+On Windows, use `Capture > Focused window` to hide Flash Shot, resolve the current external foreground window,
 and open that physical-pixel rectangle as an editable selection. If the target is partly outside the
 virtual desktop, the selection is clipped to captured pixels rather than producing an invalid crop.
 
