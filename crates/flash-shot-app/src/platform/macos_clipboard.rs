@@ -1,9 +1,20 @@
-//! macOS 图片剪贴板写入。PNG 编码完成后才清空系统剪贴板。
+//! macOS 剪贴板服务。PNG 编码完成后才清空系统剪贴板。
+
+#[path = "macos_clipboard/decode.rs"]
+mod decode;
+#[path = "macos_clipboard/imageio.rs"]
+mod imageio;
+#[cfg(test)]
+#[path = "macos_clipboard/native_tests.rs"]
+mod native_tests;
 
 use super::ClipboardCommitGate;
 use flash_shot_platform::capture::CaptureFrame;
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
-use objc2_foundation::{NSArray, NSData};
+use objc2_app_kit::{
+    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypePNG,
+    NSPasteboardTypeString, NSPasteboardTypeTIFF,
+};
+use objc2_foundation::{NSArray, NSData, NSDictionary, NSString};
 use std::io;
 
 /// 将截图以 PNG 写入系统剪贴板。取消只在不可逆写入开始前生效。
@@ -12,19 +23,104 @@ pub(super) fn copy_image(
     gate: Option<&dyn ClipboardCommitGate>,
 ) -> io::Result<bool> {
     publish_image(frame, gate, |png| {
-        let data = NSData::with_bytes(png);
         let pasteboard = NSPasteboard::generalPasteboard();
-        // SAFETY: AppKit 提供的 PNG 类型常量在进程生命周期内有效。
-        let png_type = unsafe { NSPasteboardTypePNG };
-        let types = NSArray::from_slice(&[png_type]);
-        // 声明类型会清空旧内容。数据立即写入，因此无需提供延迟供给对象。
-        // SAFETY: 类型数组只包含有效的 PNG 类型，owner 为 nil。
-        unsafe { pasteboard.declareTypes_owner(&types, None) };
-        if !pasteboard.setData_forType(Some(&data), png_type) {
-            return Err(io::Error::other("could not write PNG to macOS pasteboard"));
-        }
-        Ok(())
+        write_png(&pasteboard, png)
     })
+}
+
+fn write_png(pasteboard: &NSPasteboard, png: &[u8]) -> io::Result<()> {
+    let data = NSData::with_bytes(png);
+    // SAFETY: AppKit 的类型常量在进程生命周期内有效。
+    let png_type = unsafe { NSPasteboardTypePNG };
+    let types = NSArray::from_slice(&[png_type]);
+    // SAFETY: 类型数组只包含 PNG，数据立即写入，无需延迟供给对象。
+    unsafe { pasteboard.declareTypes_owner(&types, None) };
+    if !pasteboard.setData_forType(Some(&data), png_type) {
+        return Err(io::Error::other("could not write PNG to macOS pasteboard"));
+    }
+    Ok(())
+}
+
+/// 将文本写入系统剪贴板，保留 Unicode 和换行。
+pub(super) fn copy_text(text: &str) -> io::Result<()> {
+    write_text(&NSPasteboard::generalPasteboard(), text)
+}
+
+fn write_text(pasteboard: &NSPasteboard, text: &str) -> io::Result<()> {
+    let text = NSString::from_str(text);
+    // SAFETY: AppKit 的文本类型常量在进程生命周期内有效。
+    let text_type = unsafe { NSPasteboardTypeString };
+    let types = NSArray::from_slice(&[text_type]);
+    // SAFETY: 文本会立即写入，无需延迟供给对象。
+    unsafe { pasteboard.declareTypes_owner(&types, None) };
+    if !pasteboard.setString_forType(&text, text_type) {
+        return Err(io::Error::other("could not write text to macOS pasteboard"));
+    }
+    Ok(())
+}
+
+/// 仅在用户发起贴图请求时读取系统剪贴板。
+pub(super) fn read_image() -> io::Result<CaptureFrame> {
+    read_pasteboard_image(&NSPasteboard::generalPasteboard())
+}
+
+fn read_pasteboard_image(pasteboard: &NSPasteboard) -> io::Result<CaptureFrame> {
+    // SAFETY: AppKit 的图片类型常量在进程生命周期内有效。
+    let (png_type, tiff_type) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
+    if let Some(data) = pasteboard.dataForType(png_type) {
+        return decode::decode_png(&bounded_bytes(&data)?);
+    }
+    let data = pasteboard.dataForType(tiff_type).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "macOS pasteboard contains no image",
+        )
+    })?;
+    decode_tiff(&data)
+}
+
+fn bounded_bytes(data: &NSData) -> io::Result<Vec<u8>> {
+    if data.len() > decode::MAX_IMAGE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "clipboard image exceeds the input limit",
+        ));
+    }
+    Ok(data.to_vec())
+}
+
+fn decode_tiff(data: &NSData) -> io::Result<CaptureFrame> {
+    if data.len() > decode::MAX_IMAGE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "clipboard image exceeds the input limit",
+        ));
+    }
+    let (expected_width, expected_height) = imageio::dimensions(data)?;
+    let bitmap = NSBitmapImageRep::imageRepWithData(data)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid clipboard TIFF"))?;
+    let width = u32::try_from(bitmap.pixelsWide())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid TIFF width"))?;
+    let height = u32::try_from(bitmap.pixelsHigh())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid TIFF height"))?;
+    if (width, height) != (expected_width, expected_height) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "clipboard TIFF dimensions changed",
+        ));
+    }
+    let properties = NSDictionary::new();
+    // SAFETY: 空属性字典适用于 PNG 编码，尺寸已通过上限检查。
+    let png = unsafe {
+        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties)
+    }
+    .ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "could not convert clipboard TIFF",
+        )
+    })?;
+    decode::decode_png(&bounded_bytes(&png)?)
 }
 
 /// 将编码和取消检查与实际写入分开，允许测试不访问系统剪贴板。

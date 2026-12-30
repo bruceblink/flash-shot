@@ -32,14 +32,14 @@ impl ClipboardService for SystemClipboard {
     }
 
     fn copy_text(&self, text: &str) -> std::io::Result<()> {
-        flash_shot_infra_windows::clipboard::SystemClipboard.copy_text(text)
+        macos_clipboard::copy_text(text)
     }
 }
 
 #[cfg(target_os = "macos")]
 impl SystemClipboard {
-    /// Image reading remains on the existing platform adapter until it is ported.
+    /// 从 macOS 系统剪贴板读取图片，供贴图使用。
     pub fn read_image(&self) -> std::io::Result<flash_shot_platform::capture::CaptureFrame> {
-        flash_shot_infra_windows::clipboard::SystemClipboard.read_image()
+        macos_clipboard::read_image()
     }
 }
