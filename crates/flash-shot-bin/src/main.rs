@@ -13,6 +13,11 @@ mod startup;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if let Some(status) = flash_shot::ocr::run_vision_worker_from_args() {
+        std::process::exit(status);
+    }
+
     #[cfg(feature = "dev-tools")]
     match flash_shot::dev_tools::run_from_environment() {
         Ok(true) => return,

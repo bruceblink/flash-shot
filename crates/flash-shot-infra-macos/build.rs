@@ -32,6 +32,7 @@ fn main() {
         println!("cargo:rerun-if-changed=native/window.m");
         println!("cargo:rerun-if-changed=native/acceptance_ui.m");
         println!("cargo:rerun-if-changed=native/window_acceptance.m");
+        println!("cargo:rerun-if-changed=native/vision.m");
         println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
         // Apple Silicon 的 Rust 默认部署版本为 11.0。保留 14.0、14.2 和 14.4 的检查。
         let deployment =
@@ -43,13 +44,21 @@ fn main() {
             .file("native/window.m")
             .file("native/acceptance_ui.m")
             .file("native/window_acceptance.m")
+            .file("native/vision.m")
             .flag(&deployment_flag)
             .flag("-fobjc-arc")
             .flag("-fblocks");
         let compiler = bridge.get_compiler();
         bridge.compile("flash_shot_macos_capture");
         link_clang_runtime(&compiler);
-        for framework in ["Foundation", "AppKit", "CoreGraphics", "ScreenCaptureKit"] {
+        for framework in [
+            "Foundation",
+            "AppKit",
+            "CoreGraphics",
+            "ImageIO",
+            "ScreenCaptureKit",
+            "Vision",
+        ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }

@@ -3036,6 +3036,10 @@ fn ocr_language_labels_make_each_saved_preset_readable() {
         ocr_language_label(Locale::English, Some("unknown")),
         "automatic"
     );
+    assert_eq!(
+        ocr_language_label(Locale::English, Some("chi_sim+eng")),
+        "English + Simplified Chinese"
+    );
     assert_eq!(ocr_language_label(Locale::SimplifiedChinese, None), "自动");
     assert_eq!(
         ocr_language_label(Locale::SimplifiedChinese, Some("eng+chi_sim")),

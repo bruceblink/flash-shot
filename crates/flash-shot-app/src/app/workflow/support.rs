@@ -572,7 +572,7 @@ pub(in crate::app) fn ocr_language_label(locale: Locale, language: Option<&str>)
         None => UiText::OcrLanguageAutomatic,
         Some("eng") => UiText::OcrLanguageEnglish,
         Some("chi_sim") => UiText::OcrLanguageSimplifiedChinese,
-        Some("eng+chi_sim") => UiText::OcrLanguageEnglishSimplifiedChinese,
+        Some("eng+chi_sim" | "chi_sim+eng") => UiText::OcrLanguageEnglishSimplifiedChinese,
         Some(_) => UiText::OcrLanguageAutomatic,
     };
     locale.text(key)
@@ -594,6 +594,9 @@ pub(in crate::app) fn ocr_support_status(
                 ),
             ],
         ),
+        Ok(support) if support.uses_apple_vision() => {
+            locale.text(UiText::OcrVisionLanguageMissing).to_owned()
+        }
         Ok(support) => locale.format_template(
             UiText::OcrSupportLanguageMissing,
             &[(

@@ -3,6 +3,8 @@
 #[cfg(target_os = "macos")]
 mod native;
 #[cfg(target_os = "macos")]
+pub mod vision;
+#[cfg(target_os = "macos")]
 mod window_native;
 
 use flash_shot_domain::domain::geometry::{PhysicalPoint, PhysicalRect};

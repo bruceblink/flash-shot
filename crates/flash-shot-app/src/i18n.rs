@@ -290,6 +290,7 @@ pub enum UiText {
     TranslationServiceNoText,
     OcrSupportReady,
     OcrSupportLanguageMissing,
+    OcrVisionLanguageMissing,
     OcrSupportUnavailable,
     OcrSupportCheckFailed,
     OcrSupportCheckBusy,
@@ -1036,6 +1037,9 @@ impl UiText {
             Self::OcrSupportLanguageMissing => {
                 "Tesseract is installed but the {language} language data is missing. Install that language pack or choose another OCR language."
             }
+            Self::OcrVisionLanguageMissing => {
+                "Apple Vision does not support the selected language on this macOS version. Choose another OCR language."
+            }
             Self::OcrSupportUnavailable => {
                 "Local OCR is unavailable. Install Tesseract or set FLASH_SHOT_TESSERACT: {error}"
             }
@@ -1616,7 +1620,7 @@ impl UiText {
             Self::OverlayQr => "QR",
             Self::OverlayQrTooltip => "Read QR codes from the selection",
             Self::OverlayOcr => "OCR",
-            Self::OverlayOcrTooltip => "Recognize text locally with Tesseract",
+            Self::OverlayOcrTooltip => "Recognize text locally",
             Self::OverlayCopyColor => "Copy color",
             Self::OverlayCopyColorTooltip => "Copy the color beneath the pointer",
             Self::OverlayTranslate => "Translate",
@@ -1917,6 +1921,9 @@ impl UiText {
             Self::OcrSupportReady => "本地 OCR 已就绪：{version}，使用 {language}",
             Self::OcrSupportLanguageMissing => {
                 "Tesseract 已安装，但缺少 {language} 语言数据。请安装语言包或选择其他 OCR 语言。"
+            }
+            Self::OcrVisionLanguageMissing => {
+                "此 macOS 版本的 Apple Vision 不支持所选语言。请选择其他 OCR 语言。"
             }
             Self::OcrSupportUnavailable => {
                 "本地 OCR 不可用。请安装 Tesseract，或设置 FLASH_SHOT_TESSERACT：{error}"
@@ -2404,7 +2411,7 @@ impl UiText {
             Self::OverlayQr => "二维码",
             Self::OverlayQrTooltip => "读取选区中的二维码",
             Self::OverlayOcr => "文字识别",
-            Self::OverlayOcrTooltip => "使用 Tesseract 在本地识别文字",
+            Self::OverlayOcrTooltip => "在本地识别文字",
             Self::OverlayCopyColor => "复制颜色",
             Self::OverlayCopyColorTooltip => "复制指针下方的颜色",
             Self::OverlayTranslate => "翻译",

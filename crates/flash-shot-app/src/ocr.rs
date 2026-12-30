@@ -1,4 +1,4 @@
-//! Lazily invoked local OCR through a separately installed Tesseract executable.
+//! Lazily invoked local OCR through Tesseract or macOS Vision.
 
 use std::{
     ffi::OsString,
@@ -13,6 +13,11 @@ use crate::platform::capture::CaptureFrame;
 
 mod command;
 pub(crate) use command::{OcrCancellation, OcrCancellationSource};
+#[cfg(target_os = "macos")]
+mod vision;
+#[cfg(all(test, target_os = "macos"))]
+#[path = "ocr/vision_tests.rs"]
+mod vision_tests;
 
 const TESSERACT_PATH_ENV: &str = "FLASH_SHOT_TESSERACT";
 const TESSERACT_LANGUAGE_ENV: &str = "FLASH_SHOT_OCR_LANGUAGE";
@@ -30,6 +35,7 @@ pub struct OcrSupport {
     version: String,
     language: String,
     language_available: bool,
+    apple_vision: bool,
 }
 
 impl OcrSupport {
@@ -44,9 +50,13 @@ impl OcrSupport {
     pub const fn language_available(&self) -> bool {
         self.language_available
     }
+
+    pub const fn uses_apple_vision(&self) -> bool {
+        self.apple_vision
+    }
 }
 
-/// Checks the configured Tesseract executable and selected language without creating an image.
+/// Checks the selected local engine and language without creating an image.
 pub fn check_support(configured_language: Option<&str>) -> io::Result<OcrSupport> {
     check_support_cancellable(configured_language, &OcrCancellation::default())
 }
@@ -56,6 +66,13 @@ pub(crate) fn check_support_cancellable(
     cancellation: &OcrCancellation,
 ) -> io::Result<OcrSupport> {
     cancellation.check()?;
+    let language = configured_language.unwrap_or(&language()).to_owned();
+    #[cfg(target_os = "macos")]
+    let executable = match vision::engine(std::env::var_os(TESSERACT_PATH_ENV)) {
+        vision::Engine::Tesseract(executable) => executable,
+        vision::Engine::Vision => return vision::check_support(&language, cancellation),
+    };
+    #[cfg(not(target_os = "macos"))]
     let executable = executable_path();
     let version_output = run_tesseract_command_with_executable(
         executable.clone(),
@@ -74,7 +91,6 @@ pub(crate) fn check_support_cancellable(
         return Err(ocr_command_error("--list-langs", &languages_output));
     }
     cancellation.check()?;
-    let language = configured_language.unwrap_or(&language()).to_owned();
     let languages = listed_languages(&languages_output.stdout);
     Ok(OcrSupport {
         version: tesseract_version(&version_output.stdout),
@@ -82,6 +98,7 @@ pub(crate) fn check_support_cancellable(
             .split('+')
             .all(|requested| languages.iter().any(|available| available == requested)),
         language,
+        apple_vision: false,
     })
 }
 
@@ -109,8 +126,19 @@ pub(crate) fn recognize_cancellable(
     frame.save_png(temporary.path())?;
     cancellation.check()?;
 
-    let output = run_tesseract_command(
-        command_arguments(temporary.path(), configured_language.unwrap_or(&language())),
+    let language = configured_language.unwrap_or(&language()).to_owned();
+    #[cfg(target_os = "macos")]
+    let executable = match vision::engine(std::env::var_os(TESSERACT_PATH_ENV)) {
+        vision::Engine::Tesseract(executable) => executable,
+        vision::Engine::Vision => {
+            return vision::recognize(temporary.path(), &language, cancellation);
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let executable = executable_path();
+    let output = run_tesseract_command_with_executable(
+        executable,
+        command_arguments(temporary.path(), &language),
         cancellation,
     )?;
     cancellation.check()?;
@@ -131,14 +159,6 @@ pub(crate) fn recognize_cancellable(
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-/// Drain both output streams under one command deadline and retention limit.
-fn run_tesseract_command(
-    arguments: Vec<OsString>,
-    cancellation: &OcrCancellation,
-) -> io::Result<Output> {
-    run_tesseract_command_with_executable(executable_path(), arguments, cancellation)
-}
-
 fn run_tesseract_command_with_executable(
     executable: OsString,
     arguments: Vec<OsString>,
@@ -150,6 +170,7 @@ fn run_tesseract_command_with_executable(
 }
 
 /// Selects an explicit executable override, common Windows install paths, or PATH lookup.
+#[cfg(not(target_os = "macos"))]
 fn executable_path() -> OsString {
     if let Some(configured) = std::env::var_os(TESSERACT_PATH_ENV).filter(|value| !value.is_empty())
     {
@@ -164,6 +185,12 @@ fn executable_path() -> OsString {
         return installed.as_os_str().to_owned();
     }
     OsString::from("tesseract")
+}
+
+/// Dispatches the private worker before the desktop application initializes.
+#[cfg(target_os = "macos")]
+pub fn run_vision_worker_from_args() -> Option<i32> {
+    vision::run_worker(std::env::args_os().skip(1))
 }
 
 fn language() -> String {
