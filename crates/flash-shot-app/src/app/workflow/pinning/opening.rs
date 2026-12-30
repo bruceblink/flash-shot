@@ -228,6 +228,10 @@ impl FlashShotApp {
                                 .locale
                                 .format_template(UiText::PinWindowOpenFailed, &[("error", &error_detail)]);
                             log::warn!(target: "flash_shot::pinned", "pinned_window_open_failed error={error}");
+                            #[cfg(target_os = "macos")]
+                            if success_status == UiText::PinClipboardOpened {
+                                app.show_settings_window(cx);
+                            }
                             if let Some(message) = failure_notification {
                                 app.notify_user(
                                     app.settings.locale.text(UiText::AppName),
