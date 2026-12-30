@@ -74,7 +74,7 @@ int fs_macos_move_cursor(double x, double y) {
 }
 
 // 将系统图像写成从左上角开始的紧密 BGRA8 行，使用 sRGB 色彩空间。
-static int fs_rasterize(CGImageRef image, uint32_t width, uint32_t height, void *pixels) {
+int fs_macos_rasterize(CGImageRef image, uint32_t width, uint32_t height, void *pixels) {
     if (!image || !pixels || CGImageGetWidth(image) != width || CGImageGetHeight(image) != height)
         return FS_INVALID;
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -98,7 +98,7 @@ int fs_macos_test_raster(void *pixels) {
     CGImageRef image = CGImageCreate(2, 2, 8, 32, 12, space,
         kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst, provider, NULL, false,
         kCGRenderingIntentDefault);
-    int result = fs_rasterize(image, 2, 2, pixels);
+    int result = fs_macos_rasterize(image, 2, 2, pixels);
     if (image) CGImageRelease(image);
     if (provider) CGDataProviderRelease(provider);
     CGColorSpaceRelease(space);
@@ -143,7 +143,7 @@ int fs_macos_capture(uint32_t display_id, uint32_t width, uint32_t height,
                     if (capture_error && !CGPreflightScreenCaptureAccess()) result.status = FS_PERMISSION;
                     if (!capture_error && image) {
                         NSMutableData *data = [NSMutableData dataWithLength:(size_t)width * height * 4];
-                        result.status = fs_rasterize(image, width, height, data.mutableBytes);
+                        result.status = fs_macos_rasterize(image, width, height, data.mutableBytes);
                         if (result.status == FS_OK) result.pixels = data;
                     }
                     dispatch_semaphore_signal(done);

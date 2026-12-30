@@ -2,7 +2,16 @@
 
 use super::*;
 
+#[path = "overlay_events/local_editor.rs"]
+mod local_editor;
+pub(super) use local_editor::{inline_action_available, secondary_action_available};
+
 impl CaptureOverlay {
+    /// 独立窗口的像素坐标不能用于桌面识别、滚动或录屏。
+    pub(super) fn uses_local_image_coordinates(&self) -> bool {
+        cfg!(target_os = "macos") && !self.allow_cross_display_drag
+    }
+
     pub(in crate::app) fn new(
         app: Entity<FlashShotApp>,
         display: DisplayInfo,
@@ -401,7 +410,7 @@ impl CaptureOverlay {
             if !accepts_overlay_input(update.operation_generation, app.operation_generation) {
                 return;
             }
-            app.update_overlay_hover(update.hover_point, cx);
+            app.update_overlay_hover(update.hover_point, !self.uses_local_image_coordinates(), cx);
             if let Some(point) = update.dragging_point {
                 app.update_overlay_selection(
                     point,
@@ -489,7 +498,8 @@ impl CaptureOverlay {
             cx.stop_propagation();
             return;
         }
-        if smart_target_toggle_shortcut(&event.keystroke)
+        if !self.uses_local_image_coordinates()
+            && smart_target_toggle_shortcut(&event.keystroke)
             && self.app.update(cx, |app, cx| app.toggle_smart_target(cx))
         {
             cx.stop_propagation();
@@ -515,13 +525,14 @@ impl CaptureOverlay {
         }
         let app = self.app.clone();
         let event = event.clone();
+        let allow_desktop_actions = !self.uses_local_image_coordinates();
         cx.defer(move |cx| {
             app.update(cx, |app, cx| {
                 if !accepts_overlay_input(operation_generation, app.operation_generation) {
                     return;
                 }
                 if !app.handle_text_edit_key(&event.keystroke, cx) {
-                    app.handle_key_down(&event, cx);
+                    app.handle_key_down(&event, allow_desktop_actions, cx);
                 }
             })
         });

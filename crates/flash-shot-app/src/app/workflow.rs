@@ -5,6 +5,8 @@ mod capture;
 mod exporting;
 mod file_io;
 mod images;
+#[cfg(target_os = "macos")]
+mod macos_window_capture;
 mod pinning;
 mod recognition;
 mod recording;

@@ -35,6 +35,7 @@ unsafe extern "C" {
     static kCGWindowBounds: CfRef;
     static kCGWindowLayer: CfRef;
     static kCGWindowOwnerPID: CfRef;
+    static kCGWindowNumber: CfRef;
     static kCGWindowName: CfRef;
     static kCGWindowAlpha: CfRef;
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CfRef;
@@ -63,6 +64,7 @@ impl Drop for WindowList {
 
 #[derive(Clone, Debug)]
 struct WindowEntry {
+    id: u32,
     owner: u32,
     layer: i64,
     alpha: f64,
@@ -94,7 +96,7 @@ impl WindowEntry {
 }
 
 /// 将窗口列表中需要的字段复制到 Rust；释放列表后不保留系统指针。
-fn windows() -> io::Result<Vec<WindowEntry>> {
+fn windows(include_titles: bool) -> io::Result<Vec<WindowEntry>> {
     // SAFETY: 选项只请求屏幕上的窗口，并排除桌面元素。返回值由 WindowList 释放。
     let list = unsafe { CGWindowListCopyWindowInfo((1 << 0) | (1 << 4), 0) };
     if list.is_null() {
@@ -106,7 +108,7 @@ fn windows() -> io::Result<Vec<WindowEntry>> {
     let mut windows = Vec::new();
     for index in 0..count {
         let dictionary = unsafe { CFArrayGetValueAtIndex(list.0, index) };
-        if let Some(window) = unsafe { read_window(dictionary) } {
+        if let Some(window) = unsafe { read_window(dictionary, include_titles) } {
             windows.push(window);
         }
     }
@@ -114,31 +116,39 @@ fn windows() -> io::Result<Vec<WindowEntry>> {
 }
 
 /// 从系统窗口字典读取几何和可选标题。缺少必要字段的窗口不参与选择。
-unsafe fn read_window(dictionary: CfRef) -> Option<WindowEntry> {
+unsafe fn read_window(dictionary: CfRef, include_titles: bool) -> Option<WindowEntry> {
     if dictionary.is_null() {
         return None;
     }
     // SAFETY: 调用方传入系统窗口字典，键由 CoreGraphics 提供。
-    let (bounds, owner, layer, alpha, title) = unsafe {
+    let (bounds, owner, number, layer, alpha, title) = unsafe {
         (
             CFDictionaryGetValue(dictionary, kCGWindowBounds),
             CFDictionaryGetValue(dictionary, kCGWindowOwnerPID),
+            CFDictionaryGetValue(dictionary, kCGWindowNumber),
             CFDictionaryGetValue(dictionary, kCGWindowLayer),
             CFDictionaryGetValue(dictionary, kCGWindowAlpha),
-            CFDictionaryGetValue(dictionary, kCGWindowName),
+            if include_titles {
+                CFDictionaryGetValue(dictionary, kCGWindowName)
+            } else {
+                std::ptr::null()
+            },
         )
     };
-    if bounds.is_null() || owner.is_null() || layer.is_null() || alpha.is_null() {
+    if bounds.is_null() || owner.is_null() || number.is_null() || layer.is_null() || alpha.is_null()
+    {
         return None;
     }
     let mut rect = Rect::default();
     let mut owner_id = 0_i64;
+    let mut window_id = 0_i64;
     let mut window_layer = 0_i64;
     let mut opacity = 0_f64;
     // SAFETY: 字典字段由 CoreGraphics 创建，输出存储与所请求的数值类型匹配。
     let valid = unsafe {
         CGRectMakeWithDictionaryRepresentation(bounds, &mut rect)
             && CFNumberGetValue(owner, 4, (&mut owner_id as *mut i64).cast())
+            && CFNumberGetValue(number, 4, (&mut window_id as *mut i64).cast())
             && CFNumberGetValue(layer, 4, (&mut window_layer as *mut i64).cast())
             && CFNumberGetValue(alpha, 6, (&mut opacity as *mut f64).cast())
     };
@@ -146,6 +156,7 @@ unsafe fn read_window(dictionary: CfRef) -> Option<WindowEntry> {
         return None;
     }
     Some(WindowEntry {
+        id: u32::try_from(window_id).ok().filter(|id| *id != 0)?,
         owner: u32::try_from(owner_id).ok()?,
         layer: window_layer,
         alpha: opacity,
@@ -196,7 +207,7 @@ fn clipped_bounds(window: &WindowEntry) -> io::Result<Option<PhysicalRect>> {
 
 /// 按系统前后顺序查找，忽略本进程、透明窗口和非普通窗口。
 fn find_window(point: Option<PhysicalPoint>) -> io::Result<Option<(WindowEntry, PhysicalRect)>> {
-    for window in windows()? {
+    for window in windows(true)? {
         if !window.is_candidate(std::process::id()) {
             continue;
         }
@@ -268,7 +279,7 @@ impl WindowInspector for SystemWindowInspector {
         let Some(focus) = macos_focused_window::focused_window()? else {
             return Ok(None);
         };
-        let windows = windows()?;
+        let windows = windows(false)?;
         let Some(window) = focused_candidate(&windows, focus.owner, focus.bounds) else {
             return Ok(None);
         };
@@ -280,6 +291,26 @@ impl WindowInspector for SystemWindowInspector {
 }
 
 impl SystemWindowInspector {
+    /// 只返回与辅助功能焦点唯一匹配的窗口身份和原始点坐标。
+    pub fn focused_capture_target() -> io::Result<Option<flash_shot_infra_macos::WindowTarget>> {
+        let Some(focus) = macos_focused_window::focused_window()? else {
+            return Ok(None);
+        };
+        let windows = windows(false)?;
+        Ok(
+            focused_candidate(&windows, focus.owner, focus.bounds).map(|window| {
+                flash_shot_infra_macos::WindowTarget {
+                    window_id: window.id,
+                    owner_pid: window.owner,
+                    x: window.bounds.origin.x,
+                    y: window.bounds.origin.y,
+                    width: window.bounds.size.width,
+                    height: window.bounds.size.height,
+                }
+            }),
+        )
+    }
+
     /// 精确匹配可见窗口标题。标题重复时拒绝猜测。
     pub fn visible_window_with_title(title: &str) -> io::Result<Option<WindowCaptureTarget>> {
         let title = title.trim();
@@ -287,7 +318,7 @@ impl SystemWindowInspector {
             return Ok(None);
         }
         let mut found = None;
-        for window in windows()? {
+        for window in windows(true)? {
             if !window.is_candidate(std::process::id()) || window.title.as_deref() != Some(title) {
                 continue;
             }
@@ -318,6 +349,7 @@ mod tests {
     #[test]
     fn excludes_own_transparent_and_non_window_layers() {
         let window = WindowEntry {
+            id: 1,
             owner: 42,
             layer: 0,
             alpha: 1.0,
@@ -358,6 +390,7 @@ mod tests {
     #[test]
     fn focused_window_requires_matching_owner_and_unique_geometry() {
         let focused = WindowEntry {
+            id: 2,
             owner: 42,
             layer: 0,
             alpha: 1.0,

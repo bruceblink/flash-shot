@@ -595,7 +595,12 @@ impl FlashShotApp {
         true
     }
 
-    pub(in crate::app) fn handle_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    pub(in crate::app) fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        allow_desktop_actions: bool,
+        cx: &mut Context<Self>,
+    ) {
         let command = keyboard_command(&event.keystroke);
         // A pending image Copy owns Escape even while text or annotation editing is active.
         if matches!(command, Some(KeyboardCommand::Cancel)) && self.selection_copy_owns_escape() {
@@ -672,7 +677,7 @@ impl FlashShotApp {
                 }
             }
             KeyboardCommand::MoveColorCursor(delta_x, delta_y) => {
-                self.move_color_cursor(delta_x, delta_y, cx)
+                allow_desktop_actions && self.move_color_cursor(delta_x, delta_y, cx)
             }
             KeyboardCommand::Nudge(delta_x, delta_y) => {
                 self.nudge_selected_annotation(delta_x, delta_y, cx)

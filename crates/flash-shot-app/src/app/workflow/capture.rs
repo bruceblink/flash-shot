@@ -7,7 +7,7 @@ use crate::i18n::{Locale, UiText};
 const CAPTURE_TEARDOWN_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 
 /// 结束未找到前台窗口的截图会话，并生成可供界面显示的原因。
-fn fail_unavailable_focused_window(
+pub(super) fn fail_unavailable_focused_window(
     session: &mut crate::domain::session::CaptureSession,
     locale: crate::i18n::Locale,
 ) -> String {
@@ -20,7 +20,7 @@ fn fail_unavailable_focused_window(
 
 /// 将 Mac 权限错误转换为可操作的提示，其他错误保留原始诊断信息。
 #[cfg(target_os = "macos")]
-fn macos_capture_failure_status(locale: Locale, error: &std::io::Error) -> String {
+pub(super) fn macos_capture_failure_status(locale: Locale, error: &std::io::Error) -> String {
     if crate::platform::window_inspector::is_accessibility_permission_error(error) {
         locale
             .text(UiText::CaptureAccessibilityPermissionRequired)
@@ -637,6 +637,11 @@ impl FlashShotApp {
 
         let started_at = Instant::now();
         let include_cursor = self.include_cursor;
+        #[cfg(target_os = "macos")]
+        if preselect_focused_window {
+            super::macos_window_capture::start(self, generation, cx);
+            return;
+        }
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
@@ -1130,13 +1135,15 @@ impl FlashShotApp {
     pub(in crate::app) fn update_overlay_hover(
         &mut self,
         point: Option<crate::domain::geometry::PhysicalPoint>,
+        inspect_desktop: bool,
         cx: &mut Context<Self>,
     ) {
         if self.hover_pixel == point {
             return;
         }
         self.hover_pixel = point;
-        if let Some(point) = point
+        if inspect_desktop
+            && let Some(point) = point
             && self.selection_drag.selection().is_none()
             && !self
                 .inspection_target

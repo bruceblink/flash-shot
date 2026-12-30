@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "macos")]
 mod native;
+#[cfg(target_os = "macos")]
+mod window_native;
 
 use flash_shot_domain::domain::geometry::{PhysicalPoint, PhysicalRect};
 use flash_shot_platform::{
@@ -11,6 +13,74 @@ use flash_shot_platform::{
     display::{DisplayInfo, DisplayProvider},
 };
 use std::io;
+
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod window_tests;
+
+/// 屏幕坐标中的单个窗口。坐标使用 Core Graphics 左上原点的点。
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub struct WindowTarget {
+    pub window_id: u32,
+    pub owner_pid: u32,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+fn window_target_valid(target: WindowTarget) -> bool {
+    target.window_id != 0
+        && target.owner_pid != 0
+        && [
+            target.x,
+            target.y,
+            target.width,
+            target.height,
+            target.x + target.width,
+            target.y + target.height,
+        ]
+        .iter()
+        .all(|value| value.is_finite())
+        && target.width > 0.0
+        && target.height > 0.0
+}
+
+/// Core Graphics 的预乘 BGRA 转为产品帧使用的直通 alpha。
+#[cfg(any(target_os = "macos", test))]
+fn unpremultiply_bgra(pixels: &mut [u8]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        if alpha == 0 {
+            pixel[..3].fill(0);
+        } else if alpha != 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+}
+
+/// 独立捕获一个窗口，返回以窗口左上角为原点的像素。目标失效时返回错误。
+pub fn capture_window(target: WindowTarget, options: CaptureOptions) -> io::Result<CaptureFrame> {
+    if !window_target_valid(target) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid window target",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    return window_native::capture(target, options);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = options;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "macOS window capture unavailable",
+        ))
+    }
+}
 
 /// 将 Core Graphics 的全局左上原点点坐标映射到共用的物理像素网格。
 /// 混合缩放、重叠或旋转布局无法无损映射，返回 Unsupported。
