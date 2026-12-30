@@ -24,3 +24,9 @@ pub(super) fn fitted_size(pixels: (u32, u32), scale: f64, area: (f64, f64)) -> (
         (height * fit).max(1.0) as f32,
     )
 }
+
+/// Keeps the native window usable while the image is drawn at its original aspect ratio.
+pub(super) fn window_size(fitted: (f32, f32)) -> (f32, f32) {
+    let (minimum_width, minimum_height) = crate::platform::window_visibility::minimum_pin_size();
+    (fitted.0.max(minimum_width), fitted.1.max(minimum_height))
+}

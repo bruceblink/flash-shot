@@ -86,6 +86,11 @@ pub fn scaled_pin_size(width: f32, height: f32, scale: f32) -> (f32, f32) {
     )
 }
 
+/// Returns the minimum content size used for Pin windows and zooming.
+pub const fn minimum_pin_size() -> (f32, f32) {
+    (PIN_WINDOW_MIN_WIDTH as f32, PIN_WINDOW_MIN_HEIGHT as f32)
+}
+
 /// Snapshots the native outer-frame center before GPUI queues a content resize.
 pub fn snapshot_window_center(handle: isize) -> io::Result<NativeWindowCenter> {
     platform::snapshot_window_center(handle)

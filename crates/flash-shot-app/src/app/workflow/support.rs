@@ -322,6 +322,7 @@ pub(in crate::app) fn fill_color(stroke_rgba: u32) -> u32 {
     with_alpha(stroke_rgba, fill_alpha(stroke_rgba as u8))
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 pub(in crate::app) fn pinned_size(image_width: f32, image_height: f32) -> gpui::Size<Pixels> {
     let width = image_width.max(1.0);
     let height = image_height.max(1.0);

@@ -151,6 +151,10 @@ impl FlashShotApp {
         let window_size = crate::platform::pin_window::initial_size(frame.width, frame.height);
         #[cfg(not(target_os = "macos"))]
         let window_size = pinned_size(frame.width as f32, frame.height as f32);
+        #[cfg(target_os = "macos")]
+        let window_min_size = Some(crate::platform::pin_window::minimum_size());
+        #[cfg(not(target_os = "macos"))]
+        let window_min_size = None;
         let window_bounds = WindowBounds::centered(None, window_size, cx);
         let pinned_app = cx.entity();
         let pinned_colors = self.colors;
@@ -173,7 +177,7 @@ impl FlashShotApp {
                 is_resizable: true,
                 is_minimizable: false,
                 window_background: WindowBackgroundAppearance::Opaque,
-                window_min_size: None,
+                window_min_size,
                 ..Default::default()
             },
             move |window, cx| {

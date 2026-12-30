@@ -14,32 +14,25 @@ pub use platform::{PinCenter, PinWindow};
 #[path = "pin_window/geometry.rs"]
 mod geometry;
 #[cfg(any(target_os = "macos", test))]
-use geometry::{centered_origin, fitted_size};
+use geometry::{centered_origin, fitted_size, window_size};
 
 #[cfg(target_os = "macos")]
 pub fn initial_size(width: u32, height: u32) -> gpui::Size<gpui::Pixels> {
-    use crate::platform::display::{DisplayProvider, SystemDisplayProvider};
-    let display = SystemDisplayProvider
-        .displays()
-        .ok()
-        .and_then(|displays| displays.into_iter().find(|display| display.primary));
-    let (scale, area) = display.map_or((1.0, (1200.0, 800.0)), |display| {
-        let scale = f64::from(display.scale_factor).max(1.0);
-        (
-            scale,
-            (
-                f64::from(display.work_area.width()) / scale,
-                f64::from(display.work_area.height()) / scale,
-            ),
-        )
-    });
-    let (width, height) = fitted_size((width, height), scale, area);
+    let (scale, area) = crate::platform::display::primary_display_metrics();
+    let (width, height) = window_size(fitted_size((width, height), scale, area));
+    gpui::size(gpui::px(width), gpui::px(height))
+}
+
+/// Applies the shared Pin minimum to manual window resizing on macOS.
+#[cfg(target_os = "macos")]
+pub fn minimum_size() -> gpui::Size<gpui::Pixels> {
+    let (width, height) = crate::platform::window_visibility::minimum_pin_size();
     gpui::size(gpui::px(width), gpui::px(height))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{centered_origin, fitted_size};
+    use super::{centered_origin, fitted_size, window_size};
 
     #[test]
     fn retina_images_fit_without_upscaling_or_distorting() {
@@ -62,6 +55,26 @@ mod tests {
         assert_eq!(
             centered_origin((-100.5, 80.0), (401.0, 200.0)),
             (-301.0, -20.0)
+        );
+    }
+
+    #[test]
+    fn tiny_and_narrow_pins_keep_a_reachable_window() {
+        for pixels in [(1, 1), (20, 900), (900, 20)] {
+            let (width, height) = window_size(fitted_size(pixels, 2.0, (1200.0, 800.0)));
+            assert!(width >= 180.0 && height >= 140.0);
+        }
+    }
+
+    #[test]
+    fn equal_logical_sizes_match_on_standard_and_retina_displays() {
+        assert_eq!(
+            fitted_size((400, 200), 1.0, (1200.0, 800.0)),
+            fitted_size((800, 400), 2.0, (1200.0, 800.0))
+        );
+        assert_eq!(
+            window_size(fitted_size((400, 200), 1.0, (1200.0, 800.0))),
+            window_size(fitted_size((800, 400), 2.0, (1200.0, 800.0)))
         );
     }
 }

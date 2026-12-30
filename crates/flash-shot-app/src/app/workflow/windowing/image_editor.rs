@@ -49,16 +49,14 @@ fn open_editor(
         primary: true,
     };
     #[cfg(target_os = "macos")]
-    let window_size = window_points
-        .map(|(width, height)| {
-            crate::app::workflow::macos_window_capture::editor_size(width, height)
-        })
-        .unwrap_or_else(|| pinned_size(bounds.width() as f32, bounds.height() as f32));
-    #[cfg(not(target_os = "macos"))]
-    let window_size = {
-        let _ = window_points;
-        pinned_size(bounds.width() as f32, bounds.height() as f32)
+    let image_scale = if window_points.is_none() {
+        crate::platform::display::primary_display_metrics().0
+    } else {
+        1.0
     };
+    #[cfg(not(target_os = "macos"))]
+    let image_scale = 1.0;
+    let window_size = editor_window_size(bounds, window_points, image_scale);
     let overlay_app = app.clone();
     let task = cx.open_window(
         WindowOptions {
@@ -69,11 +67,7 @@ fn open_editor(
             }),
             focus: true,
             show: true,
-            kind: if window_points.is_some() {
-                WindowKind::Normal
-            } else {
-                WindowKind::PopUp
-            },
+            kind: editor_window_kind(window_points),
             is_movable: true,
             is_resizable: true,
             is_minimizable: false,
@@ -137,4 +131,93 @@ fn open_editor(
         });
     })
     .detach();
+}
+
+/// Selects the initial content size for an opened image or a captured window.
+fn editor_window_size(
+    bounds: PhysicalRect,
+    window_points: Option<(f64, f64)>,
+    image_scale: f64,
+) -> gpui::Size<Pixels> {
+    #[cfg(target_os = "macos")]
+    {
+        let (width, height) = window_points.unwrap_or((
+            f64::from(bounds.width()) / image_scale,
+            f64::from(bounds.height()) / image_scale,
+        ));
+        crate::app::workflow::macos_window_capture::editor_size(width, height)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window_points, image_scale);
+        pinned_size(bounds.width() as f32, bounds.height() as f32)
+    }
+}
+
+fn editor_window_kind(window_points: Option<(f64, f64)>) -> WindowKind {
+    if cfg!(target_os = "macos") || window_points.is_some() {
+        WindowKind::Normal
+    } else {
+        WindowKind::PopUp
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::{PhysicalRect, WindowKind, editor_window_kind, editor_window_size};
+
+    #[test]
+    fn opened_images_use_bounded_normal_windows() {
+        assert!(matches!(editor_window_kind(None), WindowKind::Normal));
+        for (width, height) in [(1, 1), (3840, 2160), (300, 8000), (3456, 2234)] {
+            let bounds = PhysicalRect {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            };
+            let size = editor_window_size(bounds, None, 2.0);
+            assert!((480.0..=900.0).contains(&f32::from(size.width)));
+            assert!((360.0..=600.0).contains(&f32::from(size.height)));
+        }
+    }
+
+    #[test]
+    fn focused_window_keeps_its_point_dimensions() {
+        let bounds = PhysicalRect {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 800,
+        };
+        let size = editor_window_size(bounds, Some((640.0, 400.0)), 2.0);
+        assert!(matches!(
+            editor_window_kind(Some((640.0, 400.0))),
+            WindowKind::Normal
+        ));
+        assert_eq!(
+            (f32::from(size.width), f32::from(size.height)),
+            (640.0, 400.0)
+        );
+    }
+
+    #[test]
+    fn opened_image_sizes_follow_display_scale() {
+        let bounds = PhysicalRect {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 800,
+        };
+        let retina = editor_window_size(bounds, None, 2.0);
+        let standard = editor_window_size(bounds, None, 1.0);
+        assert_eq!(
+            (f32::from(retina.width), f32::from(retina.height)),
+            (640.0, 400.0)
+        );
+        assert_eq!(
+            (f32::from(standard.width), f32::from(standard.height)),
+            (900.0, 562.5)
+        );
+    }
 }
