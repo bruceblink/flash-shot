@@ -1816,6 +1816,9 @@ impl FlashShotApp {
                         TrayEvent::FullScreenCaptureRequested => {
                             this.update(&mut cx, |this, cx| this.start_full_screen_capture(cx));
                         }
+                        TrayEvent::FocusedWindowCaptureRequested => {
+                            this.update(&mut cx, |this, cx| this.start_focused_window_capture(cx));
+                        }
                         TrayEvent::FullScreenCopyRequested => {
                             this.update(&mut cx, |this, cx| this.copy_full_screen(cx));
                         }

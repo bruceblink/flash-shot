@@ -7,6 +7,7 @@ use std::io;
 pub enum TrayEvent {
     CaptureRequested,
     FullScreenCaptureRequested,
+    FocusedWindowCaptureRequested,
     FullScreenCopyRequested,
     FullScreenSaveRequested,
     FullScreenPinRequested,
