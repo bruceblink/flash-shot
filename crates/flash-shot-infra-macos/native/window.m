@@ -28,7 +28,7 @@ extern int fs_macos_rasterize(CGImageRef image, uint32_t width, uint32_t height,
 @end
 
 // 区分用户拒绝、系统不支持、目标消失和可重试的系统错误。
-static int fs_window_error(NSError *error, BOOL own) {
+static API_AVAILABLE(macos(14.2)) int fs_window_error(NSError *error, BOOL own) {
     if (!own && !CGPreflightScreenCaptureAccess()) return FW_PERMISSION;
     if (![error.domain isEqualToString:SCStreamErrorDomain]) return FW_RETRY;
     switch (error.code) {
@@ -42,7 +42,7 @@ static int fs_window_error(NSError *error, BOOL own) {
     }
 }
 
-static BOOL fs_window_matches(SCWindow *window, FSWindowTarget target) {
+static API_AVAILABLE(macos(14.2)) BOOL fs_window_matches(SCWindow *window, FSWindowTarget target) {
     CGRect frame = window.frame;
     return window.windowID == target.window_id &&
         (uint32_t)window.owningApplication.processID == target.owner_pid && window.isOnScreen &&
@@ -51,7 +51,7 @@ static BOOL fs_window_matches(SCWindow *window, FSWindowTarget target) {
         fabs(frame.size.height - target.height) <= 0.5;
 }
 
-static SCWindow *fs_find_window(SCShareableContent *content, FSWindowTarget target) {
+static API_AVAILABLE(macos(14.2)) SCWindow *fs_find_window(SCShareableContent *content, FSWindowTarget target) {
     for (SCWindow *window in content.windows) {
         if (window.windowID == target.window_id)
             return fs_window_matches(window, target) ? window : nil;
@@ -60,7 +60,7 @@ static SCWindow *fs_find_window(SCShareableContent *content, FSWindowTarget targ
 }
 
 // 本进程目标只使用系统提供的当前进程列表，不请求屏幕录制权限。
-static void fs_window_content(BOOL own, void (^completion)(SCShareableContent *, NSError *)) {
+static API_AVAILABLE(macos(14.2)) void fs_window_content(BOOL own, void (^completion)(SCShareableContent *, NSError *)) {
     if (own) {
         if (@available(macOS 14.4, *)) {
             [SCShareableContent getCurrentProcessShareableContentWithCompletionHandler:completion];
@@ -73,7 +73,7 @@ static void fs_window_content(BOOL own, void (^completion)(SCShareableContent *,
     }
 }
 
-static BOOL fs_window_dimensions(SCContentFilter *filter, FSWindowTarget target,
+static API_AVAILABLE(macos(14.2)) BOOL fs_window_dimensions(SCContentFilter *filter, FSWindowTarget target,
                                  uint32_t *width, uint32_t *height) {
     CGRect content = filter.contentRect;
     double scale = filter.pointPixelScale;
@@ -90,7 +90,7 @@ static BOOL fs_window_dimensions(SCContentFilter *filter, FSWindowTarget target,
 }
 
 // 捕获后再次确认身份和位置。只有确认成功的像素才能交给调用方。
-static void fs_window_confirm(BOOL own, FSWindowTarget target, FSWindowResult *result,
+static API_AVAILABLE(macos(14.2)) void fs_window_confirm(BOOL own, FSWindowTarget target, FSWindowResult *result,
                               dispatch_semaphore_t done) {
     if (!own && !CGPreflightScreenCaptureAccess()) {
         result.status = FW_PERMISSION;
@@ -106,7 +106,7 @@ static void fs_window_confirm(BOOL own, FSWindowTarget target, FSWindowResult *r
     });
 }
 
-static void fs_window_take(SCWindow *window, BOOL own, FSWindowTarget target, BOOL cursor,
+static API_AVAILABLE(macos(14.2)) void fs_window_take(SCWindow *window, BOOL own, FSWindowTarget target, BOOL cursor,
                            FSWindowResult *result, dispatch_semaphore_t done) {
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
     uint32_t width = 0, height = 0;
