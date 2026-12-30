@@ -166,6 +166,14 @@ mod tests {
     #[test]
     fn menu_titles_follow_selected_language() {
         assert_eq!(
+            menu_title(MenuAction::PinClipboardImage, Locale::English),
+            "Pin Clipboard Image"
+        );
+        assert_eq!(
+            menu_title(MenuAction::PinClipboardImage, Locale::SimplifiedChinese),
+            "贴出剪贴板图片"
+        );
+        assert_eq!(
             menu_title(MenuAction::Settings, Locale::English),
             "Open Settings"
         );
@@ -198,6 +206,10 @@ mod tests {
             (MenuAction::Delay3, TrayEvent::DelayedCaptureRequested(3)),
             (MenuAction::Delay5, TrayEvent::DelayedCaptureRequested(5)),
             (MenuAction::OpenImage, TrayEvent::OpenImageRequested),
+            (
+                MenuAction::PinClipboardImage,
+                TrayEvent::PinClipboardImageRequested,
+            ),
             (MenuAction::History, TrayEvent::HistoryRequested),
             (MenuAction::Settings, TrayEvent::SettingsRequested),
             (MenuAction::Quit, TrayEvent::QuitRequested),
@@ -214,5 +226,7 @@ mod tests {
             assert!(!menu_title(*action, Locale::SimplifiedChinese).is_empty());
         }
         assert_eq!(MenuAction::from_tag(-1), None);
+        assert_eq!(MenuAction::from_tag(0), None);
+        assert_eq!(MenuAction::from_tag(isize::MAX), None);
     }
 }

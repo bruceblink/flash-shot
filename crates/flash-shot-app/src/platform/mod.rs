@@ -8,6 +8,7 @@ pub mod directory;
 pub mod display;
 #[cfg(target_os = "macos")]
 pub mod macos_status;
+pub mod pin_window;
 pub mod process_group;
 pub mod process_pause;
 pub mod scroll;

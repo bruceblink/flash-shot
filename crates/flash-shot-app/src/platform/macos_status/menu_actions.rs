@@ -15,6 +15,7 @@ pub(super) enum MenuAction {
     History,
     Settings,
     Quit,
+    PinClipboardImage,
 }
 
 /// 分隔线由各组之间的菜单构建逻辑插入。
@@ -25,7 +26,11 @@ pub(super) const MENU_GROUPS: &[&[MenuAction]] = &[
         MenuAction::FocusedWindow,
     ],
     &[MenuAction::Delay3, MenuAction::Delay5],
-    &[MenuAction::OpenImage, MenuAction::History],
+    &[
+        MenuAction::OpenImage,
+        MenuAction::PinClipboardImage,
+        MenuAction::History,
+    ],
     &[MenuAction::Settings, MenuAction::Quit],
 ];
 
@@ -49,6 +54,7 @@ impl MenuAction {
             Self::Delay3 => TrayEvent::DelayedCaptureRequested(3),
             Self::Delay5 => TrayEvent::DelayedCaptureRequested(5),
             Self::OpenImage => TrayEvent::OpenImageRequested,
+            Self::PinClipboardImage => TrayEvent::PinClipboardImageRequested,
             Self::History => TrayEvent::HistoryRequested,
             Self::Settings => TrayEvent::SettingsRequested,
             Self::Quit => TrayEvent::QuitRequested,
@@ -68,6 +74,8 @@ pub(super) fn menu_title(action: MenuAction, locale: Locale) -> &'static str {
         (MenuAction::Delay5, SimplifiedChinese) => "5 秒后截图",
         (MenuAction::OpenImage, English) => "Open Image",
         (MenuAction::OpenImage, SimplifiedChinese) => "打开图片",
+        (MenuAction::PinClipboardImage, English) => "Pin Clipboard Image",
+        (MenuAction::PinClipboardImage, SimplifiedChinese) => "贴出剪贴板图片",
         (MenuAction::History, English) => "Screenshot History",
         (MenuAction::History, SimplifiedChinese) => "图库",
         (MenuAction::Settings, English) => "Open Settings",
