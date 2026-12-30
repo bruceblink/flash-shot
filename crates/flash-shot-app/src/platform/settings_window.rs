@@ -11,7 +11,11 @@ mod platform {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     /// 持有原生窗口对象，避免在窗口关闭后使用失效的裸指针。
-    pub struct SettingsWindow(Retained<NSWindow>);
+    pub struct SettingsWindow {
+        window: Retained<NSWindow>,
+        #[cfg(feature = "dev-tools")]
+        id: gpui::WindowId,
+    }
 
     impl SettingsWindow {
         pub fn from_window(window: &Window) -> Option<Self> {
@@ -22,17 +26,26 @@ mod platform {
             };
             // SAFETY: GPUI 在当前主线程窗口回调中持有该 NSView。
             let view = unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }?;
-            Some(Self(view.window()?))
+            Some(Self {
+                window: view.window()?,
+                #[cfg(feature = "dev-tools")]
+                id: gpui::Window::window_handle(window).window_id(),
+            })
         }
 
         pub fn hide(&self, _flush: bool) -> io::Result<()> {
-            self.0.orderOut(None);
+            self.window.orderOut(None);
             Ok(())
         }
 
         pub fn restore(&self) -> io::Result<()> {
-            self.0.makeKeyAndOrderFront(None);
+            self.window.makeKeyAndOrderFront(None);
             Ok(())
+        }
+
+        #[cfg(feature = "dev-tools")]
+        pub(crate) fn observation(&self) -> (gpui::WindowId, bool, bool) {
+            (self.id, self.window.isVisible(), self.window.isKeyWindow())
         }
     }
 }

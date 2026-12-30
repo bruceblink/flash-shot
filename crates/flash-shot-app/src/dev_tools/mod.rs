@@ -12,6 +12,8 @@ mod copy_performance;
 mod export_stress;
 #[path = "history-resource-acceptance.rs"]
 mod history_resource_acceptance;
+#[cfg(target_os = "macos")]
+mod macos_settings_lifecycle;
 #[path = "overlay-copy-batch.rs"]
 mod overlay_copy_batch;
 #[path = "overlay-interaction-acceptance.rs"]
@@ -68,6 +70,8 @@ const TOOL_NAMES: &[&str] = &[
     "copy-performance",
     "export-stress",
     "history-resource-acceptance",
+    #[cfg(target_os = "macos")]
+    "macos-settings-lifecycle",
     "overlay-copy-batch",
     "overlay-interaction-acceptance",
     "performance-report",
@@ -88,6 +92,8 @@ fn resolve(name: &OsStr) -> Option<Entrypoint> {
         "copy-performance" => Some(copy_performance::entrypoint),
         "export-stress" => Some(export_stress::entrypoint),
         "history-resource-acceptance" => Some(history_resource_acceptance::entrypoint),
+        #[cfg(target_os = "macos")]
+        "macos-settings-lifecycle" => Some(macos_settings_lifecycle::entrypoint),
         "overlay-copy-batch" => Some(overlay_copy_batch::entrypoint),
         "overlay-interaction-acceptance" => Some(overlay_interaction_acceptance::entrypoint),
         "performance-report" => Some(performance_report::entrypoint),

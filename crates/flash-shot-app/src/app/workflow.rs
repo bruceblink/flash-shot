@@ -409,19 +409,22 @@ impl FlashShotApp {
     }
 
     pub(super) fn show_settings_window(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.settings_window_handle.as_ref()
-            && let Err(error) = handle.restore()
-        {
-            let error_detail = error.to_string();
-            self.status = self.settings.locale.format_template(
-                crate::i18n::UiText::SettingsOpenFailed,
-                &[("error", &error_detail)],
-            );
-            log::warn!(target: "flash_shot::settings", "settings_window_restore_failed error={error}");
-        }
         #[cfg(target_os = "macos")]
-        cx.activate(true);
-        cx.notify();
+        super::macos_settings::request_window(self, super::macos_settings::WindowRequest::Show, cx);
+        #[cfg(not(target_os = "macos"))]
+        {
+            if let Some(handle) = self.settings_window_handle.as_ref()
+                && let Err(error) = handle.restore()
+            {
+                let error_detail = error.to_string();
+                self.status = self.settings.locale.format_template(
+                    crate::i18n::UiText::SettingsOpenFailed,
+                    &[("error", &error_detail)],
+                );
+                log::warn!(target: "flash_shot::settings", "settings_window_restore_failed error={error}");
+            }
+            cx.notify();
+        }
     }
 
     pub(super) fn show_history_window(&mut self, cx: &mut Context<Self>) {
@@ -453,6 +456,8 @@ impl FlashShotApp {
     }
 
     pub(crate) fn hide_settings_window(&mut self) {
+        #[cfg(target_os = "macos")]
+        super::macos_settings::cancel_show(self);
         if let Some(handle) = self.settings_window_handle.as_ref()
             && let Err(error) = handle.hide(true)
         {

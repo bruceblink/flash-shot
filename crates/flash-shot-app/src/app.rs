@@ -2,6 +2,8 @@
 
 mod capture_core;
 mod history_search;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_settings;
 mod overlay;
 pub(crate) mod overlay_toolbar;
 pub(crate) use overlay_toolbar::AnnotationToolGroup;
@@ -237,6 +239,8 @@ pub struct FlashShotApp {
     pinned_windows: Vec<WindowHandle<pinned::PinnedImage>>,
     scroll_window: Option<WindowHandle<scroll_control::ManualScrollControl>>,
     settings_window_handle: Option<crate::platform::settings_window::SettingsWindow>,
+    #[cfg(target_os = "macos")]
+    macos_settings_state: macos_settings::WindowState,
     focus_handle: FocusHandle,
     settings_navigation_focus: [FocusHandle; 4],
     capture_shortcut: String,
@@ -600,8 +604,12 @@ impl FlashShotApp {
     pub(crate) fn set_settings_window_handle(
         &mut self,
         handle: crate::platform::settings_window::SettingsWindow,
-    ) {
+    ) -> bool {
         self.settings_window_handle = Some(handle);
+        #[cfg(target_os = "macos")]
+        return self.macos_settings_state.opened();
+        #[cfg(not(target_os = "macos"))]
+        false
     }
 
     #[cfg(target_os = "macos")]
@@ -944,6 +952,8 @@ impl FlashShotApp {
             pinned_windows: Vec::new(),
             scroll_window: None,
             settings_window_handle: None,
+            #[cfg(target_os = "macos")]
+            macos_settings_state: Default::default(),
             focus_handle: cx.focus_handle(),
             settings_navigation_focus: std::array::from_fn(|_| cx.focus_handle()),
             capture_shortcut: capture_shortcut_label,

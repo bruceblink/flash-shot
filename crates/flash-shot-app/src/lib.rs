@@ -1046,23 +1046,19 @@ fn run_with_settings_window(
 
     run_native_application(!window_options.show, move |cx| {
         #[cfg(target_os = "macos")]
-        let mac_status = if window_options.show {
-            None
-        } else {
-            match platform::macos_status::MacStatusItem::start(settings.locale) {
-                Ok(status) => {
-                    cx.set_activation_policy(ActivationPolicy::Accessory);
-                    Some(status)
-                }
-                Err(error) => {
-                    log::error!(target: "flash_shot::tray", "macos_status_start_failed error={error}");
-                    cx.quit();
-                    return;
-                }
-            }
-        };
+        if !window_options.show {
+            app::macos_settings::start_tray(
+                cx,
+                started_at,
+                performance,
+                history,
+                settings,
+                settings_path,
+            );
+            return;
+        }
         #[cfg(target_os = "macos")]
-        let close_quits = mac_status.is_none();
+        let close_quits = true;
         #[cfg(not(target_os = "macos"))]
         let close_quits = false;
         let options = WindowOptions {
@@ -1154,10 +1150,6 @@ fn run_with_settings_window(
             if let Some(handle) = settings_window {
                 // 在服务接收事件前保存窗口控制对象。
                 app.update(cx, |app, _| app.set_settings_window_handle(handle));
-            }
-            #[cfg(target_os = "macos")]
-            if let Some((status, events)) = mac_status {
-                app.update(cx, |app, cx| app.install_mac_status(status, events, cx));
             }
             if let Some(readiness) = interaction_shortcut_readiness {
                 let _ = readiness.send(app.read(cx).capture_shortcut_active_for_acceptance());
