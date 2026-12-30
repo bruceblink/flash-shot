@@ -4,7 +4,10 @@ use super::*;
 
 #[path = "overlay_events/local_editor.rs"]
 mod local_editor;
-pub(super) use local_editor::{inline_action_available, secondary_action_available};
+pub(super) use local_editor::{
+    inline_action_available, preview_fit, secondary_action_available, selection_drag_allowed,
+    selection_start_point,
+};
 
 impl CaptureOverlay {
     /// 独立窗口的像素坐标不能用于桌面识别、滚动或录屏。
@@ -263,7 +266,6 @@ impl CaptureOverlay {
         if !accepts_overlay_input(operation_generation, self.app.read(cx).operation_generation) {
             return;
         }
-        self.reset_toolbar_position();
         let frame_bounds = self
             .app
             .read(cx)
@@ -276,7 +278,7 @@ impl CaptureOverlay {
             .then(|| cursor::position().ok())
             .flatten();
         let Some(point) = self.transform(viewport).and_then(|transform| {
-            selection_point_from_view_or_screen(
+            selection_start_point(
                 transform,
                 event.position,
                 self.allow_cross_display_drag,
@@ -286,6 +288,7 @@ impl CaptureOverlay {
         }) else {
             return;
         };
+        self.reset_toolbar_position();
         self.selection_pointer_active = true;
         // A new gesture must not consume a hover or drag sample that belonged to the prior one.
         self.selection_updates.invalidate();
@@ -352,22 +355,25 @@ impl CaptureOverlay {
             .as_ref()
             .map(|frame| frame.bounds)
             .unwrap_or(self.display.physical_bounds);
-        let dragging_point = event
-            .dragging()
-            .then(|| {
-                let screen_pointer = self
-                    .allow_cross_display_drag
-                    .then(|| cursor::position().ok())
-                    .flatten();
-                selection_point_from_view_or_screen(
-                    transform,
-                    event.position,
-                    self.allow_cross_display_drag,
-                    screen_pointer,
-                    frame_bounds,
-                )
-            })
-            .flatten();
+        let dragging_point = selection_drag_allowed(
+            event.dragging(),
+            self.allow_cross_display_drag,
+            self.selection_pointer_active,
+        )
+        .then(|| {
+            let screen_pointer = self
+                .allow_cross_display_drag
+                .then(|| cursor::position().ok())
+                .flatten();
+            selection_point_from_view_or_screen(
+                transform,
+                event.position,
+                self.allow_cross_display_drag,
+                screen_pointer,
+                frame_bounds,
+            )
+        })
+        .flatten();
         let update = PendingSelectionUpdate {
             operation_generation,
             hover_point: point,

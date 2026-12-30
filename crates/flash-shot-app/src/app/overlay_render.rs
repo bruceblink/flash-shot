@@ -1,6 +1,6 @@
 //! GPUI render composition for the capture overlay.
 
-use super::overlay_events::{inline_action_available, secondary_action_available};
+use super::overlay_events::{inline_action_available, preview_fit, secondary_action_available};
 use super::*;
 
 impl Render for CaptureOverlay {
@@ -230,7 +230,7 @@ impl Render for CaptureOverlay {
             .child(
                 img(self.preview.clone())
                     .size_full()
-                    .object_fit(ObjectFit::Fill),
+                    .object_fit(preview_fit(!self.allow_cross_display_drag)),
             )
             .child(
                 div()
