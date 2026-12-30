@@ -110,10 +110,15 @@ mod tests {
             assert!(!pinned_control_tooltip(Locale::English, control).is_empty());
         }
         assert!(pinned_control_tooltip(Locale::English, "close").contains("Escape"));
-        assert!(pinned_control_tooltip(Locale::English, "lock").contains("Ctrl+L"));
+        let lock_shortcut = if cfg!(target_os = "macos") { "⌘L" } else { "Ctrl+L" };
+        assert!(pinned_control_tooltip(Locale::English, "lock").contains(lock_shortcut));
         assert_eq!(
             pinned_control_tooltip(Locale::SimplifiedChinese, "copy"),
-            "复制图片（Ctrl+C）"
+            if cfg!(target_os = "macos") {
+                "复制图片（⌘C）"
+            } else {
+                "复制图片（Ctrl+C）"
+            }
         );
     }
 

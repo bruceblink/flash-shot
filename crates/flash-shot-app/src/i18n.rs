@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 #[path = "i18n/macos.rs"]
 mod macos;
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "i18n/macos_key_hints_tests.rs"]
+mod macos_key_hints_tests;
+
 /// Languages currently supported by the application chrome and settings surface.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -81,6 +85,10 @@ impl Locale {
 
     /// Looks up one stable UI key and falls back to English when a translation is missing.
     pub const fn text(self, key: UiText) -> &'static str {
+        #[cfg(target_os = "macos")]
+        if let Some(text) = macos::local_shortcut_hint(self, key) {
+            return text;
+        }
         match self {
             Self::English => key.english(),
             Self::SimplifiedChinese => key.simplified_chinese(),
@@ -2675,9 +2683,16 @@ mod tests {
             Locale::SimplifiedChinese.text(UiText::PinCopyingImage),
             "正在复制图片..."
         );
+        assert_eq!(UiText::PinCopyTooltip.english(), "Copy image (Ctrl+C)");
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(
             Locale::English.text(UiText::PinCopyTooltip),
             "Copy image (Ctrl+C)"
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            Locale::English.text(UiText::PinCopyTooltip),
+            "Copy image (⌘C)"
         );
     }
 

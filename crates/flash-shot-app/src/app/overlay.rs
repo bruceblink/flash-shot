@@ -509,7 +509,12 @@ mod tests {
     #[test]
     fn primary_action_tooltips_expose_capture_shortcuts_and_intent() {
         assert!(primary_action_tooltip(Locale::English, "copy").contains("Enter"));
-        assert!(primary_action_tooltip(Locale::English, "save").contains("Ctrl+S"));
+        let save_shortcut = if cfg!(target_os = "macos") {
+            "⌘S"
+        } else {
+            "Ctrl+S"
+        };
+        assert!(primary_action_tooltip(Locale::English, "save").contains(save_shortcut));
         assert!(primary_action_tooltip(Locale::English, "cancel").contains("Escape"));
         assert!(primary_action_tooltip(Locale::SimplifiedChinese, "copy").contains("Enter"));
         assert!(!primary_action_tooltip(Locale::English, "draw").is_empty());
