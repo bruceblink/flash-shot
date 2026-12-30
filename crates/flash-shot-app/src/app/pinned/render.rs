@@ -10,7 +10,6 @@ impl Render for PinnedImage {
             self.pending_zoom_size = None;
         }
         let colors = self.colors;
-        let locale = self.locale;
         let locked = self.locked;
         if !self.topmost_requested
             && let Ok(handle) = window.window_handle()
@@ -26,133 +25,7 @@ impl Render for PinnedImage {
                 }
             });
         }
-        let toolbar = workspace_surface(colors, true)
-            .id("pinned-toolbar")
-            .absolute()
-            .top(px(ThemeMetrics::PIN_TOOLBAR_PADDING))
-            .left(px(ThemeMetrics::PIN_TOOLBAR_PADDING))
-            // Keep the hover toolbar clear of the persistent close button at the top right.
-            .right(px(ThemeMetrics::PIN_TOOLBAR_CLOSE_INSET))
-            .p(px(ThemeMetrics::PIN_TOOLBAR_PADDING))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(ThemeMetrics::PIN_TOOLBAR_GAP))
-            .when(!self.feedback_visible && !self.copy_in_flight, |toolbar| {
-                toolbar
-                    .invisible()
-                    .group_hover("pinned-window", |toolbar| toolbar.visible())
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(ThemeMetrics::PIN_CONTROL_GAP))
-                    .child(
-                        div()
-                            .h(px(ThemeMetrics::PIN_CONTROL_HEIGHT))
-                            .px(px(ThemeMetrics::PIN_TOOLBAR_GAP))
-                            .flex()
-                            .items_center()
-                            .rounded_md()
-                            .bg(colors.toolbar_surface)
-                            .text_xs()
-                            .text_color(colors.muted)
-                            .child(self.status),
-                    )
-                    .child(pinned_tool_button(
-                        "pinned-lock",
-                        pinned_lock_button_label(locale, locked),
-                        if locked { "unlock" } else { "lock" },
-                        colors,
-                        locale,
-                        if locked {
-                            PinnedButtonTone::Selected
-                        } else {
-                            PinnedButtonTone::Neutral
-                        },
-                        cx.listener(|this, _, _, cx| this.toggle_lock_mode(cx)),
-                    ))
-                    .child(pinned_tool_button(
-                        "pinned-save",
-                        locale.text(UiText::PinSave),
-                        "save",
-                        colors,
-                        locale,
-                        PinnedButtonTone::Neutral,
-                        cx.listener(|this, _, _, cx| this.save_image(cx)),
-                    ))
-                    .child(pinned_tool_button(
-                        "pinned-zoom-out",
-                        "-",
-                        "zoom-out",
-                        colors,
-                        locale,
-                        PinnedButtonTone::Neutral,
-                        cx.listener(|this, _, window, cx| this.zoom(0.8, window, cx)),
-                    ))
-                    .child(pinned_tool_button(
-                        "pinned-zoom-in",
-                        "+",
-                        "zoom-in",
-                        colors,
-                        locale,
-                        PinnedButtonTone::Neutral,
-                        cx.listener(|this, _, window, cx| this.zoom(1.25, window, cx)),
-                    ))
-                    .child(pinned_tool_button(
-                        "pinned-opacity",
-                        pin_opacity_button_label(locale, self.opacity),
-                        "opacity",
-                        colors,
-                        locale,
-                        PinnedButtonTone::Neutral,
-                        cx.listener(|this, _, window, cx| this.cycle_opacity(window, cx)),
-                    ))
-                    .child(pinned_tool_button(
-                        "pinned-mouse-through",
-                        locale.text(UiText::PinMouseThrough),
-                        "mouse-through",
-                        colors,
-                        locale,
-                        if self.mouse_through {
-                            PinnedButtonTone::Selected
-                        } else {
-                            PinnedButtonTone::Neutral
-                        },
-                        cx.listener(|this, _, window, cx| this.toggle_mouse_through(window, cx)),
-                    ))
-                    .child(pinned_tool_button(
-                        "pinned-solo",
-                        locale.text(UiText::PinSolo),
-                        "solo",
-                        colors,
-                        locale,
-                        PinnedButtonTone::Neutral,
-                        cx.listener(|this, _, window, cx| {
-                            this.hide_other_pinned_images(window, cx)
-                        }),
-                    ))
-                    .child(pinned_tool_button(
-                        "pinned-show-all",
-                        locale.text(UiText::PinShowAll),
-                        "show-all",
-                        colors,
-                        locale,
-                        PinnedButtonTone::Neutral,
-                        cx.listener(|this, _, window, cx| this.show_all_pinned_images(window, cx)),
-                    ))
-                    .child(pinned_tool_button(
-                        "pinned-copy",
-                        locale.text(UiText::PinCopy),
-                        "copy",
-                        colors,
-                        locale,
-                        PinnedButtonTone::Primary,
-                        cx.listener(|this, _, _, cx| this.copy_image(cx)),
-                    )),
-            );
+        let toolbar = self.pin_toolbar(cx);
         // A Pin has no native title bar, so closing it must never depend on discovering the
         // hover-only toolbar. This compact control remains reachable whenever input is enabled.
         let close_button = div()
@@ -165,7 +38,7 @@ impl Render for PinnedImage {
                     "X",
                     "close",
                     colors,
-                    locale,
+                    self.locale,
                     PinnedButtonTone::Destructive,
                     cx.listener(|this, _, window, cx| this.close(window, cx)),
                 )
@@ -237,5 +110,150 @@ impl Render for PinnedImage {
             .child(drag_region)
             .child(toolbar)
             .child(close_button)
+    }
+}
+
+impl PinnedImage {
+    /// Builds the hover toolbar without changing its control order or focus behavior.
+    fn pin_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        workspace_surface(self.colors, true)
+            .id("pinned-toolbar")
+            .absolute()
+            .top(px(ThemeMetrics::PIN_TOOLBAR_PADDING))
+            .left(px(ThemeMetrics::PIN_TOOLBAR_PADDING))
+            // Keep the hover toolbar clear of the persistent close button at the top right.
+            .right(px(ThemeMetrics::PIN_TOOLBAR_CLOSE_INSET))
+            .p(px(ThemeMetrics::PIN_TOOLBAR_PADDING))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(ThemeMetrics::PIN_TOOLBAR_GAP))
+            .when(!self.feedback_visible && !self.copy_in_flight, |toolbar| {
+                toolbar
+                    .invisible()
+                    .group_hover("pinned-window", |toolbar| toolbar.visible())
+            })
+            .child(self.pin_toolbar_controls(cx))
+    }
+
+    /// Builds the status and geometry controls before adding the remaining actions.
+    fn pin_toolbar_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let colors = self.colors;
+        let locale = self.locale;
+        let locked = self.locked;
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(ThemeMetrics::PIN_CONTROL_GAP))
+            .child(
+                div()
+                    .h(px(ThemeMetrics::PIN_CONTROL_HEIGHT))
+                    .px(px(ThemeMetrics::PIN_TOOLBAR_GAP))
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .bg(colors.toolbar_surface)
+                    .text_xs()
+                    .text_color(colors.muted)
+                    .child(self.status),
+            )
+            .child(pinned_tool_button(
+                "pinned-lock",
+                pinned_lock_button_label(locale, locked),
+                if locked { "unlock" } else { "lock" },
+                colors,
+                locale,
+                if locked {
+                    PinnedButtonTone::Selected
+                } else {
+                    PinnedButtonTone::Neutral
+                },
+                cx.listener(|this, _, _, cx| this.toggle_lock_mode(cx)),
+            ))
+            .child(pinned_tool_button(
+                "pinned-save",
+                locale.text(UiText::PinSave),
+                "save",
+                colors,
+                locale,
+                PinnedButtonTone::Neutral,
+                cx.listener(|this, _, _, cx| this.save_image(cx)),
+            ))
+            .child(pinned_tool_button(
+                "pinned-zoom-out",
+                "-",
+                "zoom-out",
+                colors,
+                locale,
+                PinnedButtonTone::Neutral,
+                cx.listener(|this, _, window, cx| this.zoom(0.8, window, cx)),
+            ))
+            .child(pinned_tool_button(
+                "pinned-zoom-in",
+                "+",
+                "zoom-in",
+                colors,
+                locale,
+                PinnedButtonTone::Neutral,
+                cx.listener(|this, _, window, cx| this.zoom(1.25, window, cx)),
+            ))
+            .child(pinned_tool_button(
+                "pinned-opacity",
+                pin_opacity_button_label(locale, self.opacity),
+                "opacity",
+                colors,
+                locale,
+                PinnedButtonTone::Neutral,
+                cx.listener(|this, _, window, cx| this.cycle_opacity(window, cx)),
+            ));
+        self.pin_toolbar_actions(controls, cx)
+    }
+
+    /// Adds the input, visibility and copy actions to the same control container.
+    fn pin_toolbar_actions(&self, controls: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let colors = self.colors;
+        let locale = self.locale;
+        controls
+            .child(pinned_tool_button(
+                "pinned-mouse-through",
+                locale.text(UiText::PinMouseThrough),
+                "mouse-through",
+                colors,
+                locale,
+                if self.mouse_through {
+                    PinnedButtonTone::Selected
+                } else {
+                    PinnedButtonTone::Neutral
+                },
+                cx.listener(|this, _, window, cx| this.toggle_mouse_through(window, cx)),
+            ))
+            .child(pinned_tool_button(
+                "pinned-solo",
+                locale.text(UiText::PinSolo),
+                "solo",
+                colors,
+                locale,
+                PinnedButtonTone::Neutral,
+                cx.listener(|this, _, window, cx| this.hide_other_pinned_images(window, cx)),
+            ))
+            .child(pinned_tool_button(
+                "pinned-show-all",
+                locale.text(UiText::PinShowAll),
+                "show-all",
+                colors,
+                locale,
+                PinnedButtonTone::Neutral,
+                cx.listener(|this, _, window, cx| this.show_all_pinned_images(window, cx)),
+            ))
+            .child(pinned_tool_button(
+                "pinned-copy",
+                locale.text(UiText::PinCopy),
+                "copy",
+                colors,
+                locale,
+                PinnedButtonTone::Primary,
+                cx.listener(|this, _, _, cx| this.copy_image(cx)),
+            ))
     }
 }

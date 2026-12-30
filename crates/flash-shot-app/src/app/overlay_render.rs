@@ -3,6 +3,10 @@
 use super::overlay_events::{inline_action_available, preview_fit, secondary_action_available};
 use super::*;
 
+#[path = "overlay_render/desktop_actions.rs"]
+mod desktop_actions;
+use desktop_actions::desktop_action_button;
+
 impl Render for CaptureOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.topmost_requested
@@ -1590,29 +1594,13 @@ impl Render for CaptureOverlay {
                                                 });
                                             }),
                                         ))
-                                        .when(
-                                            secondary_navigation.visible_actions.contains(&SecondaryAction::ScrollShot),
-                                            |actions| {
-                                                actions.child(secondary_action_button(
-                                                    SecondaryAction::ScrollShot.id(),
-                                                    secondary_navigation
-                                                        .for_action(SecondaryAction::ScrollShot),
-                                                    locale.text(UiText::OverlayScrollShot),
-                                                    SecondaryAction::ScrollShot.width(),
-                                                    workspace_colors,
-                                                    false,
-                                                    Some(secondary_action_tooltip(locale, "scroll")),
-                                                    cx.listener(|this, _, _, cx| {
-                                                        let app = this.app.clone();
-                                                        cx.defer(move |cx| {
-                                                            app.update(cx, |app, cx| {
-                                                                app.start_manual_scroll(cx)
-                                                            })
-                                                        });
-                                                    }),
-                                                ))
-                                            },
-                                        )
+                                        .children(desktop_action_button(
+                                            SecondaryAction::ScrollShot,
+                                            &secondary_navigation,
+                                            locale,
+                                            workspace_colors,
+                                            cx,
+                                        ))
                                         .child(secondary_action_button(
                                             SecondaryAction::Qr.id(),
                                             secondary_navigation.for_action(SecondaryAction::Qr),
@@ -1683,52 +1671,20 @@ impl Render for CaptureOverlay {
                                                 });
                                             }),
                                         ))
-                                        .when(
-                                            secondary_navigation.visible_actions.contains(&SecondaryAction::RecordArea),
-                                            |actions| {
-                                                actions.child(secondary_action_button(
-                                                    SecondaryAction::RecordArea.id(),
-                                                    secondary_navigation
-                                                        .for_action(SecondaryAction::RecordArea),
-                                                    locale.text(UiText::OverlayRecordArea),
-                                                    SecondaryAction::RecordArea.width(),
-                                                    workspace_colors,
-                                                    false,
-                                                    Some(secondary_action_tooltip(locale, "record-area")),
-                                                    cx.listener(|this, _, _, cx| {
-                                                        let app = this.app.clone();
-                                                        cx.defer(move |cx| {
-                                                            app.update(cx, |app, cx| {
-                                                                app.start_region_recording(cx)
-                                                            })
-                                                        });
-                                                    }),
-                                                ))
-                                            },
-                                        )
-                                        .when(
-                                            secondary_navigation.visible_actions.contains(&SecondaryAction::RecordWindow),
-                                            |actions| {
-                                                actions.child(secondary_action_button(
-                                                    SecondaryAction::RecordWindow.id(),
-                                                    secondary_navigation
-                                                        .for_action(SecondaryAction::RecordWindow),
-                                                    locale.text(UiText::OverlayRecordWindow),
-                                                    SecondaryAction::RecordWindow.width(),
-                                                    workspace_colors,
-                                                    false,
-                                                    Some(secondary_action_tooltip(locale, "record-window")),
-                                                    cx.listener(|this, _, _, cx| {
-                                                        let app = this.app.clone();
-                                                        cx.defer(move |cx| {
-                                                            app.update(cx, |app, cx| {
-                                                                app.start_selected_window_recording(cx)
-                                                            })
-                                                        });
-                                                    }),
-                                                ))
-                                            },
-                                        )
+                                        .children(desktop_action_button(
+                                            SecondaryAction::RecordArea,
+                                            &secondary_navigation,
+                                            locale,
+                                            workspace_colors,
+                                            cx,
+                                        ))
+                                        .children(desktop_action_button(
+                                            SecondaryAction::RecordWindow,
+                                            &secondary_navigation,
+                                            locale,
+                                            workspace_colors,
+                                            cx,
+                                        ))
                                         .when(recognition_in_flight, |actions| {
                                             actions.child(
                                                 div()
