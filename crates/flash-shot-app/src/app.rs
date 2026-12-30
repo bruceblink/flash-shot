@@ -7,6 +7,7 @@ pub(crate) mod overlay_toolbar;
 pub(crate) use overlay_toolbar::AnnotationToolGroup;
 mod pin_acceptance;
 mod pinned;
+mod platform_services;
 mod render_image;
 mod scroll_control;
 mod view;
@@ -58,7 +59,7 @@ use crate::{
     i18n::{Locale, UiText},
     performance::PerformanceRecorder,
     platform::{
-        autostart::{AutoStartService, AutoStartState, SystemAutoStart},
+        autostart::AutoStartState,
         capture::CaptureFrame,
         clipboard::{ClipboardService, SystemClipboard},
         shortcut::{
@@ -851,58 +852,8 @@ impl FlashShotApp {
         } else {
             locale.text(UiText::ReadyGlobalShortcutDisabled).to_owned()
         };
-        let tray = if production_services {
-            match TrayService::start() {
-                Ok((service, events)) => {
-                    Self::listen_for_tray(events, cx);
-                    Some(service)
-                }
-                Err(error) => {
-                    log::warn!(target: "flash_shot::tray", "tray_unavailable error={error}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let auto_start_enabled = if production_services {
-            match std::env::current_exe()
-                .ok()
-                .map(|executable| SystemAutoStart.state(&executable))
-            {
-                Some(Ok(AutoStartState::Enabled)) => true,
-                Some(Ok(AutoStartState::Disabled | AutoStartState::ManagedByAnotherExecutable)) => {
-                    false
-                }
-                Some(Err(error)) => {
-                    log::warn!(target: "flash_shot::autostart", "auto_start_state_read_failed error={error}");
-                    false
-                }
-                None => false,
-            }
-        } else {
-            false
-        };
-        if let (Some(tray), Ok(executable)) = (tray.as_ref(), std::env::current_exe())
-            && let Ok(state) = SystemAutoStart.state(&executable)
-        {
-            let state = match state {
-                AutoStartState::Enabled => TrayAutoStartState::Enabled,
-                AutoStartState::Disabled => TrayAutoStartState::Disabled,
-                AutoStartState::ManagedByAnotherExecutable => {
-                    TrayAutoStartState::ManagedByAnotherExecutable
-                }
-            };
-            tray.set_auto_start_state(state);
-        }
-        if let Some(tray) = tray.as_ref() {
-            tray.set_locale(match settings.locale {
-                crate::i18n::Locale::English => TrayLocale::English,
-                crate::i18n::Locale::SimplifiedChinese => TrayLocale::SimplifiedChinese,
-            });
-            tray.set_capture_cursor_enabled(settings.include_cursor);
-            tray.set_capture_shortcut_enabled(capture_shortcut_enabled);
-        }
+        let (tray, auto_start_enabled) =
+            platform_services::start(production_services, &settings, capture_shortcut_enabled, cx);
 
         Self {
             colors: ThemeColors::for_mode(settings.theme_mode),

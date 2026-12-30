@@ -73,7 +73,7 @@ impl Default for UserSettings {
             recording_system_audio_gain_db: 0,
             ocr_language: None,
             theme_mode: ThemeMode::Dark,
-            // Only a new or legacy configuration without a saved locale follows Windows. Once
+            // Only a new or legacy configuration without a saved locale follows the system. Once
             // the user selects a language, serde restores that explicit value unchanged.
             locale: Locale::system_default(),
         }

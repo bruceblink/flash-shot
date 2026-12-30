@@ -4,6 +4,9 @@ use super::super::{HistoryClearScope, history_entry_matches, selected_history_pa
 use super::*;
 use crate::i18n::{Locale, UiText};
 
+#[path = "settings/recording_status.rs"]
+mod recording_status;
+
 /// 在恢复旧快捷键前释放新注册的快捷键服务。
 fn release_shortcut(_service: crate::platform::shortcut::GlobalShortcutService) {}
 
@@ -28,7 +31,6 @@ impl FlashShotApp {
         &mut self,
         state: crate::RecordingUiAcceptanceState,
     ) {
-        let idle = state == crate::RecordingUiAcceptanceState::Idle;
         let (active, starting, stopping, paused, progress, status) =
             acceptance_recording_state(self.settings.locale, state);
         self.recording_acceptance_active = active;
@@ -36,13 +38,7 @@ impl FlashShotApp {
         self.recording_stopping = stopping;
         self.recording_paused = paused;
         self.recording_progress = progress;
-        self.status = if idle {
-            self.settings
-                .locale
-                .ready_with_shortcut(&self.capture_shortcut)
-        } else {
-            status.to_owned()
-        };
+        recording_status::apply_recording_status(&mut self.status, state, status);
     }
 
     /// Seeds the FFmpeg support-check button for screenshots without launching local probes.

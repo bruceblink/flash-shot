@@ -1633,20 +1633,22 @@ fn system_settings(
                     },
                 )),
         )
-        .child(
-            settings_row(locale.text(UiText::StartWithWindows), colors, false).child(
-                settings_toggle(
-                    "settings-auto-start",
-                    app_state.auto_start_enabled,
-                    colors,
-                    true,
-                    {
-                        let app = app.clone();
-                        move |_, _, cx| app.update(cx, |this, cx| this.toggle_auto_start(cx))
-                    },
+        .when(cfg!(windows), |section| {
+            section.child(
+                settings_row(locale.text(UiText::StartWithWindows), colors, false).child(
+                    settings_toggle(
+                        "settings-auto-start",
+                        app_state.auto_start_enabled,
+                        colors,
+                        true,
+                        {
+                            let app = app.clone();
+                            move |_, _, cx| app.update(cx, |this, cx| this.toggle_auto_start(cx))
+                        },
+                    ),
                 ),
-            ),
-        )
+            )
+        })
         .child(
             // Update checking is the App page's only workflow action; the other rows edit preferences.
             layout.row(locale.text(UiText::Updates), colors).child(

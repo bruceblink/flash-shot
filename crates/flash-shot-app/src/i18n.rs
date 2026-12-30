@@ -5,6 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "macos")]
+#[path = "i18n/macos.rs"]
+mod macos;
+
 /// Languages currently supported by the application chrome and settings surface.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -16,7 +20,7 @@ pub enum Locale {
 
 impl Locale {
     /// Chooses a supported first-run language from the operating system without changing saved UI
-    /// preferences. English remains the safe fallback when Windows does not expose a supported tag.
+    /// preferences. English is the fallback when the system does not expose a supported tag.
     pub fn system_default() -> Self {
         #[cfg(windows)]
         {
@@ -25,13 +29,20 @@ impl Locale {
                 .map(Self::from_system_language_tag)
                 .unwrap_or(Self::English)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            macos::preferred_language()
+                .as_deref()
+                .map(Self::from_system_language_tag)
+                .unwrap_or(Self::English)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Self::English
         }
     }
 
-    /// Maps a Windows language tag to one of the application's current UI catalogs.
+    /// Maps a system language tag to one of the application's current UI catalogs.
     pub fn from_system_language_tag(language_tag: &str) -> Self {
         let normalized = language_tag.trim().replace('_', "-").to_ascii_lowercase();
         let mut components = normalized.split('-');
