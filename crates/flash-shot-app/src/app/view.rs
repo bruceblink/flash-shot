@@ -1,10 +1,13 @@
 //! The small, on-demand settings window for the background capture service.
 
+mod capture_actions;
+
 use std::{collections::HashSet, path::PathBuf};
 
+use gpui::base::A11yDisabledExt as _;
 use gpui::{
-    CursorStyle, ElementInputHandler, FocusHandle, FontWeight, KeyDownEvent, ObjectFit, Window,
-    canvas, div, img, prelude::*, px,
+    CursorStyle, ElementInputHandler, FocusHandle, FontWeight, KeyDownEvent, ObjectFit, Role,
+    Window, canvas, div, img, prelude::*, px,
 };
 
 use super::overlay_toolbar::{SettingsIcon, settings_icon_element};
@@ -173,6 +176,10 @@ impl gpui::Render for FlashShotApp {
             self.session.state() == CaptureSessionState::Idle,
             recording_state,
         );
+        let capture_actions_enabled = capture_actions::capture_actions_available(
+            self.session.state(),
+            self.capture_preflight_ready(),
+        );
         let recording_audio =
             super::workflow::recording_audio_selection_label(locale, &self.recording_audio);
         let recording_audio_gain = super::workflow::recording_audio_gain_view(
@@ -258,7 +265,10 @@ impl gpui::Render for FlashShotApp {
             .text_color(colors.text)
             .child(settings_header(
                 colors,
-                is_idle,
+                capture_actions::capture_header_available(
+                    capture_actions_enabled,
+                    self.delayed_capture_remaining_seconds.is_some(),
+                ),
                 self.delayed_capture_remaining_seconds,
                 locale,
                 cx,
@@ -309,6 +319,7 @@ impl gpui::Render for FlashShotApp {
                                                 self,
                                                 colors,
                                                 is_idle,
+                                                capture_actions_enabled,
                                                 app.clone(),
                                                 locale,
                                                 layout,
@@ -540,7 +551,7 @@ fn update_check_label_for_locale(locale: Locale, in_flight: bool) -> &'static st
 
 fn settings_header(
     colors: crate::theme::ThemeColors,
-    is_idle: bool,
+    capture_command_enabled: bool,
     delayed_capture_remaining_seconds: Option<u8>,
     locale: Locale,
     cx: &mut gpui::Context<FlashShotApp>,
@@ -596,30 +607,35 @@ fn settings_header(
             div().flex().items_center().gap_2().child(
                 div()
                     .id("settings-capture")
+                    .role(Role::Button)
+                    .aria_label(capture_command_label(
+                        locale,
+                        delayed_capture_remaining_seconds,
+                    ))
                     .h(px(metrics.control_height))
                     .px_4()
                     .flex()
                     .items_center()
                     .rounded_md()
                     .border_1()
-                    .border_color(if is_idle {
+                    .border_color(if capture_command_enabled {
                         colors.accent
                     } else {
                         colors.border
                     })
-                    .bg(if is_idle {
+                    .bg(if capture_command_enabled {
                         colors.accent
                     } else {
                         colors.surface_elevated
                     })
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if is_idle {
+                    .text_color(if capture_command_enabled {
                         colors.canvas
                     } else {
                         colors.text_disabled
                     })
-                    .when(is_idle, |button| {
+                    .when(capture_command_enabled, |button| {
                         button
                             .focusable()
                             .focus_visible(|style| style.border_color(colors.focus))
@@ -630,12 +646,19 @@ fn settings_header(
                                     .border_color(colors.accent_hover)
                                     .text_color(colors.canvas)
                             })
-                            .on_click(cx.listener(|this, _, _, cx| this.start_capture(cx)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.delayed_capture_generation.is_some() {
+                                    this.cancel_delayed_capture(cx);
+                                } else {
+                                    this.start_capture(cx);
+                                }
+                            }))
                     })
                     .child(capture_command_label(
                         locale,
                         delayed_capture_remaining_seconds,
-                    )),
+                    ))
+                    .a11y_disabled(!capture_command_enabled),
             ),
         )
 }
@@ -673,16 +696,11 @@ fn capture_settings(
     app_state: &FlashShotApp,
     colors: crate::theme::ThemeColors,
     is_idle: bool,
+    capture_actions_enabled: bool,
     app: gpui::Entity<FlashShotApp>,
     locale: Locale,
     layout: SettingsLayout,
 ) -> gpui::Div {
-    // History readers and managed saves own files that capture actions may otherwise replace.
-    // Clipboard encoding owns only a frozen image snapshot, so it must not block a new capture.
-    let capture_actions_enabled = is_idle
-        && app_state.history_reader.is_none()
-        && app_state.history_write_generation.is_none()
-        && !app_state.history_root_change_in_flight;
     let quick_actions = settings_section(locale.text(UiText::Screenshot), colors).child(
         div()
             .w_full()
@@ -3066,10 +3084,12 @@ fn quick_action_button(
     primary: bool,
     compact: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
+) -> impl IntoElement {
     let metrics = ThemeMetrics::default();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.to_owned())
         .h(px(metrics.toolbar_height))
         .when(primary && compact, |button| button.w_full())
         .when(!primary || !compact, |button| {
@@ -3128,6 +3148,7 @@ fn quick_action_button(
                 .on_click(on_click)
         })
         .child(label.to_owned())
+        .a11y_disabled(!enabled)
 }
 
 fn settings_toggle(
