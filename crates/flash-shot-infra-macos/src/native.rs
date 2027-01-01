@@ -32,6 +32,8 @@ unsafe extern "C" {
         pixels: *mut u8,
     ) -> i32;
     #[cfg(test)]
+    fn fs_macos_test_display_list(present: bool, allowed: bool) -> i32;
+    #[cfg(test)]
     fn fs_macos_test_display_error(code: i32, stream: bool, allowed: bool) -> i32;
     #[cfg(test)]
     fn fs_macos_test_delivery(allowed: bool, pixels: *mut u8) -> i32;
@@ -405,6 +407,25 @@ mod tests {
         // SAFETY: 使用同一缓冲区验证允许交付的对照路径。
         status(unsafe { super::fs_macos_test_delivery(true, pixel.as_mut_ptr()) }).unwrap();
         assert_eq!(pixel, [3, 2, 1, 255]);
+    }
+
+    #[test]
+    fn revoked_access_stops_capture_even_with_a_valid_display_list() {
+        // SAFETY: 合成入口仅处理两个布尔值，不请求权限或启动截图。
+        let check = |present, allowed| {
+            status(unsafe { super::fs_macos_test_display_list(present, allowed) })
+        };
+        check(true, true).unwrap();
+        assert_eq!(
+            check(false, true).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        for present in [true, false] {
+            assert_eq!(
+                check(present, false).unwrap_err().kind(),
+                ErrorKind::PermissionDenied
+            );
+        }
     }
 
     #[test]

@@ -135,6 +135,16 @@ static API_AVAILABLE(macos(14.0)) int display_error(NSError *error, bool allowed
     }
 }
 
+static API_AVAILABLE(macos(14.0)) int display_list_status(NSError *error, bool present, bool allowed) {
+    return (!allowed || error || !present) ? display_error(error, allowed) : FS_OK;
+}
+
+// 仅模拟显示列表返回时的状态，不枚举真实显示设备。
+int fs_macos_test_display_list(bool present, bool allowed) {
+    if (@available(macOS 14.0, *)) return display_list_status(nil, present, allowed);
+    return FS_UNSUPPORTED;
+}
+
 // 只创建合成错误，不访问桌面，也不查询系统授权。
 int fs_macos_test_display_error(int code, bool stream, bool allowed) {
     if (@available(macOS 14.0, *)) {
@@ -160,8 +170,9 @@ int fs_macos_capture(uint32_t display_id, uint32_t width, uint32_t height,
             dispatch_semaphore_t done = dispatch_semaphore_create(0);
             [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
                 completionHandler:^(SCShareableContent *content, NSError *error) {
-                if (error || !content) {
-                    result.status = display_error(error, CGPreflightScreenCaptureAccess());
+                int list_status = display_list_status(error, content != nil, CGPreflightScreenCaptureAccess());
+                if (list_status != FS_OK) {
+                    result.status = list_status;
                     dispatch_semaphore_signal(done); return;
                 }
                 SCDisplay *selected = nil;
