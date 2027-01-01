@@ -255,8 +255,9 @@ pub(super) fn move_cursor(point: PhysicalPoint) -> io::Result<()> {
 }
 
 fn map_point(x: f64, y: f64, scale: f64) -> io::Result<PhysicalPoint> {
-    let x = (x * scale).round();
-    let y = (y * scale).round();
+    // 光标属于左闭右开的像素格。四舍五入会把紧邻屏幕接缝的点移到另一侧。
+    let x = (x * scale).floor();
+    let y = (y * scale).floor();
     if !scale.is_finite()
         || scale <= 0.0
         || !x.is_finite()
@@ -469,6 +470,21 @@ mod tests {
         );
         assert!(map_point(f64::NAN, 0.0, 2.0).is_err());
         assert!(map_point(0.0, 0.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn cursor_stays_in_its_pixel_cell_near_display_edges() {
+        let left = map_points(-100.0, 0.0, 100.0, 50.0, 2.0).unwrap();
+        let right = map_points(0.0, 0.0, 100.0, 50.0, 2.0).unwrap();
+        let before_seam = map_point(-0.125, 10.0, 2.0).unwrap();
+        assert!(left.contains(before_seam));
+        assert!(!right.contains(before_seam));
+        assert!(right.contains(map_point(0.0, 10.0, 2.0).unwrap()));
+        let last = map_point(99.875, 49.875, 2.0).unwrap();
+        assert_eq!(last, PhysicalPoint { x: 199, y: 99 });
+        assert!(right.contains(last));
+        assert!(!right.contains(map_point(100.0, 50.0, 2.0).unwrap()));
+        assert!(!left.contains(map_point(-100.125, 10.0, 2.0).unwrap()));
     }
 
     #[test]
