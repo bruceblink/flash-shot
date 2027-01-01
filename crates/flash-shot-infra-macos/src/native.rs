@@ -316,16 +316,7 @@ pub(super) fn capture(bounds: PhysicalRect, options: CaptureOptions) -> io::Resu
         )
     })?;
     // 截图期间布局变化时丢弃旧帧，调用方可重新获取显示器信息后重试。
-    let current = layout().map_err(|error| {
-        if error.kind() == io::ErrorKind::Unsupported {
-            display_changed()
-        } else {
-            error
-        }
-    })?;
-    if initial_layout != current {
-        return Err(display_changed());
-    }
+    verify_frame_layout(&initial_layout, layout())?;
     let frame = CaptureFrame {
         bounds,
         width: initial.width,
@@ -338,6 +329,23 @@ pub(super) fn capture(bounds: PhysicalRect, options: CaptureOptions) -> io::Resu
     };
     frame.validate()?;
     Ok(frame)
+}
+
+fn verify_frame_layout(
+    initial_layout: &[NativeDisplay],
+    observed: io::Result<Vec<NativeDisplay>>,
+) -> io::Result<()> {
+    let current = observed.map_err(|error| {
+        if error.kind() == io::ErrorKind::Unsupported {
+            display_changed()
+        } else {
+            error
+        }
+    })?;
+    if initial_layout != current {
+        return Err(display_changed());
+    }
+    Ok(())
 }
 
 fn display_changed() -> io::Error {
@@ -382,6 +390,57 @@ mod tests {
         assert_eq!(status(2).unwrap_err().kind(), ErrorKind::Unsupported);
         assert_eq!(status(3).unwrap_err().kind(), ErrorKind::WouldBlock);
         assert!(status(0).is_ok());
+    }
+
+    #[test]
+    fn post_capture_check_rejects_changed_displays_but_not_enumeration_order() {
+        let primary = NativeDisplay {
+            display_id: 7,
+            width: 2000,
+            height: 1200,
+            primary: 1,
+            points_width: 1000.0,
+            points_height: 600.0,
+            ..Default::default()
+        };
+        let left = NativeDisplay {
+            display_id: 8,
+            primary: 0,
+            points_x: -1000.0,
+            ..primary
+        };
+        let before = validate_layout(&[primary, left]).unwrap();
+        let check =
+            |after: &[NativeDisplay]| super::verify_frame_layout(&before, validate_layout(after));
+        check(&[left, primary]).unwrap();
+        // Even if the target screen is unchanged, the desktop frame is stale.
+        for other in [
+            NativeDisplay {
+                display_id: 9,
+                ..left
+            },
+            NativeDisplay {
+                points_y: 0.5,
+                ..left
+            },
+            NativeDisplay {
+                points_x: -999.5,
+                ..left
+            },
+        ] {
+            assert_eq!(
+                check(&[primary, other]).unwrap_err().kind(),
+                ErrorKind::WouldBlock
+            );
+        }
+        assert_eq!(check(&[primary]).unwrap_err().kind(), ErrorKind::WouldBlock);
+        let denied = Err(ErrorKind::PermissionDenied.into());
+        assert_eq!(
+            super::verify_frame_layout(&before, denied)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::PermissionDenied
+        );
     }
 
     #[test]
