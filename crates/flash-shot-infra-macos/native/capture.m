@@ -105,6 +105,26 @@ int fs_macos_test_raster(void *pixels) {
     return result;
 }
 
+static int deliver_frame(FSCaptureResult *result, size_t length, void *pixels, bool allowed) {
+    if (result.status != FS_OK) return result.status;
+    // 异步等待期间授权可能撤销。复制前只检查，不再次请求权限。
+    if (!allowed) return FS_PERMISSION;
+    if (result.pixels.length != length) return FS_INVALID;
+    memcpy(pixels, result.pixels.bytes, length);
+    return FS_OK;
+}
+
+// 仅使用一个固定的合成像素，不查询权限、不访问屏幕。
+int fs_macos_test_delivery(bool allowed, void *pixels) {
+    @autoreleasepool {
+        const uint8_t sample[] = {3, 2, 1, 255};
+        FSCaptureResult *result = [FSCaptureResult new];
+        result.status = FS_OK;
+        result.pixels = [NSData dataWithBytes:sample length:sizeof(sample)];
+        return deliver_frame(result, sizeof(sample), pixels, allowed);
+    }
+}
+
 // 仅在用户发起截图时请求系统权限。授权后仍可能需要重新启动应用。
 int fs_macos_capture(uint32_t display_id, uint32_t width, uint32_t height,
                      bool cursor, void *pixels) {
@@ -151,10 +171,8 @@ int fs_macos_capture(uint32_t display_id, uint32_t width, uint32_t height,
             }];
             if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0)
                 return FS_RETRY;
-            if (result.status == FS_OK && result.pixels.length == (size_t)width * height * 4)
-                memcpy(pixels, result.pixels.bytes, result.pixels.length);
-            else if (result.status == FS_OK) return FS_INVALID;
-            return result.status;
+            return deliver_frame(result, (size_t)width * height * 4, pixels,
+                                 CGPreflightScreenCaptureAccess());
         }
     }
     return FS_UNSUPPORTED;
