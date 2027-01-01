@@ -17,7 +17,7 @@ typedef struct {
     double points_height;
 } FSDisplay;
 
-enum { FS_OK = 0, FS_PERMISSION = 1, FS_UNSUPPORTED = 2, FS_RETRY = 3, FS_INVALID = 4 };
+enum { FS_OK = 0, FS_PERMISSION = 1, FS_UNSUPPORTED = 2, FS_RETRY = 3, FS_INVALID = 4, FS_ENTITLEMENT = 5 };
 
 // 超时后回调仍可能到达。结果由 Objective-C 对象持有，不引用调用方的缓冲区。
 @interface FSCaptureResult : NSObject
@@ -125,6 +125,28 @@ int fs_macos_test_delivery(bool allowed, void *pixels) {
     }
 }
 
+static API_AVAILABLE(macos(14.0)) int display_error(NSError *error, bool allowed) {
+    if (!allowed) return FS_PERMISSION;
+    if (![error.domain isEqualToString:SCStreamErrorDomain]) return FS_RETRY;
+    switch (error.code) {
+        case SCStreamErrorUserDeclined: return FS_PERMISSION;
+        case SCStreamErrorMissingEntitlements: return FS_ENTITLEMENT;
+        default: return FS_RETRY;
+    }
+}
+
+// 只创建合成错误，不访问桌面，也不查询系统授权。
+int fs_macos_test_display_error(int code, bool stream, bool allowed) {
+    if (@available(macOS 14.0, *)) {
+        @autoreleasepool {
+            NSError *error = [NSError errorWithDomain:(stream ? SCStreamErrorDomain : NSCocoaErrorDomain)
+                                                  code:code userInfo:nil];
+            return display_error(error, allowed);
+        }
+    }
+    return FS_UNSUPPORTED;
+}
+
 // 仅在用户发起截图时请求系统权限。授权后仍可能需要重新启动应用。
 int fs_macos_capture(uint32_t display_id, uint32_t width, uint32_t height,
                      bool cursor, void *pixels) {
@@ -139,7 +161,7 @@ int fs_macos_capture(uint32_t display_id, uint32_t width, uint32_t height,
             [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
                 completionHandler:^(SCShareableContent *content, NSError *error) {
                 if (error || !content) {
-                    if (!CGPreflightScreenCaptureAccess()) result.status = FS_PERMISSION;
+                    result.status = display_error(error, CGPreflightScreenCaptureAccess());
                     dispatch_semaphore_signal(done); return;
                 }
                 SCDisplay *selected = nil;
@@ -160,8 +182,9 @@ int fs_macos_capture(uint32_t display_id, uint32_t width, uint32_t height,
                 config.showsCursor = cursor;
                 [SCScreenshotManager captureImageWithFilter:filter configuration:config
                     completionHandler:^(CGImageRef image, NSError *capture_error) {
-                    if (capture_error && !CGPreflightScreenCaptureAccess()) result.status = FS_PERMISSION;
-                    if (!capture_error && image) {
+                    if (capture_error || !image) {
+                        result.status = display_error(capture_error, CGPreflightScreenCaptureAccess());
+                    } else {
                         NSMutableData *data = [NSMutableData dataWithLength:(size_t)width * height * 4];
                         result.status = fs_macos_rasterize(image, width, height, data.mutableBytes);
                         if (result.status == FS_OK) result.pixels = data;
