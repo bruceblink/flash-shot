@@ -442,6 +442,42 @@ mod tests {
     }
 
     #[test]
+    fn retina_desktop_budget_includes_gaps_at_the_exact_pixel_boundary() {
+        let primary = NativeDisplay {
+            display_id: 1,
+            width: 2048,
+            height: 4096,
+            points_width: 1024.0,
+            points_height: 2048.0,
+            primary: 1,
+            ..Default::default()
+        };
+        // 两块屏幕的尺寸不变，只把左屏再向左移动一个物理像素。
+        // 拼接宽度从 16384 变为 16385，高度始终为 4096。
+        let left = NativeDisplay {
+            display_id: 2,
+            primary: 0,
+            points_x: -7168.0,
+            ..primary
+        };
+        let beyond = NativeDisplay {
+            points_x: left.points_x - 0.5,
+            ..left
+        };
+        for layout in [[primary, beyond], [beyond, primary]] {
+            assert_eq!(
+                validate_layout(&layout).unwrap_err().kind(),
+                ErrorKind::Unsupported
+            );
+        }
+        for layout in [[primary, left], [left, primary]] {
+            let accepted = validate_layout(&layout).unwrap();
+            assert_eq!(accepted.len(), 2);
+            assert_eq!(accepted[0].display_id, primary.display_id);
+        }
+    }
+
+    #[test]
     fn global_points_map_edges_and_reject_invalid_coordinates() {
         assert_eq!(
             map_points(-50.0, -30.0, 100.0, 80.0, 2.0).unwrap(),
