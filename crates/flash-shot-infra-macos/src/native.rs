@@ -583,6 +583,43 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_retina_raster_exports_only_visible_rgba_pixels() {
+        use super::{CaptureFrame, PixelFormat};
+        let mut pixels = [0_u8; 16];
+        // SAFETY: 固定的 2×2 合成源每行含 4 个额外字节，桥接输出为紧密 BGRA。
+        status(unsafe { fs_macos_test_raster(pixels.as_mut_ptr()) }).unwrap();
+        let mut frame = CaptureFrame {
+            bounds: map_points(-1.0, -1.0, 1.0, 1.0, 2.0).unwrap(),
+            width: 2,
+            height: 2,
+            stride: 12,
+            format: PixelFormat::Bgra8,
+            pixels: pixels.into(),
+            capture_duration: Default::default(),
+            cpu_copy_count: 1,
+        };
+        // 源图的行跨度不能沿用到紧密排列的输出缓冲区。
+        assert_eq!(
+            frame.encode_png().unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        frame.stride = 8;
+        let png = frame.encode_png().unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut rgba = [0_u8; 16];
+        let info = reader.next_frame(&mut rgba).unwrap();
+        assert_eq!((info.width, info.height), (2, 2));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(info.bit_depth, png::BitDepth::Eight);
+        assert_eq!(
+            rgba,
+            [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]
+        );
+    }
+
+    #[test]
     fn raster_preserves_top_to_bottom_bgra_rows() {
         let mut pixels = [0_u8; 16];
         // SAFETY: 桥接测试写入固定的 2×2 BGRA 图像。
