@@ -32,6 +32,8 @@ unsafe extern "C" {
         pixels: *mut u8,
     ) -> i32;
     #[cfg(test)]
+    fn fs_macos_test_delivery(allowed: bool, pixels: *mut u8) -> i32;
+    #[cfg(test)]
     fn fs_macos_test_raster(pixels: *mut u8) -> i32;
 }
 
@@ -382,6 +384,21 @@ mod tests {
             ..display
         };
         assert_eq!(invalid.scale().unwrap_err().kind(), ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn revoked_permission_prevents_delivery_of_completed_frame() {
+        let mut pixel = [42_u8; 4];
+        // SAFETY: 合成桥接只在调用期间写入一个四字节像素。
+        let denied = unsafe { super::fs_macos_test_delivery(false, pixel.as_mut_ptr()) };
+        assert_eq!(pixel, [42; 4]);
+        assert_eq!(
+            status(denied).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        // SAFETY: 使用同一缓冲区验证允许交付的对照路径。
+        status(unsafe { super::fs_macos_test_delivery(true, pixel.as_mut_ptr()) }).unwrap();
+        assert_eq!(pixel, [3, 2, 1, 255]);
     }
 
     #[test]
