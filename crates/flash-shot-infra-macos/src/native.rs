@@ -32,6 +32,8 @@ unsafe extern "C" {
         pixels: *mut u8,
     ) -> i32;
     #[cfg(test)]
+    fn fs_macos_test_display_error(code: i32, stream: bool, allowed: bool) -> i32;
+    #[cfg(test)]
     fn fs_macos_test_delivery(allowed: bool, pixels: *mut u8) -> i32;
     #[cfg(test)]
     fn fs_macos_test_raster(pixels: *mut u8) -> i32;
@@ -48,6 +50,10 @@ fn status(code: i32) -> io::Result<()> {
         2 => (
             io::ErrorKind::Unsupported,
             "unrotated, non-mirrored displays with matching pixel scale required",
+        ),
+        5 => (
+            io::ErrorKind::Unsupported,
+            "screen capture entitlement is missing",
         ),
         4 => (
             io::ErrorKind::InvalidData,
@@ -399,6 +405,19 @@ mod tests {
         // SAFETY: 使用同一缓冲区验证允许交付的对照路径。
         status(unsafe { super::fs_macos_test_delivery(true, pixel.as_mut_ptr()) }).unwrap();
         assert_eq!(pixel, [3, 2, 1, 255]);
+    }
+
+    #[test]
+    fn display_callback_distinguishes_entitlements_and_user_denial() {
+        // SAFETY: 只传递整数与布尔值，桥接函数只构造合成 NSError。
+        let kind = |code, stream, allowed| {
+            let result = unsafe { super::fs_macos_test_display_error(code, stream, allowed) };
+            status(result).unwrap_err().kind()
+        };
+        assert_eq!(kind(-3801, true, true), ErrorKind::PermissionDenied);
+        assert_eq!(kind(-3803, true, true), ErrorKind::Unsupported);
+        assert_eq!(kind(-3801, false, true), ErrorKind::WouldBlock);
+        assert_eq!(kind(-3803, true, false), ErrorKind::PermissionDenied);
     }
 
     #[test]
