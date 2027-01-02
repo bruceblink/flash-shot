@@ -467,6 +467,28 @@ mod tests {
     }
 
     #[test]
+    fn only_authorized_stream_stop_carries_the_user_stop_marker() {
+        // 应用按具体错误类型识别取消，不能只验证 Interrupted。
+        for (code, stream, allowed, stopped) in [
+            (-3817, true, false, false),
+            (-3817, false, true, false),
+            (-3801, true, true, false),
+            (-3817, true, true, true),
+        ] {
+            // SAFETY: 桥接只使用合成错误和显式权限值，不查询桌面。
+            let raw = unsafe { super::fs_macos_test_display_error(code, stream, allowed) };
+            let error = status(raw).unwrap_err();
+            assert_eq!(
+                error
+                    .get_ref()
+                    .is_some_and(|cause| cause.is::<crate::CaptureStoppedByUser>()),
+                stopped,
+                "code={code}, stream={stream}, allowed={allowed}"
+            );
+        }
+    }
+
+    #[test]
     fn reports_permission_and_transient_failures_separately() {
         assert_eq!(status(1).unwrap_err().kind(), ErrorKind::PermissionDenied);
         assert_eq!(status(2).unwrap_err().kind(), ErrorKind::Unsupported);
