@@ -32,6 +32,8 @@ unsafe extern "C" {
         pixels: *mut u8,
     ) -> i32;
     #[cfg(test)]
+    fn fs_macos_test_late_callback(expired: bool) -> i32;
+    #[cfg(test)]
     fn fs_macos_test_display_list(present: bool, allowed: bool) -> i32;
     #[cfg(test)]
     fn fs_macos_test_display_error(code: i32, stream: bool, allowed: bool) -> i32;
@@ -407,6 +409,14 @@ mod tests {
         // SAFETY: 使用同一缓冲区验证允许交付的对照路径。
         status(unsafe { super::fs_macos_test_delivery(true, pixel.as_mut_ptr()) }).unwrap();
         assert_eq!(pixel, [3, 2, 1, 255]);
+    }
+
+    #[test]
+    fn late_callback_cannot_start_capture_after_wait_timeout() {
+        // SAFETY: 合成回调只创建本地结果对象，不调用系统截图或权限接口。
+        let check = |expired| status(unsafe { super::fs_macos_test_late_callback(expired) });
+        check(false).unwrap();
+        assert_eq!(check(true).unwrap_err().kind(), ErrorKind::WouldBlock);
     }
 
     #[test]
