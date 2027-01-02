@@ -16,6 +16,19 @@ use flash_shot_platform::{
 };
 use std::io;
 
+/// Explicit ScreenCaptureKit user stop, distinct from an interrupted system call.
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+pub struct CaptureStoppedByUser;
+#[cfg(target_os = "macos")]
+impl std::fmt::Display for CaptureStoppedByUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("capture stopped by user")
+    }
+}
+#[cfg(target_os = "macos")]
+impl std::error::Error for CaptureStoppedByUser {}
+
 #[cfg(test)]
 #[path = "window_tests.rs"]
 mod window_tests;

@@ -458,6 +458,7 @@ pub enum UiText {
     CaptureFocusedWindow,
     CaptureFocusedWindowUnavailable,
     CaptureFailed,
+    CaptureStopped,
     CaptureRetry,
     CaptureUnsupported,
     CaptureScreenPermissionRequired,
@@ -1257,6 +1258,7 @@ impl UiText {
                 "Could not find a focused window outside Flash Shot"
             }
             Self::CaptureFailed => "Capture failed: {error}",
+            Self::CaptureStopped => "Capture cancelled",
             Self::CaptureRetry => "Capture temporarily unavailable. Try again: {error}",
             Self::CaptureUnsupported => "This capture mode is not supported: {error}",
             Self::CaptureScreenPermissionRequired => {
@@ -2106,6 +2108,7 @@ impl UiText {
             Self::CaptureFocusedWindow => "焦点窗口：{width} x {height} 个物理像素",
             Self::CaptureFocusedWindowUnavailable => "找不到 Flash Shot 之外的焦点窗口",
             Self::CaptureFailed => "截图失败：{error}",
+            Self::CaptureStopped => "已取消截图",
             Self::CaptureRetry => "截图暂时不可用，请重试：{error}",
             Self::CaptureUnsupported => "当前环境不支持此截图方式：{error}",
             Self::CaptureScreenPermissionRequired => {

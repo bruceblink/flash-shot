@@ -2,6 +2,17 @@
 
 use super::*;
 
+#[cfg(target_os = "macos")]
+pub(super) fn finish_user_stop(
+    session: &mut crate::domain::session::CaptureSession,
+    error: &std::io::Error,
+) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<flash_shot_infra_macos::CaptureStoppedByUser>())
+        && session.cancel().and_then(|()| session.reset()).is_ok()
+}
+
 impl FlashShotApp {
     pub(super) fn start_capture_with_options(
         &mut self,
@@ -444,6 +455,11 @@ impl FlashShotApp {
                 }
                 let app = cx.entity();
                 cx.defer(move |cx| open_capture_overlays(app, capture.displays, pipeline, cx));
+            }
+            #[cfg(target_os = "macos")]
+            Err(error) if finish_user_stop(&mut self.session, &error) => {
+                self.status = self.settings.locale.text(UiText::CaptureStopped).to_owned();
+                self.return_to_background();
             }
             Err(error) => {
                 #[cfg(target_os = "macos")]

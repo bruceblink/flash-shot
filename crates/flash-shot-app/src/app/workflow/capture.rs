@@ -56,6 +56,26 @@ mod failure_feedback_tests {
     use std::io;
 
     #[test]
+    fn only_explicit_user_stop_counts_as_cancellation() {
+        let stopped = io::Error::new(
+            io::ErrorKind::Interrupted,
+            flash_shot_infra_macos::CaptureStoppedByUser,
+        );
+        use super::lifecycle::finish_user_stop;
+        use crate::domain::session::{CaptureSession, CaptureSessionState};
+        let mut session = CaptureSession::default();
+        session.begin().unwrap();
+        for kind in [io::ErrorKind::Interrupted, io::ErrorKind::PermissionDenied] {
+            assert!(!finish_user_stop(&mut session, &kind.into()));
+            assert_eq!(session.state(), CaptureSessionState::Capturing);
+        }
+        assert!(finish_user_stop(&mut session, &stopped));
+        assert_eq!(session.state(), CaptureSessionState::Idle);
+        assert_eq!(session.failure(), None);
+        session.begin().unwrap();
+    }
+
+    #[test]
     fn permission_denial_explains_how_to_retry_in_each_language() {
         let error = io::Error::new(io::ErrorKind::PermissionDenied, "screen capture denied");
         let english = macos_capture_failure_status(Locale::English, &error);

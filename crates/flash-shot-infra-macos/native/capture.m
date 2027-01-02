@@ -17,7 +17,7 @@ typedef struct {
     double points_height;
 } FSDisplay;
 
-enum { FS_OK = 0, FS_PERMISSION = 1, FS_UNSUPPORTED = 2, FS_RETRY = 3, FS_INVALID = 4, FS_ENTITLEMENT = 5 };
+enum { FS_OK = 0, FS_PERMISSION = 1, FS_UNSUPPORTED = 2, FS_RETRY = 3, FS_INVALID = 4, FS_ENTITLEMENT = 5, FS_STOPPED = 6 };
 
 // 超时后回调仍可能到达。结果由 Objective-C 对象持有，不引用调用方的缓冲区。
 @interface FSCaptureResult : NSObject
@@ -130,6 +130,7 @@ static API_AVAILABLE(macos(14.0)) int display_error(NSError *error, bool allowed
     if (!allowed) return FS_PERMISSION;
     if (![error.domain isEqualToString:SCStreamErrorDomain]) return FS_RETRY;
     switch (error.code) {
+        case SCStreamErrorUserStopped: return FS_STOPPED;
         case SCStreamErrorUserDeclined: return FS_PERMISSION;
         case SCStreamErrorMissingEntitlements: return FS_ENTITLEMENT;
         default: return FS_RETRY;
