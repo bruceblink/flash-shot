@@ -47,6 +47,12 @@ unsafe extern "C" {
 fn status(code: i32) -> io::Result<()> {
     let (kind, message) = match code {
         0 => return Ok(()),
+        6 => {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                crate::CaptureStoppedByUser,
+            ));
+        }
         1 => (
             io::ErrorKind::PermissionDenied,
             "screen recording permission is required",
@@ -451,6 +457,9 @@ mod tests {
             let result = unsafe { super::fs_macos_test_display_error(code, stream, allowed) };
             status(result).unwrap_err().kind()
         };
+        assert_eq!(kind(-3817, true, true), ErrorKind::Interrupted);
+        assert_eq!(kind(-3817, false, true), ErrorKind::WouldBlock);
+        assert_eq!(kind(-3817, true, false), ErrorKind::PermissionDenied);
         assert_eq!(kind(-3801, true, true), ErrorKind::PermissionDenied);
         assert_eq!(kind(-3803, true, true), ErrorKind::Unsupported);
         assert_eq!(kind(-3801, false, true), ErrorKind::WouldBlock);
