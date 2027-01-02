@@ -92,7 +92,7 @@ int fs_macos_rasterize(CGImageRef image, uint32_t width, uint32_t height, void *
 // 使用已知的两行像素检查系统图像转换，不访问屏幕。
 int fs_macos_test_raster(void *pixels) {
     const uint8_t source[] = { 3, 2, 1, 255, 6, 5, 4, 255, 99, 99, 99, 99,
-                               9, 8, 7, 255, 12, 11, 10, 255, 99, 99, 99, 99 };
+                               9, 8, 7, 255, 64, 32, 16, 128, 99, 99, 99, 99 };
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     if (!space) return FS_RETRY;
     CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, source, sizeof(source), NULL);

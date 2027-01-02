@@ -335,12 +335,18 @@ pub(super) fn capture(bounds: PhysicalRect, options: CaptureOptions) -> io::Resu
         height: initial.height,
         stride: initial.width as usize * 4,
         format: PixelFormat::Bgra8,
-        pixels: Arc::from(pixels),
+        pixels: display_pixels(pixels),
         capture_duration: started.elapsed(),
         cpu_copy_count: 2,
     };
     frame.validate()?;
     Ok(frame)
+}
+
+fn display_pixels(mut pixels: Vec<u8>) -> Arc<[u8]> {
+    // 显示器和窗口共用预乘 BGRA 光栅，PNG 编码前统一为直通 alpha。
+    super::unpremultiply_bgra(&mut pixels);
+    Arc::from(pixels)
 }
 
 fn verify_frame_layout(
@@ -661,7 +667,7 @@ mod tests {
             height: 2,
             stride: 12,
             format: PixelFormat::Bgra8,
-            pixels: pixels.into(),
+            pixels: super::display_pixels(pixels.to_vec()),
             capture_duration: Default::default(),
             cpu_copy_count: 1,
         };
@@ -682,7 +688,7 @@ mod tests {
         assert_eq!(info.bit_depth, png::BitDepth::Eight);
         assert_eq!(
             rgba,
-            [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]
+            [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 32, 64, 128, 128]
         );
     }
 
@@ -693,7 +699,7 @@ mod tests {
         status(unsafe { fs_macos_test_raster(pixels.as_mut_ptr()) }).unwrap();
         assert_eq!(
             pixels,
-            [3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, 12, 11, 10, 255]
+            [3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, 64, 32, 16, 128]
         );
     }
 }
