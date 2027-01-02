@@ -40,7 +40,12 @@ pub(super) fn macos_capture_failure_status(locale: Locale, error: &std::io::Erro
             .text(UiText::CaptureScreenPermissionRequired)
             .to_owned()
     } else {
-        localized_error_status(locale, UiText::CaptureFailed, error)
+        let message = match error.kind() {
+            std::io::ErrorKind::Unsupported => UiText::CaptureUnsupported,
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => UiText::CaptureRetry,
+            _ => UiText::CaptureFailed,
+        };
+        localized_error_status(locale, message, error)
     }
 }
 
@@ -70,6 +75,25 @@ mod failure_feedback_tests {
         assert!(!english.contains("Screen Recording"));
         assert!(chinese.contains("辅助功能"));
         assert!(!chinese.contains("屏幕录制"));
+    }
+
+    #[test]
+    fn unsupported_and_transient_capture_failures_are_distinct() {
+        for (locale, unsupported, retry) in [
+            (Locale::English, "not supported", "Try again"),
+            (Locale::SimplifiedChinese, "不支持", "重试"),
+        ] {
+            for (kind, hint) in [
+                (io::ErrorKind::Unsupported, unsupported),
+                (io::ErrorKind::WouldBlock, retry),
+                (io::ErrorKind::TimedOut, retry),
+            ] {
+                let status =
+                    macos_capture_failure_status(locale, &io::Error::new(kind, "diagnostic"));
+                assert!(status.contains(hint), "{status}");
+                assert!(status.contains("diagnostic"));
+            }
+        }
     }
 
     #[test]
