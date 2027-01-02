@@ -23,6 +23,7 @@ enum { FS_OK = 0, FS_PERMISSION = 1, FS_UNSUPPORTED = 2, FS_RETRY = 3, FS_INVALI
 @interface FSCaptureResult : NSObject
 @property(nonatomic, strong) NSData *pixels;
 @property(nonatomic) int status;
+@property(atomic) BOOL expired;
 @end
 @implementation FSCaptureResult
 @end
@@ -139,6 +140,28 @@ static API_AVAILABLE(macos(14.0)) int display_list_status(NSError *error, bool p
     return (!allowed || error || !present) ? display_error(error, allowed) : FS_OK;
 }
 
+static bool can_continue(FSCaptureResult *result) {
+    return !result.expired;
+}
+
+// 只阻止后续阶段，不声称能取消已提交的系统请求。
+static bool wait_for_frame(FSCaptureResult *result, dispatch_semaphore_t done, dispatch_time_t until) {
+    if (dispatch_semaphore_wait(done, until) == 0) return true;
+    result.expired = YES;
+    return false;
+}
+
+int fs_macos_test_late_callback(bool expired) {
+    @autoreleasepool {
+        FSCaptureResult *result = [FSCaptureResult new];
+        result.status = FS_RETRY;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        if (!expired) dispatch_semaphore_signal(done);
+        wait_for_frame(result, done, DISPATCH_TIME_NOW);
+        return can_continue(result) ? FS_OK : FS_RETRY;
+    }
+}
+
 // 仅模拟显示列表返回时的状态，不枚举真实显示设备。
 int fs_macos_test_display_list(bool present, bool allowed) {
     if (@available(macOS 14.0, *)) return display_list_status(nil, present, allowed);
@@ -170,6 +193,7 @@ int fs_macos_capture(uint32_t display_id, uint32_t width, uint32_t height,
             dispatch_semaphore_t done = dispatch_semaphore_create(0);
             [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
                 completionHandler:^(SCShareableContent *content, NSError *error) {
+                if (!can_continue(result)) return;
                 int list_status = display_list_status(error, content != nil, CGPreflightScreenCaptureAccess());
                 if (list_status != FS_OK) {
                     result.status = list_status;
@@ -191,8 +215,10 @@ int fs_macos_capture(uint32_t display_id, uint32_t width, uint32_t height,
                 config.width = width;
                 config.height = height;
                 config.showsCursor = cursor;
+                if (!can_continue(result)) return;
                 [SCScreenshotManager captureImageWithFilter:filter configuration:config
                     completionHandler:^(CGImageRef image, NSError *capture_error) {
+                    if (!can_continue(result)) return;
                     if (capture_error || !image) {
                         result.status = display_error(capture_error, CGPreflightScreenCaptureAccess());
                     } else {
@@ -203,7 +229,7 @@ int fs_macos_capture(uint32_t display_id, uint32_t width, uint32_t height,
                     dispatch_semaphore_signal(done);
                 }];
             }];
-            if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0)
+            if (!wait_for_frame(result, done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)))
                 return FS_RETRY;
             return deliver_frame(result, (size_t)width * height * 4, pixels,
                                  CGPreflightScreenCaptureAccess());
